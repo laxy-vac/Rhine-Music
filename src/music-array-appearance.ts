@@ -3,6 +3,7 @@ import * as THREE from "three";
 type AppearanceShader = Parameters<THREE.Material["onBeforeCompile"]>[0];
 
 type MaterialWrapper = {
+  fullCoverage: boolean;
   hook: THREE.Material["onBeforeCompile"];
   cacheKey: THREE.Material["customProgramCacheKey"];
   originalHook: THREE.Material["onBeforeCompile"];
@@ -45,7 +46,7 @@ export class MusicArrayAppearance {
 
   get backgroundColor() { return this.pageColor; }
 
-  prepare(mesh: THREE.InstancedMesh): void {
+  prepare(mesh: THREE.InstancedMesh, fullCoverage = false): void {
     this.ensureInstanceAttribute(mesh);
 
     if (mesh.castShadow && !mesh.customDepthMaterial) {
@@ -55,9 +56,9 @@ export class MusicArrayAppearance {
     }
 
     if (Array.isArray(mesh.material)) {
-      for (const material of mesh.material) this.patchAuxiliary(material);
+      for (const material of mesh.material) this.patchAuxiliary(material, fullCoverage);
     } else {
-      this.patchAuxiliary(mesh.material);
+      this.patchAuxiliary(mesh.material, fullCoverage);
     }
   }
 
@@ -84,8 +85,8 @@ export class MusicArrayAppearance {
     if (changed) this.dirtyInstanceAttributes.add(mesh);
   }
 
-  finish(mesh: THREE.InstancedMesh): void {
-    this.prepare(mesh);
+  finish(mesh: THREE.InstancedMesh, fullCoverage = false): void {
+    this.prepare(mesh, fullCoverage);
     if (!this.dirtyInstanceAttributes.delete(mesh)) return;
     const instanceColor = this.instanceAttributes.get(mesh);
     if (instanceColor && mesh.instanceColor === instanceColor) {
@@ -102,13 +103,17 @@ export class MusicArrayAppearance {
     this.instanceAttributes.delete(mesh);
   }
 
-  patchAuxiliary(material: THREE.Material): void {
+  patchAuxiliary(material: THREE.Material, fullCoverage = false): void {
     const previous = this.wrappers.get(material);
     if (
       previous &&
       material.onBeforeCompile === previous.hook &&
       material.customProgramCacheKey === previous.cacheKey
     ) {
+      if (previous.fullCoverage !== fullCoverage) {
+        previous.fullCoverage = fullCoverage;
+        material.needsUpdate = true;
+      }
       return;
     }
 
@@ -117,15 +122,16 @@ export class MusicArrayAppearance {
     const originalCacheKey = originalCacheKeyMethod.bind(material);
     const hook: THREE.Material["onBeforeCompile"] = (shader, renderer) => {
       originalHook.call(material, shader, renderer);
-      this.patchShader(shader);
+      this.patchShader(shader, wrapper.fullCoverage);
     };
     const cacheKey: THREE.Material["customProgramCacheKey"] = () =>
-      `${originalCacheKey()}-${VERSION}`;
+      `${originalCacheKey()}-${VERSION}${wrapper.fullCoverage ? "-full" : ""}`;
+    const wrapper: MaterialWrapper = { fullCoverage, hook, cacheKey, originalHook, originalCacheKeyMethod };
 
     material.onBeforeCompile = hook;
     material.customProgramCacheKey = cacheKey;
     material.needsUpdate = true;
-    this.wrappers.set(material, { hook, cacheKey, originalHook, originalCacheKeyMethod });
+    this.wrappers.set(material, wrapper);
   }
 
   unpatch(material: THREE.Material): void {
@@ -186,7 +192,7 @@ export class MusicArrayAppearance {
     return this.depthMaterial;
   }
 
-  private patchShader(shader: AppearanceShader): void {
+  private patchShader(shader: AppearanceShader, fullCoverage: boolean): void {
     shader.uniforms.uMusicArraySubmersionEnabled = this.submersionEnabledUniform;
     shader.uniforms.uMusicArrayGroundY = this.submersionGroundYUniform;
 
@@ -224,6 +230,11 @@ export class MusicArrayAppearance {
       );
     }
 
+    // MASK/normal/depth always keep the original coverage test. On a fully
+    // covered colour pass, omit discard at compile time (not a uniform branch)
+    // so early depth tests can reject hidden glass before physical shading.
+    // Keep the vertex colour correction and the material's own clipping intact.
+    if (fullCoverage) return;
     const fragmentShader = shader.fragmentShader;
     if (
       fragmentShader.includes(FRAGMENT_MARKER) ||

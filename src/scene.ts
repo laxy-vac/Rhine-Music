@@ -2405,10 +2405,13 @@ export class ArchiveScene {
         }
       }
     }
+    // MATRIX has unit lane alpha and no emerging slots. ARRAY and both
+    // directions of the layout flight still need the full coverage shader.
+    const fullCoverage = musicLibrary && !localArray && !this.layoutTransition.active;
     for (const inst of [ ...this.instances, this.covers?.array, this.covers?.arrayInsert,
       this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge ]) if (inst) {
       inst.instanceMatrix.needsUpdate = true;
-      this.arrayAppearance.finish(inst);
+      this.arrayAppearance.finish(inst, fullCoverage);
     }
     // Finite shelves submit only their occupied prefix to the GPU. A zero-scale
     // matrix still runs the entire shell's vertex shader, including depth passes.
@@ -3037,7 +3040,15 @@ export class ArchiveScene {
       if (this.rhineInfo?.arrayLabel.material.visible) this.rhineInfo.flushUploads(this.renderer);
       withFrameLights(() => this.instanceShadows.render(this.renderer, this.scene, pools, slots, () =>
         this.instanceDrawList.render(pools, slots, () => this.composer.render())));
+      if (musicLibrary) {
+        // Warm the alternate colour programs against the real offscreen target.
+        // No second shadow update or fullscreen post-processing is needed.
+        for (const mesh of pools) this.arrayAppearance.prepare(mesh, true);
+        withFrameLights(() => this.instanceDrawList.render(pools, slots, () =>
+          this.scenePass.render(this.renderer, this.composer.writeBuffer, this.composer.readBuffer)));
+      }
     } finally {
+      if (musicLibrary) for (const mesh of pools) this.arrayAppearance.prepare(mesh, false);
       this.composer.renderToScreen = output;
       this.renderer.shadowMap.autoUpdate = shadowAuto;
       if (this.arrayFade && fade !== undefined) this.arrayFade.enabled = fade;
