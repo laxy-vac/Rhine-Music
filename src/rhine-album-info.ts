@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { MusicPaperAtlasUploads } from "./music-paper-atlas-upload";
+import { repeatableDrawHook } from "./music-transmission-reuse";
 import type { ArchiveRecord } from "./data.ts";
 import { assetUrl } from "./asset-url.ts";
 import { labelMarkSvg } from "./brand.ts";
@@ -286,7 +287,7 @@ export class CaseAlbumInfo {
     this.arrayBadge.name = "Rhine album badge atlas";
     this.selectedLabel.name = "Selected Rhine album label";
     this.selectedBadge.name = "Selected Rhine album badge";
-    this.selectedLabel.onBeforeRender = () => this.syncCachedLabelSampling();
+    this.selectedLabel.onBeforeRender = repeatableDrawHook(() => this.syncCachedLabelSampling());
 
     this.selectedBadgeKind = undefined;
     this.tagMesh(this.arrayLabel, "label", false);

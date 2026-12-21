@@ -1,5 +1,5 @@
 import { DynamicDrawUsage, InstancedMesh } from "three";
-import type { Object3D, Scene, WebGLRenderer } from "three";
+import type { Light, Object3D, Scene, WebGLRenderer } from "three";
 import { MusicInstanceDrawList } from "./music-instance-draw-list.ts";
 
 type InstanceAttribute = InstancedMesh["instanceMatrix"];
@@ -62,7 +62,7 @@ export class MusicInstanceShadows {
     renderer: WebGLRenderer,
     scene: Scene,
     originals: readonly InstancedMesh[],
-    shadowSlots: readonly number[],
+    shadowSlots: readonly number[] | ((lights: readonly Light[]) => readonly number[]),
     render: () => void,
   ): void {
     if (this.rendering) {
@@ -124,7 +124,8 @@ export class MusicInstanceShadows {
           placeAfter(parent, source, copy);
         }
 
-        return owner.drawList.render(allCopies, shadowSlots, () =>
+        const slots = typeof shadowSlots === "function" ? shadowSlots(lights) : shadowSlots;
+        return owner.drawList.render(allCopies, slots, () =>
           originalShadowRender.call(this, lights, shadowScene, camera));
       } finally {
         for (let index = states.length - 1; index >= 0; index -= 1) {

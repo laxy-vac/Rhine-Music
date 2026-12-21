@@ -45,6 +45,7 @@ export class MusicArrayFadePass extends Pass {
     scene: THREE.Scene,
     camera: THREE.Camera,
     appearance: MusicArrayAppearance,
+    scalarMask = false,
   ) {
     super();
     this.scene = scene;
@@ -54,7 +55,8 @@ export class MusicArrayFadePass extends Pass {
     this.enabled = false;
 
     this.maskTarget = new THREE.WebGLRenderTarget(1, 1, {
-      format: THREE.RGBAFormat,
+      // Only the row tint in red is consumed by the final composite.
+      format: scalarMask ? THREE.RedFormat : THREE.RGBAFormat,
       type: THREE.UnsignedByteType,
       minFilter: THREE.NearestFilter,
       magFilter: THREE.NearestFilter,
@@ -115,6 +117,7 @@ export class MusicArrayFadePass extends Pass {
   }
 
   get outputMaterial() { return this.compositeMaterial; }
+  get samples() { return this.maskTarget.samples; }
 
   override setSize(width: number, height: number): void {
     this.maskTarget.setSize(Math.max(1, Math.floor(width)), Math.max(1, Math.floor(height)));

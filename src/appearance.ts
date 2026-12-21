@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { sameBackFaceCoverage } from "./music-transmission-reuse";
 import { glassRevealGLSL, frostedTransmissionGLSL, FROSTED_ROUGHNESS } from "./glass-reveal.ts";
 import { internalOpticsFragment } from "./internal-optics.ts";
 import { setMusicGlassClarity, setMusicGlassTheme } from "./music-model.ts";
@@ -58,10 +59,10 @@ export class CardAppearance {
         const gold = { value: mesh.userData.hiResGold ? 1 : 0 };
         const useGold = mesh.userData.surface === "Ivory_Edges" && !mesh.userData.preserveCaseFinish;
         if (useGold) mesh.userData.hiResGoldUniform = gold;
-        mat.onBeforeCompile = shader => {
+        mat.onBeforeCompile = sameBackFaceCoverage(shader => {
           this.musicLighting?.shade(shader, mesh.userData.surface, mat);
           if (useGold) shadeHiResGold(shader, gold);
-        };
+        });
         mat.customProgramCacheKey = () => `editable-case-${mesh.userData.surface}-selected-v2-${useGold}`;
         continue;
       }

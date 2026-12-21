@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { sameBackFaceCoverage } from "./music-transmission-reuse";
 import type { CaseRect } from "./case-layout";
 import { caseAlbumOcclusionGLSL, caseAlbumOcclusionApplyGLSL } from "./case-album-occlusion";
 import type {
@@ -11,6 +12,7 @@ import type {
 type Physical = THREE.MeshPhysicalMaterial;
 type Shader = Parameters<Physical["onBeforeCompile"]>[0];
 type PatternState = {
+  features: number;
   kind: { value: number };
   secondary: { value: THREE.Color };
   direction: { value: THREE.Vector2 };
@@ -28,6 +30,12 @@ type PatternState = {
   wrapped: Physical["onBeforeCompile"];
 };
 const patterns = new WeakMap<Physical, PatternState>();
+// Specialize only structural choices. Numeric edits, changing album visibility
+// and animating the existing window's frost must not create new programs.
+const PATTERN = 1, WINDOW = 2, INSERT = 4, THIN_TUBE = 8, INSET = 16;
+function featureScalar(name: string, enabled: number) {
+  return enabled ? `uniform float ${name};` : `const float ${name} = 0.0;`;
+}
 const baseGeometry = new WeakMap<
   THREE.BufferGeometry,
   {
@@ -158,6 +166,7 @@ function patternShader(material: Physical, surface: CaseSurface, window?: CaseRe
     const prior = material.onBeforeCompile;
     const priorKey = material.customProgramCacheKey.bind(material);
     const next = {
+      features: 0,
       kind: { value: 0 },
       secondary: { value: new THREE.Color() },
       direction: { value: new THREE.Vector2(0, 1) },
@@ -200,14 +209,14 @@ function patternShader(material: Physical, surface: CaseSurface, window?: CaseRe
       shader.fragmentShader =
         `
 varying vec3 vCaseRest;
-uniform float casePatternKind;
+${featureScalar("casePatternKind", next.features & PATTERN)}
 uniform vec3 casePatternSecondary;
 uniform vec2 caseGradientDirection;
-uniform float caseWindowFrost;
+${featureScalar("caseWindowFrost", next.features & WINDOW)}
 uniform vec4 caseArtworkWindow;
-uniform float caseTubeTransmission;
+${featureScalar("caseTubeTransmission", next.features & THIN_TUBE)}
 uniform float caseTubeIor;
-uniform float caseInsetWindow;
+${featureScalar("caseInsetWindow", next.features & INSET)}
 uniform float caseInsetTransmission;
 uniform float caseInsetOutsideTransmission;
 uniform float caseInsetThickness;
@@ -216,7 +225,7 @@ float caseNoise(vec3 p) {
   vec3 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   return mix(mix(mix(caseHash(i),caseHash(i+vec3(1,0,0)),f.x),mix(caseHash(i+vec3(0,1,0)),caseHash(i+vec3(1,1,0)),f.x),f.y),mix(mix(caseHash(i+vec3(0,0,1)),caseHash(i+vec3(1,0,1)),f.x),mix(caseHash(i+vec3(0,1,1)),caseHash(i+vec3(1,1,1)),f.x),f.y),f.z);
 }
-` + caseAlbumOcclusionGLSL + shader.fragmentShader;
+` + (next.features & INSERT ? caseAlbumOcclusionGLSL : "") + shader.fragmentShader;
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <color_fragment>",
         `#include <color_fragment>
@@ -246,7 +255,7 @@ float caseFrostAmount=caseWindowFrost*caseWindowMask;
       );
       shader.fragmentShader = shader.fragmentShader.replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor=mix(roughnessFactor,min(roughnessFactor,.045),caseInsetWindow*caseWindowMask*(1.0-caseWindowFrost));\nroughnessFactor=mix(roughnessFactor,max(roughnessFactor,.64),caseFrostAmount);");
       shader.fragmentShader = shader.fragmentShader.replace("#include <metalnessmap_fragment>", "#include <metalnessmap_fragment>\nmetalnessFactor=mix(metalnessFactor,0.0,caseInsetWindow*caseWindowMask);");
-      shader.fragmentShader = shader.fragmentShader.replace("#include <aomap_fragment>",
+      if (next.features & INSERT) shader.fragmentShader = shader.fragmentShader.replace("#include <aomap_fragment>",
         "#include <aomap_fragment>\n" + caseAlbumOcclusionApplyGLSL);
       // A subpixel filament inside a clear hose cannot survive the renderer's
       // blurred screen-space volume buffer. Render its thin wall as a lit,
@@ -275,14 +284,16 @@ if(caseTubeTransmission>0.0) {
         .replace("material.thickness = thickness;", "material.thickness = mix(thickness,min(thickness,caseInsetThickness),caseInsetWindow*caseWindowMask);")
         .replace("material.attenuationColor = attenuationColor;", "material.attenuationColor = attenuationColor;\nif(casePatternKind>2.5&&casePatternKind<3.5)material.attenuationColor=max(caseOpticalTint,vec3(.001));"));
     };
-    material.onBeforeCompile = next.wrapped;
-    material.customProgramCacheKey = () => `${priorKey()}-case-optics-v5-pattern-inset-window-safe-anisotropy-card-visibility-thin-tube`;
+    material.onBeforeCompile = sameBackFaceCoverage(next.wrapped, prior);
+    material.customProgramCacheKey = () => `${priorKey()}-case-optics-v6-${next.features}`;
     patterns.set(material, next);
     state = next;
   }
   state.kind.value = surface.preserveSource
     ? 0
     : (kinds[surface.pattern ?? "none"] ?? 0);
+  state.features = (state.kind.value ? PATTERN : 0) | (window ? WINDOW : 0) |
+    (album ? INSERT : 0) | (thinTube ? THIN_TUBE : 0) | (insetWindow ? INSET : 0);
   state.secondary.value.set(surface.secondaryColor ?? surface.color);
   const angle = THREE.MathUtils.degToRad(surface.gradientAngle ?? 90);
   state.direction.value.set(Math.cos(angle), Math.sin(angle));

@@ -57,7 +57,7 @@ import { paintArchiveLabel } from "./archive-label";
 import { createCaseIllumination } from "./case-illumination";
 import { qualitySelectionWave, qualityIdleGain, qualityWaveLimit, qualityPulseLimit } from "./quality-motion";
 import { MusicArrayMotion, MusicArrayCaseMotion, arrayLaneAppearance, arrayNeighborLift, ARRAY_SELECTED_EXTRA_LIFT, ARRAY_SELECTED_BELL_LIFT } from "./music-array-motion";
-import { MusicArrayAppearance } from "./music-array-appearance";
+import { FULL_ROW_ALPHA, MusicArrayAppearance } from "./music-array-appearance";
 import { MusicArrayFadePass } from "./music-array-fade-pass";
 import { MusicLayoutTransition, shelfEntryFrame, shelfEntryCamera, shelfEntryPose, musicGeometryPose, type LayoutSample, type CanonicalSlot } from "./music-layout-transition";
 import { shelfAssemblySlot, type ShelfSlotFrame } from "./music-shelf-deployment";
@@ -68,6 +68,8 @@ import { MusicAffineBox3 } from "./music-affine-box";
 import { MusicInstanceTransforms } from "./music-instance-transforms";
 import { MusicFrameViewport } from "./music-frame-viewport";
 import { MusicInstanceShadows } from "./music-instance-shadows";
+import { MusicShadowReach } from "./music-shadow-reach";
+import { sameBackFaceCoverage } from "./music-transmission-reuse";
 import { MusicSharedDepthBokehPass } from "./music-shared-depth-bokeh";
 import { MusicFrameSubmitQueue } from "./music-frame-submit-queue";
 import { STATIC_TEXTURE_CACHE_PREFIX } from "./render-texture-cache";
@@ -116,6 +118,7 @@ export class ArchiveScene {
   private readonly instanceTransforms = new MusicInstanceTransforms();
   private readonly frameViewport = new MusicFrameViewport();
   private readonly instanceShadows = new MusicInstanceShadows();
+  private readonly shadowReach = new MusicShadowReach();
   private readonly drawSlots: number[] = [];
   private readonly visibleDrawSlots: number[] = [];
   private readonly shadowDrawSlots: number[] = [];
@@ -240,7 +243,9 @@ export class ArchiveScene {
   private resourcePreparationEpoch = 0;
   private resourcePreparationCancels: (() => void)[] = [];
   private readonly frameSubmitQueue: MusicFrameSubmitQueue;
-  private archiveDrawingEnabled = true;
+  // Direct deterministic renders draw unconditionally. Display frames leave
+  // this undecided until the pose is ready and the GPU is about to be used.
+  private archiveDrawingEnabled: boolean | undefined = true;
   private appliedQuality = "";
   private caseSettings = defaultCaseSettings();
   private caseGeometryKey = "";
@@ -326,7 +331,7 @@ export class ArchiveScene {
     this.camera.fov = 6.15;
     this.camera.lookAt(this.cameraAim);
     this.composer = new EffectComposer(this.renderer);
-    this.scenePass = new MusicSceneRenderPass(this.renderer, this.scene, this.camera);
+    this.scenePass = new MusicSceneRenderPass(this.renderer, this.scene, this.camera, musicLibrary);
     this.composer.addPass(this.scenePass);
     this.ao = new MusicSSAOPass(
       this.scene,
@@ -353,7 +358,7 @@ export class ArchiveScene {
     this.composer.addPass(this.smaa);
     this.composer.addPass(musicLibrary ? this.playbackGlass = new PlaybackGlassPass() : new OutputPass());
     if (musicLibrary) {
-      this.arrayFade = new MusicArrayFadePass(this.scene, this.camera, this.arrayAppearance);
+      this.arrayFade = new MusicArrayFadePass(this.scene, this.camera, this.arrayAppearance, this.scenePass.scalarMask);
       this.composer.addPass(this.arrayFade);
     }
     const weakScene = new WeakRef(this);
@@ -945,7 +950,10 @@ export class ArchiveScene {
           child.geometry.setAttribute("hiResAlbum", new THREE.InstancedBufferAttribute(new Float32Array(count), 1).setUsage(THREE.DynamicDrawUsage));
           inst.userData.hiResRail = true;
         }
-        material.onBeforeCompile = shader => { this.selectionLighting?.shade(shader, child.userData.surface, material); if (gold) shadeHiResGold(shader); };
+        material.onBeforeCompile = sameBackFaceCoverage(shader => {
+          this.selectionLighting?.shade(shader, child.userData.surface, material);
+          if (gold) shadeHiResGold(shader);
+        });
         material.customProgramCacheKey = () => `editable-case-${child.userData.surface}-array-v2-${gold}`;
         inst.castShadow = child.userData.casePart === "back" || child.userData.casePart === "frame";
         inst.receiveShadow = true; inst.frustumCulled = false;
@@ -1336,7 +1344,7 @@ export class ArchiveScene {
     this.ao.enabled = quality.aoSamples > 0;
     this.bokeh.enabled = quality.depthOfField > 0;
     this.smaa.enabled = quality.antialias === "smaa";
-    this.scenePass.setAntialias(this.smaa.enabled);
+    this.scenePass.setAntialias(this.smaa.enabled, quality.transmission);
     this.arrayFade?.setSamples(this.scenePass.samples);
     // Geometry has its own multisample depth attachment. These ping-pong
     // buffers carry only colour through fullscreen passes; AA-off fallback
@@ -1884,12 +1892,13 @@ export class ArchiveScene {
   }
   /** Keep input/animation updates current without queuing obsolete GPU frames. */
   updateForDisplay(time: number, cinematic?: Parameters<ArchiveScene["update"]>[1],
-    renderAllowed = this.prepareFrameSubmission()): boolean {
+    renderAllowed?: boolean): boolean {
     const before = this.renderer.info.render.frame;
+    const previous = this.archiveDrawingEnabled;
     this.archiveDrawingEnabled = renderAllowed;
     try { this.update(time, cinematic); }
     finally {
-      this.archiveDrawingEnabled = true;
+      this.archiveDrawingEnabled = previous;
       if (this.renderer.info.render.frame !== before) this.frameSubmitQueue.submitted();
     }
     return this.renderer.info.render.frame !== before;
@@ -1897,6 +1906,13 @@ export class ArchiveScene {
   private prepareFrameSubmission(): boolean {
     this.frameSubmitQueue.setLimit(2);
     return this.frameSubmitQueue.canSubmit();
+  }
+  private setAuxiliaryCoverage(fullCoverage: boolean) {
+    this.arrayAppearance.setShadowCoverage(fullCoverage);
+    this.arrayAppearance.patchAuxiliary(this.ao.normalMaterial, fullCoverage);
+    // Three r183 uses an underscored field; the type definitions expose the older name.
+    const depth = (this.bokeh as BokehPass & { _materialDepth?: THREE.MeshDepthMaterial })._materialDepth ?? this.bokeh.materialDepth;
+    if (depth) this.arrayAppearance.patchAuxiliary(depth, fullCoverage);
   }
   update(
     time: number,
@@ -1935,10 +1951,6 @@ export class ArchiveScene {
       this.arrayFade.enabled = localArray || this.layoutTransition.active;
       this.arrayFade.setBackground(this.arrayAppearance.backgroundColor);
     }
-    this.arrayAppearance.patchAuxiliary(this.ao.normalMaterial);
-    // The bundled BokehPass uses the underscored name; older typings expose it publicly.
-    const bokehDepth = (this.bokeh as BokehPass & { _materialDepth?: THREE.MeshDepthMaterial })._materialDepth ?? this.bokeh.materialDepth;
-    if (bokehDepth) this.arrayAppearance.patchAuxiliary(bokehDepth);
     const previewLift = musicLibrary ? localArray ? ARRAY_SELECTED_EXTRA_LIFT : MUSIC_PREVIEW_LIFT : 0.4;
     const blend = 1 - Math.exp(-dt * (this.reduced ? 35 : 2.8));
     this.reveal = cinematic
@@ -2340,6 +2352,9 @@ export class ArchiveScene {
       this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge,
     ].filter((mesh): mesh is THREE.InstancedMesh => !!mesh)) : undefined;
     this.drawSlots.length = 0;
+    // Every instance of a material shares its shader. A single fading row or
+    // a flight that can cross the floor requires the original coverage test.
+    let fullCoverage = musicLibrary && !this.layoutTransition.active;
     for (let i = 0; i < this.positions.length; i++) {
       const p = this.positions[i];
       const { row, lane } = this.cells[i];
@@ -2364,6 +2379,7 @@ export class ArchiveScene {
       );
       this.dummy.updateMatrix();
       if (this.dummy.scale.x > 0) {
+        fullCoverage &&= rowAppearance.alpha >= FULL_ROW_ALPHA;
         this.drawSlots.push(i);
         this.layoutTransition.apply(this.dummy.matrix, this.cells[i]);
         const slot = slotFrames.get(cellKey(this.cells[i]));
@@ -2405,9 +2421,6 @@ export class ArchiveScene {
         }
       }
     }
-    // MATRIX has unit lane alpha and no emerging slots. ARRAY and both
-    // directions of the layout flight still need the full coverage shader.
-    const fullCoverage = musicLibrary && !localArray && !this.layoutTransition.active;
     for (const inst of [ ...this.instances, this.covers?.array, this.covers?.arrayInsert,
       this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge ]) if (inst) {
       inst.instanceMatrix.needsUpdate = true;
@@ -2829,6 +2842,9 @@ export class ArchiveScene {
       } else this.sceneResources.resetFlightTransform();
     }
     if (this.sceneResources) this.sceneResources.group.position.y = 0;
+    // The shelf's contact shadows have their own fractional alpha even when
+    // the album rows are solid. Only specialize scene-wide passes without it.
+    this.setAuxiliaryCoverage(fullCoverage && !this.shelfView && !this.sceneResources?.group.visible);
     const shadowCamera = this.light.shadow.camera;
     const shelfShadowExtent = this.shelfView || (this.layoutTransition.active && this.layoutTransition.rackDeployment > .0001)
       ? Math.ceil(Math.max(24, Math.abs(spacing.row) * (MUSIC_SHELF_VIEW.slots + 3), Math.abs(spacing.column) * 5)) : 16;
@@ -2881,7 +2897,9 @@ export class ArchiveScene {
       this.matrixPhysicalSelection = { cell: { ...this.selectedCell }, fingerprint: this.catalogMotionFingerprint(), version: this.displayCatalogVersion };
   }
   private renderArchiveFrame() {
-    if (!this.archiveDrawingEnabled) return;
+    // A fence may have completed while updating animation and navigation.
+    // Poll once here, before any frame-specific uploads. Never wait or flush.
+    if (!(this.archiveDrawingEnabled ?? this.prepareFrameSubmission())) return;
     this.renderer.info.reset();
     this.covers?.flushUploads(this.renderer);
     if (this.rhineInfo?.arrayLabel.visible && this.rhineInfo.arrayLabel.material.visible && this.rhineInfo.arrayLabel.count > 0)
@@ -2898,7 +2916,7 @@ export class ArchiveScene {
     if (this.instanceDrawList.enabled) {
       this.scene.updateMatrixWorld(true);
       this.camera.updateMatrixWorld(true);
-      // Keep every possible shadow caster, including boxes outside the view.
+      // Offscreen boxes can still shade visible surfaces along the light ray.
       // All current instance parts share the same world transform and slot pose.
       if (meshes.every(mesh => mesh.matrixWorld.equals(this.identityDrawMatrix))) {
         this.drawBounds.makeEmpty();
@@ -2912,6 +2930,8 @@ export class ArchiveScene {
           this.drawFrustum.setFromProjectionMatrix(this.drawProjection, this.camera.coordinateSystem);
           this.light.shadow.updateMatrices(this.light);
           const shadowFrustum = this.light.shadow.getFrustum();
+          const shadows = this.renderer.shadowMap.enabled && this.light.castShadow;
+          if (shadows) this.shadowReach.update(this.drawFrustum, this.light.shadow, this.renderer.shadowMap.type);
           this.visibleDrawSlots.length = 0;
           this.shadowDrawSlots.length = 0;
           for (const slot of slots) {
@@ -2920,7 +2940,8 @@ export class ArchiveScene {
             const inView = this.drawFrustum.intersectsBox(this.worldDrawBounds);
             if (inView)
               this.visibleDrawSlots.push(slot);
-            if (inView || (this.renderer.shadowMap.enabled && this.light.castShadow && shadowFrustum.intersectsBox(this.worldDrawBounds)))
+            if (inView || (shadows && shadowFrustum.intersectsBox(this.worldDrawBounds) &&
+                this.shadowReach.canReach(this.worldDrawBounds)))
               this.shadowDrawSlots.push(slot);
           }
           slots = this.visibleDrawSlots;
@@ -2937,10 +2958,19 @@ export class ArchiveScene {
     // buffers used for these render passes are packed, then restored together.
     const cullParts = separateShadows && !this.shelfView && !this.displayLayout.grid;
     if (cullParts) this.partDrawSlots.beginFrame(meshes, slots, this.drawFrustum);
-    const render = () => this.instanceDrawList.render(meshes,
-      cullParts ? this.partDrawSlots.forMesh : slots, () => this.composer.render());
+    const draw = () => this.composer.render();
+    const split = this.shelfView && !this.layoutTransition.active && this.scenePass.samples === 4 &&
+      this.instanceDrawList.enabled && THREE.REVISION === "183";
+    const render = () => this.instanceDrawList.render(meshes, cullParts ? this.partDrawSlots.forMesh : slots,
+      split ? () => this.arrayAppearance.renderMixedRows(this.renderer, this.instances, draw) : draw);
     if (separateShadows && this.renderer.shadowMap.enabled)
-      this.instanceShadows.render(this.renderer, this.scene, meshes, shadowSlots, render);
+      this.instanceShadows.render(this.renderer, this.scene, meshes, lights => {
+        // The swept volume belongs to the key only. A different or additional
+        // shadow light needs its own volume, so use the complete caster pool.
+        const casters = lights.length === 1 && lights[0] === this.light ? shadowSlots : this.drawSlots;
+        this.lastShadowDrawCount = casters.length;
+        return casters;
+      }, render);
     else render();
     if (this.recordedRenderCombination !== this.renderCombinationRevision) {
       this.recordedRenderCombination = this.renderCombinationRevision;
@@ -3000,9 +3030,7 @@ export class ArchiveScene {
     this.scene.traverse(object => {
       if (object instanceof THREE.InstancedMesh) this.arrayAppearance.prepare(object);
     });
-    this.arrayAppearance.patchAuxiliary(this.ao.normalMaterial);
-    const depth = (this.bokeh as BokehPass & { _materialDepth?: THREE.MeshDepthMaterial })._materialDepth ?? this.bokeh.materialDepth;
-    if (depth) this.arrayAppearance.patchAuxiliary(depth);
+    this.setAuxiliaryCoverage(false);
     await withFrameLights(() => this.renderer.compileAsync(this.scene, this.camera));
 
     const groups: THREE.Object3D[] = [this.model];
@@ -3034,20 +3062,25 @@ export class ArchiveScene {
       this.composer.renderToScreen = false;
       if (this.arrayFade) this.arrayFade.enabled = true;
       this.renderer.shadowMap.autoUpdate = false;
-      this.renderer.shadowMap.needsUpdate = true;
-      this.light.shadow.needsUpdate = true;
       this.covers?.flushUploads(this.renderer);
       if (this.rhineInfo?.arrayLabel.material.visible) this.rhineInfo.flushUploads(this.renderer);
-      withFrameLights(() => this.instanceShadows.render(this.renderer, this.scene, pools, slots, () =>
-        this.instanceDrawList.render(pools, slots, () => this.composer.render())));
+      const draw = () => {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.light.shadow.needsUpdate = true;
+        withFrameLights(() => this.instanceShadows.render(this.renderer, this.scene, pools, slots, () =>
+          this.instanceDrawList.render(pools, slots, () => this.composer.render())));
+      };
+      draw();
       if (musicLibrary) {
-        // Warm the alternate colour programs against the real offscreen target.
-        // No second shadow update or fullscreen post-processing is needed.
+        // Warm both coverage variants, including the shadow/normal overrides.
+        // This is still a single representative slot and never touches Canvas.
         for (const mesh of pools) this.arrayAppearance.prepare(mesh, true);
-        withFrameLights(() => this.instanceDrawList.render(pools, slots, () =>
-          this.scenePass.render(this.renderer, this.composer.writeBuffer, this.composer.readBuffer)));
+        this.setAuxiliaryCoverage(true);
+        if (this.arrayFade) this.arrayFade.enabled = false;
+        draw();
       }
     } finally {
+      this.setAuxiliaryCoverage(false);
       if (musicLibrary) for (const mesh of pools) this.arrayAppearance.prepare(mesh, false);
       this.composer.renderToScreen = output;
       this.renderer.shadowMap.autoUpdate = shadowAuto;
@@ -3177,6 +3210,7 @@ export class ArchiveScene {
       caseStructure: this.model.userData.caseStructure ?? null,
       renderPipeline: this.composer.passes.map(pass => ({ type: pass.constructor.name, enabled: pass.enabled })),
       antialias: { sceneSamples: this.scenePass.samples, supportedSamples: this.scenePass.supportedSamples,
+        reusedTransmission: this.scenePass.reusedTransmission, maskSamples: this.arrayFade?.samples ?? 0,
         smaa: this.smaa.enabled },
       selectionLight: this.selectionLighting?.state ?? null,
       focus: { point: this.focusPoint.toArray(), distance: (this.bokeh.uniforms as Record<string, { value: number }>).focus.value,

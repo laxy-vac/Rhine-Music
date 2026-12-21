@@ -102,19 +102,23 @@ export class MusicSelectionLighting {
     shader.uniforms.musicPrintLightColumn = this.column;
     shader.uniforms.musicPrintAmbient = this.printAmbient;
     shader.uniforms.musicWindowGain = this.windowGain;
-    shader.vertexShader = "varying vec3 vMusicPrintOrigin;\n" + shader.vertexShader;
+    shader.vertexShader = `
+      varying float vMusicPrintExposure;
+      uniform vec3 musicPrintLightColumn;
+      uniform float musicPrintAmbient;
+      uniform float musicWindowGain;
+    ` + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace("#include <begin_vertex>", `
       #include <begin_vertex>
       vec4 musicPrintOrigin = vec4(0.0, 0.0, 0.0, 1.0);
       #ifdef USE_INSTANCING
         musicPrintOrigin = instanceMatrix * musicPrintOrigin;
       #endif
-      vMusicPrintOrigin = (modelMatrix * musicPrintOrigin).xyz;
+      vec3 printDistance = ((modelMatrix * musicPrintOrigin).xyz - musicPrintLightColumn) / vec3(6.0, 3.35, 5.5);
+      vMusicPrintExposure = mix(musicPrintAmbient, musicWindowGain, exp(-dot(printDistance, printDistance)));
     `);
     shader.fragmentShader = `
-      varying vec3 vMusicPrintOrigin;
-      uniform vec3 musicPrintLightColumn;
-      uniform float musicPrintAmbient;
+      varying float vMusicPrintExposure;
       uniform float musicWindowGain;
     ` + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
@@ -122,9 +126,7 @@ export class MusicSelectionLighting {
       // the rest. The lifted cover stays in the light while its neighbors fall
       // below it. Night's central exposure can recover the original print's
       // colors, but cannot bleach them beyond the ink's existing color limit.
-      vec3 printDistance = (vMusicPrintOrigin - musicPrintLightColumn) / vec3(6.0, 3.35, 5.5);
-      float printLight = exp(-dot(printDistance, printDistance));
-      outgoingLight *= mix(musicPrintAmbient, musicWindowGain, printLight);
+      outgoingLight *= vMusicPrintExposure;
       if (musicWindowGain > 1.0) outgoingLight = min(outgoingLight, diffuseColor.rgb);
       #include <opaque_fragment>
     `);
@@ -171,11 +173,18 @@ export class MusicSelectionLighting {
     shader.uniforms.musicEdgeFalloff = this.edgeFalloff;
     shader.uniforms.musicWindowAmbient = this.windowAmbient;
     shader.uniforms.musicWindowGain = this.windowGain;
+    // Window and lane distances depend only on the instance origin. Evaluate
+    // them in the vertex stage, not per covered sample of every glass layer.
+    // Keep surface gradients, Fresnel and reflections in the fragment stage.
     const declarations = `
       varying vec3 vMusicLocal;
-      varying vec3 vMusicOrigin;
+      varying vec4 vMusicWindow;
     `;
-    shader.vertexShader = declarations + shader.vertexShader;
+    shader.vertexShader = declarations + `
+      uniform vec3 musicLightColumn;
+      uniform float musicWindowAmbient;
+      uniform float musicWindowGain;
+    ` + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace("#include <begin_vertex>", `
       #include <begin_vertex>
       vMusicLocal = position;
@@ -183,10 +192,29 @@ export class MusicSelectionLighting {
       #ifdef USE_INSTANCING
         musicOrigin = instanceMatrix * musicOrigin;
       #endif
-      vMusicOrigin = (modelMatrix * musicOrigin).xyz;
+      vec3 offsetFromWindow = (modelMatrix * musicOrigin).xyz - musicLightColumn;
+      vec3 musicWindowDistance = offsetFromWindow / vec3(6.0, 4.2, 5.5);
+      float musicWindowLight = mix(musicWindowAmbient, musicWindowGain, exp(-dot(musicWindowDistance, musicWindowDistance)));
+      float laneDistance = abs(offsetFromWindow.x);
+      float laneRadius = laneDistance / 3.2;
+      float coreLight = exp(-laneRadius * laneRadius * laneRadius * laneRadius);
+      float spillRadius = laneDistance / 7.2;
+      float spillLight = exp(-spillRadius * spillRadius * spillRadius * spillRadius);
+      // Both neighboring genre columns receive a broad, weaker wash. Two lanes
+      // away it has almost vanished; only nearby rows carry the cross-shelf band.
+      float laneLight = 0.58 * coreLight + 0.42 * spillLight;
+      float rowDistance = offsetFromWindow.z / 5.5;
+      float rowLight = exp(-rowDistance * rowDistance);
+      float hotDistance = offsetFromWindow.z / 1.1;
+      float hotLight = exp(-hotDistance * hotDistance);
+      // The reference has a warm local ribbon, not uniformly glowing spines.
+      float neighborDistance = offsetFromWindow.z / 2.4;
+      float neighborLight = exp(-neighborDistance * neighborDistance);
+      float guidedLight = 0.58 * coreLight * mix(0.12, 1.0, rowLight)
+                        + 0.42 * spillLight * neighborLight;
+      vMusicWindow = vec4(musicWindowLight, guidedLight, laneLight, hotLight);
     `);
     shader.fragmentShader = declarations + `
-      uniform vec3 musicLightColumn;
       uniform vec3 musicScatterColor;
       uniform float musicScatterStrength;
       uniform float musicOpticalScatter;
@@ -194,14 +222,11 @@ export class MusicSelectionLighting {
       // left X, bottom Y, top Y, inverse height — shared with the real shell.
       uniform vec4 musicShellBounds;
       uniform vec2 musicEdgeFalloff;
-      uniform float musicWindowAmbient;
-      uniform float musicWindowGain;
     ` + shader.fragmentShader;
     // Shape only reflected light. Emissive parts retain their authored output.
     shader.fragmentShader = shader.fragmentShader.replace("#include <lights_fragment_end>", `
       #include <lights_fragment_end>
-      vec3 musicWindowDistance = (vMusicOrigin - musicLightColumn) / vec3(6.0, 4.2, 5.5);
-      float musicWindowLight = mix(musicWindowAmbient, musicWindowGain, exp(-dot(musicWindowDistance, musicWindowDistance)));
+      float musicWindowLight = vMusicWindow.x;
       reflectedLight.directDiffuse *= musicWindowLight;
       reflectedLight.indirectDiffuse *= musicWindowLight;
       reflectedLight.directSpecular *= musicWindowLight;
@@ -218,25 +243,11 @@ export class MusicSelectionLighting {
     const glass = surface === "Frosted_Polymer";
     const spine = surface === "Ivory_Edges";
     shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
-      float laneDistance = abs(vMusicOrigin.x - musicLightColumn.x);
-      float laneRadius = laneDistance / 3.2;
-      float coreLight = exp(-laneRadius * laneRadius * laneRadius * laneRadius);
-      float spillRadius = laneDistance / 7.2;
-      float spillLight = exp(-spillRadius * spillRadius * spillRadius * spillRadius);
-      // Both neighboring genre columns receive a broad, weaker wash. Two lanes
-      // away it has almost vanished; only nearby rows carry the cross-shelf band.
-      float laneLight = 0.58 * coreLight + 0.42 * spillLight;
-      float rowDistance = (vMusicOrigin.z - musicLightColumn.z) / 5.5;
-      float rowLight = exp(-rowDistance * rowDistance);
-      float hotDistance = (vMusicOrigin.z - musicLightColumn.z) / 1.1;
-      float hotLight = exp(-hotDistance * hotDistance);
-      // The reference has a warm local ribbon, not uniformly glowing spines.
-      float neighborDistance = (vMusicOrigin.z - musicLightColumn.z) / 2.4;
-      float neighborLight = exp(-neighborDistance * neighborDistance);
-      float guidedLight = 0.58 * coreLight * mix(0.12, 1.0, rowLight)
-                        + 0.42 * spillLight * neighborLight;
+      float guidedLight = vMusicWindow.y;
       outgoingLight *= mix(0.96, 1.04, guidedLight);
       ${glass || spine ? `
+        float laneLight = vMusicWindow.z;
+        float hotLight = vMusicWindow.w;
         float fromSpine = max(0.0, vMusicLocal.x - musicShellBounds.x);
         float edgeTransport = exp(-fromSpine * musicEdgeFalloff.x);
         float panelHeight = clamp((vMusicLocal.y - musicShellBounds.y) * musicShellBounds.w, 0.0, 1.0);

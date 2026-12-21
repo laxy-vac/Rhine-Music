@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { hasKnownCoverage, sameBackFaceCoverage } from "./music-transmission-reuse";
 
 type AppearanceShader = Parameters<THREE.Material["onBeforeCompile"]>[0];
 
@@ -10,12 +11,16 @@ type MaterialWrapper = {
   originalCacheKeyMethod: THREE.Material["customProgramCacheKey"];
 };
 
-const VERSION = "music-array-appearance-v4";
+const VERSION = "music-array-appearance-v5";
 const VERTEX_DECLARATION_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_DECLARATION_V4";
 const VERTEX_VALUE_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_VALUE_V4";
 const VERTEX_COLOR_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_COLOR_V4";
 const VERTEX_WORLD_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_WORLD_V4";
 const FRAGMENT_MARKER = "MUSIC_ARRAY_APPEARANCE_FRAGMENT_V4";
+
+// The highest 4x4 Bayer threshold is 15.5 / 16. Leave half a step for
+// attribute rounding and interpolation: a settling spring need not reach 1.
+export const FULL_ROW_ALPHA = 63 / 64;
 
 /**
  * Carries per-instance row styling and shares ordered alpha discard with depth
@@ -42,6 +47,11 @@ export class MusicArrayAppearance {
   setSubmersion(enabled: boolean, groundY: number): void {
     this.submersionEnabledUniform.value = enabled ? 1 : 0;
     this.submersionGroundYUniform.value = Number.isFinite(groundY) ? groundY : 0;
+  }
+
+  /** Shared by the album casters and the rack. Never specialize it per mesh. */
+  setShadowCoverage(fullCoverage: boolean): void {
+    if (this.depthMaterial) this.patchAuxiliary(this.depthMaterial, fullCoverage);
   }
 
   get backgroundColor() { return this.pageColor; }
@@ -94,6 +104,55 @@ export class MusicArrayAppearance {
     }
   }
 
+  /** On a moving shelf the nearest row can be fading while every later row is
+   * solid. Preserve draw order and the packed buffers: draw the fading prefix
+   * normally, then clip that prefix in the solid program's vertex stage. The
+   * second draw can reject occluded glass before expensive fragment shading. */
+  renderMixedRows(renderer: THREE.WebGLRenderer, meshes: readonly THREE.InstancedMesh[], render: () => void): void {
+    const splits = new Map<THREE.Object3D, { mesh: THREE.InstancedMesh; wrapper: MaterialWrapper; prefix: number }>();
+    for (const mesh of meshes) {
+      const material = mesh.material, color = mesh.instanceColor;
+      if (!mesh.visible || !color || color.meshPerAttribute !== 1 || mesh.count > color.count ||
+          !(material instanceof THREE.MeshPhysicalMaterial) || !material.visible || material.transparent ||
+          !material.depthWrite || !material.depthTest || material.alphaTest || material.alphaHash ||
+          mesh.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender ||
+          material.onBeforeRender !== THREE.Material.prototype.onBeforeRender || !hasKnownCoverage(material)) continue;
+      const wrapper = this.wrappers.get(material);
+      if (!wrapper || wrapper.fullCoverage || wrapper.hook !== material.onBeforeCompile ||
+          wrapper.cacheKey !== material.customProgramCacheKey) continue;
+      let prefix = 0;
+      while (prefix < mesh.count && color.getX(prefix) < 1 + FULL_ROW_ALPHA) prefix++;
+      if (!prefix || prefix === mesh.count) continue;
+      let end = prefix;
+      while (end < mesh.count && color.getX(end) >= 1 + FULL_ROW_ALPHA) end++;
+      if (end === mesh.count) splits.set(mesh, { mesh, wrapper, prefix });
+    }
+    if (!splits.size) return render();
+
+    // Only split the original colour draw, never an override or shadow copy.
+    const direct = renderer.renderBufferDirect;
+    renderer.renderBufferDirect = (camera, scene, geometry, material, object, group) => {
+      const split = splits.get(object);
+      if (!split || material !== split.mesh.material)
+        return direct.call(renderer, camera, scene, geometry, material, object, group);
+      const { mesh, prefix, wrapper } = split, count = mesh.count;
+      try {
+        mesh.count = prefix;
+        direct.call(renderer, camera, scene, geometry, material, object, group);
+        mesh.count = count;
+        wrapper.fullCoverage = true;
+        material.needsUpdate = true;
+        direct.call(renderer, camera, scene, geometry, material, object, group);
+      } finally {
+        mesh.count = count;
+        wrapper.fullCoverage = false;
+        material.needsUpdate = true;
+      }
+    };
+    try { render(); }
+    finally { renderer.renderBufferDirect = direct; }
+  }
+
   release(mesh: THREE.InstancedMesh): void {
     this.assignedDepthMeshes.delete(mesh);
     this.dirtyInstanceAttributes.delete(mesh);
@@ -123,12 +182,18 @@ export class MusicArrayAppearance {
     const hook: THREE.Material["onBeforeCompile"] = (shader, renderer) => {
       originalHook.call(material, shader, renderer);
       this.patchShader(shader, wrapper.fullCoverage);
+      if (wrapper.fullCoverage && material instanceof THREE.MeshPhysicalMaterial) {
+        shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", `#include <project_vertex>
+          #ifdef USE_INSTANCING_COLOR
+            if (instanceColor.r < ${1 + FULL_ROW_ALPHA}) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          #endif`);
+      }
     };
     const cacheKey: THREE.Material["customProgramCacheKey"] = () =>
       `${originalCacheKey()}-${VERSION}${wrapper.fullCoverage ? "-full" : ""}`;
     const wrapper: MaterialWrapper = { fullCoverage, hook, cacheKey, originalHook, originalCacheKeyMethod };
 
-    material.onBeforeCompile = hook;
+    material.onBeforeCompile = sameBackFaceCoverage(hook, originalHook);
     material.customProgramCacheKey = cacheKey;
     material.needsUpdate = true;
     this.wrappers.set(material, wrapper);
@@ -230,9 +295,9 @@ export class MusicArrayAppearance {
       );
     }
 
-    // MASK/normal/depth always keep the original coverage test. On a fully
-    // covered colour pass, omit discard at compile time (not a uniform branch)
-    // so early depth tests can reject hidden glass before physical shading.
+    // Omit discard at compile time only on fully covered passes. A shared
+    // normal or depth pass needs the same guarantee across all its batches.
+    // The fade mask always keeps the original tests and tint varyings.
     // Keep the vertex colour correction and the material's own clipping intact.
     if (fullCoverage) return;
     const fragmentShader = shader.fragmentShader;
