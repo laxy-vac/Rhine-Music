@@ -107,6 +107,15 @@ export class MusicArrayFadePass extends Pass {
     this.pageOutputColor.copy(color).convertLinearToSRGB();
   }
 
+  setSamples(samples: number): void {
+    if (this.maskTarget.samples === samples) return;
+    this.maskTarget.dispose();
+    this.maskTarget.samples = samples;
+    this.maskTarget.resolveDepthBuffer = false;
+  }
+
+  get outputMaterial() { return this.compositeMaterial; }
+
   override setSize(width: number, height: number): void {
     this.maskTarget.setSize(Math.max(1, Math.floor(width)), Math.max(1, Math.floor(height)));
   }

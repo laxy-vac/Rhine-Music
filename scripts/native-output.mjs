@@ -545,11 +545,11 @@ export class NativeOutput {
      }
      return active.releasedState
    }
-   const readStatus=async()=>{
+   const readStatus=async(spectrumDemand)=>{
      if(active.releasePromise)await active.releasePromise
      if(this.active!==active||active.generation!==this.generation||this.cancelledSessions.has(value.session))return {stale:true}
      if(active.released)return active.releasedState
-     const state=this.timeline(await this.command({cmd:'status',session:value.session}))
+     const state=this.timeline(await this.command({cmd:'status',session:value.session,...(typeof spectrumDemand==='boolean'?{spectrum:spectrumDemand}:{})}))
      if(active.releasePromise) {
        await active.releasePromise
        return this.active===active?active.releasedState:{stale:true}
@@ -559,7 +559,10 @@ export class NativeOutput {
      if(state.ended||state.error)return this.releaseActiveOutput(active,state)
      return {...state,sonyProcessing:this.processing()}
    }
-   if(value.action==='status')return readStatus()
+   if(value.action==='status') {
+     if(value.spectrum!==undefined&&typeof value.spectrum!=='boolean')throw fail('无效的频谱需求状态')
+     return readStatus(value.spectrum)
+   }
    if(processing&&JSON.stringify(processing)===JSON.stringify(active.settings.processing))return readStatus()
    if(processing?.bitPerfect) {
      // Saved DSP edits must not crossfade or reconfigure the active identity path.

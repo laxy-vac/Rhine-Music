@@ -10,13 +10,15 @@ export type CoverSnapshotLease<T> = {
   release(): void;
 };
 
+export type CoverSnapshotDisposalReason = "evicted" | "cleared";
+
 /** Small high-resolution LRU whose live entries cannot be evicted. */
 export class CoverSnapshotCache<T> {
   readonly capacity: number;
   private readonly entries = new Map<string, CoverSnapshotEntry<T>>();
-  private readonly disposeValue: (value: T) => void;
+  private readonly disposeValue: (value: T, reason: CoverSnapshotDisposalReason) => void;
 
-  constructor(capacity: number, dispose: (value: T) => void) {
+  constructor(capacity: number, dispose: (value: T, reason: CoverSnapshotDisposalReason) => void) {
     if (!Number.isSafeInteger(capacity) || capacity < 0)
       throw new RangeError("Cover snapshot cache capacity must be a non-negative safe integer.");
     this.capacity = capacity;
@@ -65,8 +67,17 @@ export class CoverSnapshotCache<T> {
   }
 
   clear(): void {
-    for (const entry of this.entries.values()) this.disposeValue(entry.value);
+    for (const entry of this.entries.values()) this.disposeValue(entry.value, "cleared");
     this.entries.clear();
+  }
+
+  /** Clear cached copies while selections and outgoing animations retain leases. */
+  clearUnused(): void {
+    for (const [key, entry] of this.entries) {
+      if (entry.references !== 0) continue;
+      this.entries.delete(key);
+      this.disposeValue(entry.value, "cleared");
+    }
   }
 
   private lease(entry: CoverSnapshotEntry<T>): CoverSnapshotLease<T> {
@@ -95,7 +106,7 @@ export class CoverSnapshotCache<T> {
     for (const [key, entry] of this.entries) {
       if (entry.references !== 0) continue;
       this.entries.delete(key);
-      this.disposeValue(entry.value);
+      this.disposeValue(entry.value, "evicted");
       return true;
     }
     return false;

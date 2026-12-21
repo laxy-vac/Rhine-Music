@@ -64,6 +64,11 @@ export class FutureEntry {
     stage.dataset.futureEntryMode = this.mode;
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(stage);
+    const caption = document.getElementById("desktop-window-drag");
+    if (caption) this.resizeObserver.observe(caption);
+    window.addEventListener("resize", () => {
+      requestAnimationFrame(() => { if (this.active) this.resize(); });
+    }, { signal: this.events.signal });
     this.resize();
     this.render();
     void document.fonts.ready.then(() => {
@@ -131,6 +136,12 @@ export class FutureEntry {
   private resize() {
     const scale = Math.min(this.stage.clientWidth / 1920, this.stage.clientHeight / 1080);
     this.overlay.style.setProperty("--future-entry-scale", String(scale));
+    // Caption controls live outside the fitted stage and use viewport pixels.
+    const stageBounds = this.stage.getBoundingClientRect();
+    const captionBottom = document.getElementById("desktop-window-drag")?.getBoundingClientRect().bottom ?? 0;
+    const stageScale = this.stage.clientHeight > 0 ? stageBounds.height / this.stage.clientHeight : 1;
+    const inset = stageScale > 0 ? Math.max(0, (captionBottom - stageBounds.top) / stageScale) : 0;
+    this.overlay.style.setProperty("--future-entry-window-inset", `${inset}px`);
   }
 
   private fitWelcomeText() {

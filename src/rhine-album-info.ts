@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { MusicPaperAtlasUploads } from "./music-paper-atlas-upload";
 import type { ArchiveRecord } from "./data.ts";
 import { assetUrl } from "./asset-url.ts";
 import { labelMarkSvg } from "./brand.ts";
@@ -163,6 +164,7 @@ export class CaseAlbumInfo {
   private readonly selectedCanvas: HTMLCanvasElement;
   private readonly badgeAtlasCanvas: HTMLCanvasElement;
   private readonly arrayLabelTextures: THREE.CanvasTexture[];
+  private readonly paperUploads: MusicPaperAtlasUploads;
   private readonly selectedTexture: THREE.CanvasTexture;
   private readonly badgeAtlasTexture: THREE.CanvasTexture;
   private readonly arrayLabelMaterial: THREE.MeshBasicMaterial;
@@ -170,9 +172,14 @@ export class CaseAlbumInfo {
   private readonly selectedLabelMaterial: THREE.MeshBasicMaterial;
   private readonly selectedBadgeMaterial: THREE.ShaderMaterial;
   private readonly residentLabelTextures = new Set<THREE.CanvasTexture>();
-  private readonly snapshotLabelTextures = new CoverSnapshotCache<THREE.CanvasTexture>(16, texture => {
+  private recycledLabelTexture?: THREE.CanvasTexture;
+  private readonly snapshotLabelTextures = new CoverSnapshotCache<THREE.CanvasTexture>(16, (texture, reason) => {
     this.residentLabelTextures.delete(texture);
-    texture.dispose();
+    // Only LRU eviction guarantees there are no live outgoing/selected leases.
+    // Keep one storage allocation for the immediately following cache miss.
+    if (reason === "evicted" && !this.disposed && !this.recycledLabelTexture)
+      this.recycledLabelTexture = texture;
+    else texture.dispose();
   });
   private layout: CaseLayout;
   private selectedRecord?: RhineInfoRecord;
@@ -252,6 +259,7 @@ export class CaseAlbumInfo {
     this.selectedTexture = new THREE.CanvasTexture(this.selectedCanvas);
     this.badgeAtlasTexture = new THREE.CanvasTexture(this.badgeAtlasCanvas);
     for (const texture of this.arrayLabelTextures) configureCanvasTexture(texture, this.anisotropy);
+    this.paperUploads = new MusicPaperAtlasUploads(this.arrayLabelCanvases, this.arrayLabelTextures, this.tileWidth, this.tileHeight);
     configureCanvasTexture(this.selectedTexture, this.anisotropy);
     configureCanvasTexture(this.badgeAtlasTexture, this.anisotropy);
 
@@ -555,7 +563,7 @@ export class CaseAlbumInfo {
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.clearRect(x, y, this.tileWidth, this.tileHeight);
       context.drawImage(this.labelTileCanvas, x, y, this.tileWidth, this.tileHeight);
-      this.arrayLabelTextures[location.page].needsUpdate = true;
+      this.paperUploads.mark(location.page, location.localSlot);
     }
     if (this.slotAtlasIndices[slot] !== print.atlasSlot) {
       const page = this.atlasLayout.pages[location.page];
@@ -616,13 +624,18 @@ export class CaseAlbumInfo {
   }
 
   private createResidentLabelTexture(index: number | undefined): THREE.CanvasTexture {
-    const canvas = document.createElement("canvas");
-    canvas.width = LABEL_WIDTH;
-    canvas.height = this.labelCanvasHeight;
+    const recycled = this.recycledLabelTexture;
+    this.recycledLabelTexture = undefined;
+    const canvas = recycled ? recycled.image as HTMLCanvasElement : document.createElement("canvas");
+    if (!recycled) {
+      canvas.width = LABEL_WIDTH;
+      canvas.height = this.labelCanvasHeight;
+    }
     paintArchiveLabel(canvas, index, this.labelMarkImage, { fit: this.structure === "punk" ? "contain" : "stretch" });
-    const texture = new THREE.CanvasTexture(canvas);
-    configureCanvasTexture(texture, this.anisotropy);
+    const texture = recycled ?? new THREE.CanvasTexture(canvas);
+    if (!recycled) configureCanvasTexture(texture, this.anisotropy);
     this.copyLabelSampling(this.activeSelectedLabelTexture(), texture);
+    if (recycled) texture.needsUpdate = true;
     this.residentLabelTextures.add(texture);
     return texture;
   }
@@ -711,6 +724,29 @@ export class CaseAlbumInfo {
     this.selectedRecord = record;
     this.selectedIndex = index;
     this.paintSelected();
+  }
+
+  /** Prepare a likely next label without changing focus, visibility or leases. */
+  prepareSelection(index: number, renderer: THREE.WebGLRenderer): void {
+    if (this.disposed || !this.assetsSettled || !this.labelResidencyEnabled) return;
+    const lease = this.snapshotLabelTextures.acquire(this.labelTextureKey(index), () => this.createResidentLabelTexture(index));
+    if (!lease) return;
+    try { renderer.initTexture(lease.value); }
+    finally { lease.release(); }
+  }
+
+  clearPreparedSelections(): void {
+    if (this.disposed) return;
+    this.selectedLabelLease?.release(); this.selectedLabelLease = undefined;
+    this.snapshotLabelTextures.clearUnused();
+    this.recycledLabelTexture?.dispose(); this.recycledLabelTexture = undefined;
+    this.selectedKey = undefined;
+    this.paintSelected(true);
+  }
+
+  /** Upload changed resident paper tiles before any scene pass samples them. */
+  flushUploads(renderer: THREE.WebGLRenderer): void {
+    if (!this.disposed) this.paperUploads.flush(renderer);
   }
 
   /** Recompute visual keys and repaint after record metadata was edited in place. */
@@ -848,6 +884,7 @@ export class CaseAlbumInfo {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.paperUploads.dispose();
     this.labelPrints.clear();
     for (const mesh of [this.arrayLabel, this.arrayBadge, this.selectedLabel, this.selectedBadge])
       mesh.removeFromParent();
@@ -863,6 +900,8 @@ export class CaseAlbumInfo {
     this.selectedLabelLease?.release();
     this.selectedLabelLease = undefined;
     this.snapshotLabelTextures.clear();
+    this.recycledLabelTexture?.dispose();
+    this.recycledLabelTexture = undefined;
     this.selectedTexture.dispose();
     this.badgeAtlasTexture.dispose();
   }

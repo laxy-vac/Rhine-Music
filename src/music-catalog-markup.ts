@@ -2,7 +2,7 @@ import type { ArchiveRecord } from "./data";
 import type { MusicTrack } from "./music-types";
 import { musicApplication } from "./music-application-state";
 import { trUi } from "./i18n";
-import { legacyCatalogOptions, musicGridPageSizes } from "./music-view-settings";
+import { availableMusicSorts, legacyCatalogOptions, musicGridPageSizes, type MusicViewSettings } from "./music-view-settings";
 import { musicCountLabel, musicInterfaceLabels, type MusicBrowseChoice, type MusicBrowseField } from "./music-interface-labels";
 import { getMusicGridPage } from "./music-grid-page";
 import {
@@ -11,8 +11,10 @@ import {
   getMusicDisplayEntries,
   getMusicEntryByKey,
   getMusicFocusedEntry,
+  getMusicCatalogFilters,
   type MusicDisplayEntry,
 } from "./music-catalog";
+import { hasCatalogFilters } from "./music-catalog-filters";
 
 const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, character => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -22,13 +24,14 @@ export function musicCatalogToolsMarkup(): string {
   const view = getMusicCatalogOptions();
   const page = getMusicGridPage();
   const unit = musicCountLabel(view.show === "tracks" ? "track" : "album", page.total);
+  const availableSorts = new Set(availableMusicSorts(view.group));
   const pageSize = musicInterfaceLabels.browse.fields.perPage;
   const perPage = `<div class="foobar-tool-group foobar-catalog-control foobar-grid-page-size" data-field="pageSize" role="group" aria-label="${escapeHtml(trUi(pageSize.ariaKey))}"><small>${escapeHtml(pageSize.tag)}</small><div>${musicGridPageSizes.map(size => `<button type="button" data-music-grid-size="${size}" aria-pressed="${view.gridPageSize === size}">${size}</button>`).join("")}</div></div>`;
   const fields: readonly [MusicBrowseField, { tag: string; ariaKey: string }, readonly MusicBrowseChoice[]][] = [
     ["show", musicInterfaceLabels.browse.fields.show, musicInterfaceLabels.browse.choices.show],
     ["layout", musicInterfaceLabels.browse.fields.layout, musicInterfaceLabels.browse.choices.layout],
     ["group", musicInterfaceLabels.browse.fields.group, musicInterfaceLabels.browse.choices.group],
-    ["sort", musicInterfaceLabels.browse.fields.sort, musicInterfaceLabels.browse.choices.sort],
+    ["sort", musicInterfaceLabels.browse.fields.sort, musicInterfaceLabels.browse.choices.sort.filter(({ value }) => availableSorts.has(value as MusicViewSettings["sort"]))],
   ];
   const controls =
     fields.map(([field, copy, options]) => `<div class="foobar-tool-group foobar-catalog-control" data-field="${field}" role="group" aria-label="${escapeHtml(trUi(copy.ariaKey))}"><small>${escapeHtml(copy.tag)}</small><div>${options.map(({ value, label }) =>
@@ -63,7 +66,7 @@ function coverMarkup(record: ArchiveRecord, className: string) {
   const alt = `${album?.artist || record.en || record.lead || ""} · ${album?.title || record.title || ""}`.trim();
   return album?.coverUrl
     ? `<img class="${className}" src="${escapeHtml(album.coverUrl)}" alt="${escapeHtml(alt)}" loading="lazy"/>`
-    : `<span class="${className} foobar-cover-placeholder" aria-hidden="true">AUDIO ARCHIVE</span>`;
+    : `<span class="${className} foobar-cover-placeholder" aria-hidden="true">RHINE LAB</span>`;
 }
 
 function albumCard(entry: MusicDisplayEntry, selectedEntryKey: string, groupName: string) {
@@ -109,7 +112,7 @@ export function musicGridMarkup(selectedIndex: number, selectedEntryKey?: string
     : getMusicFocusedEntry(selectedIndex);
   const currentEntryKey = currentEntry?.key || "";
   const unit = musicCountLabel(view.show === "tracks" ? "track" : "album", page.total);
-  const groupLabel = view.group === "none" ? musicInterfaceLabels.catalog.allGroup : musicInterfaceLabels.browse.choices.group.find(choice => choice.value === view.group)?.label || musicInterfaceLabels.catalog.allGroup;
+  const groupLabel = musicInterfaceLabels.browse.choices.group.find(choice => choice.value === view.group)?.label || musicInterfaceLabels.catalog.allGroup;
   const content = page.groups.map(({ group, index, entryKeys }) => {
     const groupEntries = entryKeys.map(key => entriesByKey.get(key)).filter((entry): entry is MusicDisplayEntry => !!entry);
     const cards = groupEntries.map(entry => entry.track
@@ -121,6 +124,8 @@ export function musicGridMarkup(selectedIndex: number, selectedEntryKey?: string
   const count = page.total;
   const previousPage = Math.max(0, page.pageIndex - 1), nextPage = Math.min(page.pageCount - 1, page.pageIndex + 1);
   const pagination = `<nav class="music-grid-pagination" aria-label="${escapeHtml(trUi("网格分页"))}"><span class="music-grid-range">${count ? page.start + 1 : 0}–${page.end} / ${count} ${unit}</span><button type="button" data-music-grid-direction="previous" data-music-grid-page="${previousPage}" aria-label="${escapeHtml(trUi("上一页"))}"${page.pageIndex === 0 ? " disabled" : ""}>←</button><output class="music-grid-page-status">${String(count ? page.pageIndex + 1 : 0).padStart(2, "0")} / ${String(count ? page.pageCount : 0).padStart(2, "0")}</output><button type="button" data-music-grid-direction="next" data-music-grid-page="${nextPage}" aria-label="${escapeHtml(trUi("下一页"))}"${page.pageIndex >= page.pageCount - 1 ? " disabled" : ""}>→</button></nav>`;
-  const empty = query ? `${trUi("无匹配结果")} · ${query}` : trUi("暂无唱片记录");
-  return `<div class="foobar-catalog-grid" data-foobar-layout="${layout}" data-foobar-show="${view.show}" data-grid-page="${page.pageIndex}" data-grid-total="${count}">${content || `<p class="foobar-catalog-empty">${escapeHtml(empty)}</p>`}${pagination}</div>`;
+  const filtered = !!query || hasCatalogFilters(getMusicCatalogFilters());
+  const empty = filtered ? trUi("没有匹配的专辑或曲目") : trUi("暂无唱片记录");
+  const recovery = filtered ? `<div class="music-catalog-empty-actions"><button type="button" data-action="catalog-filters">${escapeHtml(trUi("调整筛选"))}</button><button type="button" data-action="clear-catalog-filters">${escapeHtml(trUi("恢复全部展示"))}</button></div>` : "";
+  return `<div class="foobar-catalog-grid" data-foobar-layout="${layout}" data-foobar-show="${view.show}" data-grid-page="${page.pageIndex}" data-grid-total="${count}">${content || `<div class="foobar-catalog-empty"><p>${escapeHtml(empty)}</p>${recovery}</div>`}${pagination}</div>`;
 }

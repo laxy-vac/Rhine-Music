@@ -123,7 +123,7 @@ export function casePartsForStructure(structure: CaseStructure): CasePart[] {
 export const caseStructureLabels: Record<CaseStructure, string> = {
   minimal: "简单粗糙",
   rhine: "精细",
-  punk: "仿孤星拓展",
+  punk: "自定义拓展",
 };
 
 export const casePartLabels: Record<CasePart, string> = {

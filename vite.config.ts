@@ -5,6 +5,11 @@ import { defineConfig } from "vite";
 const projectRoot = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  server: {
+    // Runtime profiles contain locked Chromium databases and build caches.
+    // They are never source inputs and must not be watched by the dev server.
+    watch: { ignored: ["**/.tools/**"] },
+  },
   build: {
     rollupOptions: {
       input: {

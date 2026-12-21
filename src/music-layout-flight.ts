@@ -151,13 +151,15 @@ export class MusicLayoutTransition {
     catalog = new Map<string, CanonicalSlot>()) {
     if (this.plan) return this.plan;
     this.targetCell = { ...selected }; this.targetRow = Math.abs(rowSpacing);
-    // Each MATRIX column repeats its valid entries. Freeze one complete cycle
-    // per finite ARRAY column; its small rail-phase adjustment preserves all
-    // residents while keeping a short last column densely filled in MATRIX.
+    // Match by real entry identity: several finite ARRAY continuation shelves
+    // become one MATRIX category lane. Visible row copies keep separate cells.
     const arrayOrigin = this.fromShelf ? this.sourceCell : selected;
     const matrixOrigin = this.fromShelf ? selected : this.sourceCell;
     const matrixCells = this.fromShelf ? target : this.source.map(source => source.cell);
-    this.addresses = musicLayoutAddresses(catalog.size ? catalog : this.catalog, arrayOrigin, matrixOrigin, matrixCells);
+    const sourceCatalog = this.catalog.size ? this.catalog : catalog;
+    const targetCatalog = catalog.size ? catalog : this.catalog;
+    this.addresses = musicLayoutAddresses(this.fromShelf ? sourceCatalog : targetCatalog,
+      arrayOrigin, matrixOrigin, matrixCells, this.fromShelf ? targetCatalog : sourceCatalog);
     this.arraySelection = { ...arrayOrigin };
     this.arrayColumn = -Math.max(4.7, this.bounds.max.x - this.bounds.min.x + .5);
     this.arrayRow = -(this.fromShelf ? this.sourceRow : this.targetRow);

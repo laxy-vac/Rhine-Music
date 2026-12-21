@@ -67,6 +67,8 @@ export interface LyricsCustomSourceConfig {
 
 export interface LyricsPageCallbacks {
   seek: (seconds: number) => void;
+  playFrom?: (seconds: number) => void | Promise<void>;
+  reduced?: () => boolean;
   spectrum: () => SpectrumSnapshot | undefined;
   notify: (message: string) => void;
   openSettings: () => void;
@@ -81,6 +83,7 @@ interface LyricsGlobalSettings {
 }
 
 type LyricsKind = "local" | "cloud";
+type LyricsSurface = "listening" | "details";
 interface LyricsStatePayload {
   lyric: LyricDocument | null;
   activeKind: LyricsKind;
@@ -262,10 +265,21 @@ async function responseJson<T>(response: Response): Promise<T> {
 export function setupLyricsPage(
   host: HTMLElement,
   callbacks: LyricsPageCallbacks,
-): { currentLine(position?: number): string; refreshCasePreview(): void; update(state: MusicPlayerState, album?: MusicAlbum): void; setVisible(visible: boolean): void; destroy(): void } {
+): {
+  currentLine(position?: number): string;
+  currentLineText(position?: number): string;
+  refreshCasePreview(): void;
+  settingsButton: HTMLButtonElement;
+  closeOptions(): void;
+  mountSurface(host: HTMLElement, surface: LyricsSurface): void;
+  update(state: MusicPlayerState, album?: MusicAlbum): void;
+  setVisible(visible: boolean): void;
+  destroy(): void;
+} {
   let latestState: MusicPlayerState | undefined;
   let latestAlbum: MusicAlbum | undefined;
   let visible = false;
+  let surface: LyricsSurface | "legacy" = "legacy";
   let disposed = false;
   let activeTrackId = "";
   let activeMetadataSignature = "";
@@ -275,6 +289,15 @@ export function setupLyricsPage(
   let parsedLyrics: ParsedLyrics | null = null;
   let activeLineIndex = -2;
   let followEnabled = true;
+  let browseLineIndex = -1;
+  let lyricRows: HTMLElement[] = [];
+  let rowCenters: number[] = [];
+  let returnTimer = 0;
+  let geometryFrame = 0;
+  let browseFrame = 0;
+  let suppressClickUntil = 0;
+  const lyricTouches = new Set<number>();
+  let lyricPointer: { id: number; y: number; scrollTop: number; scale: number; dragging: boolean; native: boolean } | undefined;
   let sourceList: LyricsSource[] = [];
   let globalSettings: LyricsGlobalSettings | undefined;
   let activeKind: LyricsKind = "cloud";
@@ -303,6 +326,7 @@ export function setupLyricsPage(
   let activeMobileQuery: MediaQueryList | undefined;
   let preferenceDialogTrackId = "";
   let preferenceDialogOpener: HTMLElement | null = null;
+  let preferenceDialogPreviousFocus: HTMLElement | null = null;
   let searchBusy = false;
   let activeSearch: AbortController | undefined;
   let archiveQueueSignature = "";
@@ -310,6 +334,7 @@ export function setupLyricsPage(
   const workspace = element("div", "lyrics-workspace");
   const archiveLayout = element("div", "lyrics-archive-layout");
   archiveLayout.style.display = "contents";
+  const coverColumn = element("div", "lyrics-cover-column");
   const musicApp = host.closest<HTMLElement>(".music-app");
   const left = element("details", "lyrics-side lyrics-left");
   left.open = true;
@@ -351,9 +376,16 @@ export function setupLyricsPage(
 
   const sourceAnalysis = element("section", "lyrics-archive-analysis");
   sourceAnalysis.hidden = true;
-  sourceAnalysis.append(element("div", "lyrics-data-heading", "ANALYSIS LOG"));
+  const sourceAnalysisHeading = element("div", "lyrics-data-heading", "TRACK / INFO");
+  sourceAnalysis.append(sourceAnalysisHeading);
   const sourceAnalysisRows = Array.from({ length: 5 }, () => element("div", "lyrics-data-row"));
   sourceAnalysis.append(...sourceAnalysisRows);
+
+  const detailsPanel = element("section", "lyrics-details-layout");
+  const detailsSummary = element("section", "lyrics-details-summary");
+  const detailsSummaryHeading = element("div", "lyrics-data-heading", "CURRENT TRACK");
+  const detailsCards = element("div", "lyrics-details-cards");
+  const detailsMetadata = element("section", "lyrics-details-metadata");
 
   const spectrumSection = element("section", "lyrics-spectrum-section");
   const spectrumTitle = element("div", "lyrics-data-heading", trUi("实时频谱 · 32 段"));
@@ -395,17 +427,12 @@ export function setupLyricsPage(
   trackPreferenceButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 7h5m4 0h7M4 17h9m4 0h3M9 4v6m4 4v6"/></svg>';
   mainHeader.append(mainHeading, headerActions);
   const syncTools = element("div", "lyrics-sync-tools");
-  const followLabel = element("label", "lyrics-follow-control");
-  const followInput = element("input");
-  followInput.type = "checkbox";
-  followInput.setAttribute("role", "switch");
-  followInput.checked = true;
-  followLabel.append(followInput, element("span", "", trUi("跟随播放")));
-  const resumeFollow = element("button", "lyrics-quiet-button", trUi("回到当前行"));
+  const resumeFollow = element("button", "lyrics-quiet-button lyrics-return-current", trUi("回到当前行"));
   resumeFollow.type = "button";
   resumeFollow.hidden = true;
   const currentTimeLabel = element("span", "lyrics-current-time", "00:00 / 00:00");
-  syncTools.append(lineCounter, followLabel, resumeFollow, currentTimeLabel);
+  syncTools.append(lineCounter, resumeFollow, currentTimeLabel);
+  const lyricsViewport = element("div", "lyrics-scroll-viewport");
   const lyricsScroller = element("div", "lyrics-scroller");
   lyricsScroller.tabIndex = 0;
   lyricsScroller.setAttribute("aria-label", trUi("按播放进度同步的歌词"));
@@ -414,6 +441,19 @@ export function setupLyricsPage(
   archiveLineIndex.hidden = true;
   archiveLineIndex.setAttribute("aria-hidden", "true");
   lyricsScroller.append(lyricsList, archiveLineIndex);
+  const browseMarker = element("div", "lyrics-browse-marker");
+  browseMarker.hidden = true;
+  browseMarker.setAttribute("role", "group");
+  browseMarker.setAttribute("aria-label", trUi("歌词浏览定位"));
+  const browseRule = element("span", "lyrics-browse-rule");
+  browseRule.setAttribute("aria-hidden", "true");
+  const browsePlay = element("button", "lyrics-browse-play");
+  browsePlay.type = "button";
+  browsePlay.setAttribute("aria-label", trUi("播放指示行"));
+  browsePlay.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7Z" fill="currentColor"/></svg>';
+  const browseTime = element("span", "lyrics-browse-time", "00:00");
+  browseMarker.append(browseRule, browsePlay, browseTime);
+  lyricsViewport.append(lyricsScroller, browseMarker);
   const lyricsNotice = element("section", "lyrics-notice");
   lyricsNotice.dataset.state = "standby";
   lyricsNotice.setAttribute("role", "status");
@@ -440,7 +480,7 @@ export function setupLyricsPage(
   noticeBody.append(noticeEyebrow, noticeTitle, noticeText, noticeFoot, retryLyricsButton);
   noticeFrame.append(noticeRail, noticeBody);
   lyricsNotice.append(noticeFrame);
-  main.append(mainHeader, syncTools, lyricsScroller, lyricsNotice);
+  main.append(mainHeader, syncTools, lyricsViewport, lyricsNotice);
 
   const right = element("details", "lyrics-side lyrics-right");
   right.open = true;
@@ -479,7 +519,7 @@ export function setupLyricsPage(
   const casePreview = callbacks.createCasePreview?.(casePreviewHost);
   const syncCasePreviewState = () => archiveCoverFrame.classList.toggle("has-case-preview", casePreviewHost.dataset.casePreviewState === "ready");
   casePreviewHost.addEventListener("case-preview-state", syncCasePreviewState);
-  const syncCasePreviewVisibility = () => casePreview?.setVisible(visible && right.open && !!latestState?.currentTrack);
+  const syncCasePreviewVisibility = () => casePreview?.setVisible(visible && surface !== "listening" && right.isConnected && right.open && !!latestState?.currentTrack);
   right.addEventListener("toggle", syncCasePreviewVisibility);
   archiveCoverButton.append(archiveCoverFrame);
   const archiveProfileTags = element("div", "lyrics-archive-profile-tags");
@@ -638,8 +678,55 @@ export function setupLyricsPage(
   rightBody.append(archiveProfile, archiveQueue, coverFrame, albumTitle, albumArtist, albumMeta);
   right.append(rightBody);
   archiveLayout.append(left, main, right);
-  workspace.append(archiveLayout, preferenceDialog);
+  workspace.append(archiveLayout);
   host.replaceChildren(workspace);
+
+  function preferenceOverlayRoot(targetHost: HTMLElement): HTMLElement | null {
+    const stage = targetHost.closest<HTMLElement>(".music-app");
+    return stage?.querySelector<HTMLElement>(":scope > [data-audio-stage-overlay-root]")
+      ?? stage?.querySelector<HTMLElement>("[data-audio-stage-overlay-root]")
+      ?? null;
+  }
+
+  const initialOverlayRoot = preferenceOverlayRoot(host);
+  if (initialOverlayRoot) initialOverlayRoot.append(preferenceDialog);
+  else workspace.append(preferenceDialog);
+
+  function applySurfaceLayout(): void {
+    rightBody.append(archiveProfile, archiveQueue, coverFrame, albumTitle, albumArtist, albumMeta);
+    coverColumn.replaceChildren();
+    if (surface === "listening") {
+      sourceAnalysis.replaceChildren(sourceAnalysisHeading, ...sourceAnalysisRows);
+      leftBody.replaceChildren(transportState, leftTrack, decodeBlock, linkBlock, sourceReadouts, sourceAnalysis);
+      spectrumSection.remove();
+      coverColumn.append(coverFrame);
+      archiveLayout.replaceChildren(coverColumn, main);
+    } else if (surface === "details") {
+      detailsSummary.replaceChildren(detailsSummaryHeading, transportState, leftTrack);
+      detailsCards.replaceChildren(decodeBlock, linkBlock);
+      detailsMetadata.replaceChildren(sourceAnalysisHeading, sourceAnalysisRows[1], sourceAnalysisRows[2], sourceAnalysisRows[4]);
+      sourceAnalysis.replaceChildren(sourceAnalysisRows[0], sourceAnalysisRows[3]);
+      detailsPanel.replaceChildren(detailsSummary, detailsCards, detailsMetadata);
+      spectrumSection.remove();
+      archiveLayout.replaceChildren(detailsPanel);
+    } else {
+      sourceAnalysis.replaceChildren(sourceAnalysisHeading, ...sourceAnalysisRows);
+      leftBody.replaceChildren(transportState, leftTrack, decodeBlock, linkBlock, sourceReadouts, sourceAnalysis);
+      left.append(leftBody, spectrumSection);
+      archiveLayout.replaceChildren(left, main, right);
+    }
+    if (surface === "legacy") delete workspace.dataset.lyricsSurface;
+    else workspace.dataset.lyricsSurface = surface;
+    rightSummary.hidden = false;
+    coverFrame.hidden = surface !== "listening";
+    sourceReadouts.hidden = true;
+    sourceAnalysis.hidden = true;
+    const compact = activeMobileQuery?.matches ?? window.matchMedia("(max-width: 980px)").matches;
+    left.open = surface === "details" || !compact;
+    right.open = !compact;
+    syncCasePreviewVisibility();
+    syncSpectrumVisibility();
+  }
 
   const setPair = (row: HTMLElement, label: string, value: string) => {
     if (row.children.length === 2 && row.children[0].textContent === label && row.children[1].textContent === value) return;
@@ -655,13 +742,13 @@ export function setupLyricsPage(
     const state = latestState;
     const track = state?.currentTrack;
     let spectrum = latestSpectrum;
-    if (!provided) {
+    if (!provided && surface === "legacy" && left.open && visible && !document.hidden) {
       try { spectrum = callbacks.spectrum(); } catch { spectrum = undefined; }
     }
     const db = (value?: number) => typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(1)} dBFS` : "—";
     setPair(sourcePeak, trUi("峰值"), db(spectrum?.peakDb));
     setPair(sourceRms, "RMS", db(spectrum?.rmsDb));
-    setPair(sourceStereo, trUi("立体声"), "—");
+    setPair(sourceStereo, trUi("源声道"), track?.numberOfChannels ? ui`${track.numberOfChannels} 声道` : "—");
     setPair(sourceRate, trUi("源采样率"), track ? `${formatRate(track.sampleRate)}${track.bitsPerSample ? ` / ${track.bitsPerSample} bit` : ""}` : "—");
 
     const gain = track?.replayGain?.trackGainDb;
@@ -778,17 +865,12 @@ export function setupLyricsPage(
     leftSummaryLabel.textContent = "PLAYBACK / DECODE";
     rightSummaryLabel.textContent = "TRACK PROFILE";
     lyricsEyebrow.textContent = "02 / SYNC TEXT";
-    sourceReadouts.hidden = true;
-    sourceAnalysis.hidden = true;
     archiveLineIndex.hidden = true;
     archiveProfile.hidden = false;
-    coverFrame.hidden = true;
     albumTitle.hidden = true;
     albumArtist.hidden = true;
     albumMeta.hidden = true;
-    const compact = activeMobileQuery?.matches ?? window.matchMedia("(max-width: 980px)").matches;
-    left.open = !compact;
-    right.open = !compact;
+    applySurfaceLayout();
     renderArchiveProfile();
   }
 
@@ -799,7 +881,11 @@ export function setupLyricsPage(
     cloudTabButton.disabled = !track;
     localTabButton.disabled = !track;
     const playing = !!state?.playing;
-    transportText.textContent = playing ? trUi("播放中") : track ? state?.transport === "loading" ? trUi("载入中") : trUi("已暂停") : trUi("空闲");
+    transportText.textContent = !track ? trUi("空闲")
+      : state?.transport === "error" ? trUi("播放出错")
+      : state?.transport === "loading" ? trUi("载入中")
+      : playing ? trUi("播放中")
+      : state?.transport === "idle" ? trUi("已停止") : trUi("已暂停");
     transportDot.classList.toggle("is-playing", playing);
     transportDot.classList.toggle("is-error", state?.transport === "error");
     leftTrack.textContent = track ? `${track.title} · ${track.artist}` : trUi("未选择曲目");
@@ -865,6 +951,9 @@ export function setupLyricsPage(
   }
 
   function renderLyrics(): void {
+    resetFollow();
+    lyricRows = [];
+    rowCenters = [];
     host.dispatchEvent(new CustomEvent("lyrics-content-changed", { bubbles: true }));
     const editable=!!lyricDocument && lyricDocument.trackId === latestState?.currentTrack?.id && kindOfLyric(lyricDocument) === optionsKind && !variantBusy;
     offsetInput.disabled=!editable;
@@ -908,6 +997,7 @@ export function setupLyricsPage(
           const doc = lyricDocument;
           if (!doc || line.time === null) return;
           callbacks.seek(Math.max(0, line.time - (doc.offsetInText ? 0 : doc.offsetMs) / 1000));
+          if (!followEnabled) scheduleFollowReturn();
         });
         row.append(button);
       } else {
@@ -917,9 +1007,11 @@ export function setupLyricsPage(
         row.append(content);
       }
       lyricsList.append(row);
+      lyricRows.push(row);
     });
     noticeText.textContent = "";
     updateActiveLine(true);
+    scheduleLyricsGeometry();
   }
 
   function updateArchiveLineIndex(activeIndex: number): void {
@@ -959,7 +1051,7 @@ export function setupLyricsPage(
       const active = Number(row.dataset.line) === index;
       row.classList.toggle("is-active", active);
       if (active && allowScroll && followEnabled) {
-        row.scrollIntoView({ block: "center", behavior: "smooth" });
+        scrollToLyric(index);
       }
     });
   }
@@ -1111,6 +1203,7 @@ export function setupLyricsPage(
 
   function closePreferenceDialog(restoreFocus = true): void {
     if (preferenceDialog.hidden) return;
+    const focusWasInDialog = preferencePanel.contains(document.activeElement);
     cancelActiveSearch();
     preferenceDialog.hidden = true;
     sourceSection.hidden = true;
@@ -1118,8 +1211,21 @@ export function setupLyricsPage(
     preferenceDialog.setAttribute("aria-hidden", "true");
     preferenceDialogTrackId = "";
     const opener = preferenceDialogOpener;
+    const previousFocus = preferenceDialogPreviousFocus;
     preferenceDialogOpener = null;
-    if (restoreFocus && opener?.isConnected) opener.focus();
+    preferenceDialogPreviousFocus = null;
+    const canRestoreFocus = (target: HTMLElement | null): target is HTMLElement => {
+      if (!target?.isConnected || target.closest("[hidden], [inert]")) return false;
+      const style = getComputedStyle(target);
+      return style.display !== "none" && style.visibility !== "hidden" && target.getClientRects().length > 0;
+    };
+    if (restoreFocus) {
+      const target = canRestoreFocus(opener) ? opener : canRestoreFocus(previousFocus) ? previousFocus : null;
+      if (target) target.focus();
+      else if (focusWasInDialog && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    } else if (focusWasInDialog && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
   }
 
   function openPreferenceDialog(): void {
@@ -1130,6 +1236,7 @@ export function setupLyricsPage(
     }
     preferenceDialogTrackId = trackId;
     preferenceDialogOpener = trackPreferenceButton;
+    preferenceDialogPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     preferenceDialog.hidden = false;
     trackPreferenceButton.setAttribute("aria-expanded", "true");
     preferenceDialog.setAttribute("aria-hidden", "false");
@@ -1140,8 +1247,12 @@ export function setupLyricsPage(
     if (!sourceLoaded) void loadSources(true);
   }
 
+  function lyricsOptionsActive(): boolean {
+    return visible || !preferenceDialog.hidden;
+  }
+
   async function loadSources(force = false): Promise<void> {
-    if (!visible || disposed || (sourceLoaded && !force)) return;
+    if (!lyricsOptionsActive() || disposed || (sourceLoaded && !force)) return;
     sourceRequest?.abort();
     const controller = new AbortController();
     sourceRequest = controller;
@@ -1167,7 +1278,7 @@ export function setupLyricsPage(
 
   function beginTrackOperation(): { controller: AbortController; trackId: string; generation: number } | null {
     const trackId = latestState?.currentTrack?.id;
-    if (!trackId || !visible) {
+    if (!trackId || !lyricsOptionsActive()) {
       callbacks.notify(trUi("请先选择一首曲目。"));
       return null;
     }
@@ -1177,7 +1288,7 @@ export function setupLyricsPage(
   }
 
   function isCurrentOperation(operation: { controller: AbortController; trackId: string; generation: number }, requireVisible = true): boolean {
-    return !disposed && (!requireVisible || visible) && !operation.controller.signal.aborted && latestState?.currentTrack?.id === operation.trackId && currentTrackRequestGeneration === operation.generation;
+    return !disposed && (!requireVisible || lyricsOptionsActive()) && !operation.controller.signal.aborted && latestState?.currentTrack?.id === operation.trackId && currentTrackRequestGeneration === operation.generation;
   }
 
   async function acceptLyric(payload: LyricsStatePayload, trackId: string, operation?: { controller: AbortController; trackId: string; generation: number }, clearCandidates = false, allowHidden = false): Promise<void> {
@@ -1280,7 +1391,7 @@ export function setupLyricsPage(
       searchMessage.textContent = trUi("正在读取歌词来源…");
       await loadSources();
     }
-    if (!visible || disposed || preferenceDialog.hidden || optionsKind !== "cloud" || generation !== currentTrackRequestGeneration || latestState?.currentTrack?.id !== trackId) return;
+    if (!lyricsOptionsActive() || disposed || preferenceDialog.hidden || optionsKind !== "cloud" || generation !== currentTrackRequestGeneration || latestState?.currentTrack?.id !== trackId) return;
     if (run && !searchBusy && !candidateList.children.length) await searchLyrics();
   }
 
@@ -1335,13 +1446,13 @@ export function setupLyricsPage(
       if (activeSearch === operation.controller) {
         activeSearch = undefined;
         searchBusy = false;
-        if (!disposed && visible) renderSourceChoices();
+        if (!disposed && lyricsOptionsActive()) renderSourceChoices();
       }
     }
   }
 
   async function selectCandidate(candidate: LyricsCandidate, trackId: string): Promise<void> {
-    if (latestState?.currentTrack?.id !== trackId || !visible || optionsKind !== "cloud") return;
+    if (latestState?.currentTrack?.id !== trackId || !lyricsOptionsActive() || optionsKind !== "cloud") return;
     cancelAutomaticLyric();
     const operation = beginTrackOperation();
     if (!operation || operation.trackId !== trackId) return;
@@ -1372,7 +1483,7 @@ export function setupLyricsPage(
       importInput.value = "";
       return;
     }
-    if (!latestState?.currentTrack || !visible || optionsKind !== "local") return;
+    if (!latestState?.currentTrack || !lyricsOptionsActive() || optionsKind !== "local") return;
     cancelAutomaticLyric();
     variantRequest?.abort();
     variantRequest = undefined;
@@ -1407,7 +1518,7 @@ export function setupLyricsPage(
       }
     } finally {
       trackOperationControllers = trackOperationControllers.filter((controller) => controller !== operation.controller);
-      if (!disposed && visible) importInput.value = "";
+      if (!disposed && lyricsOptionsActive()) importInput.value = "";
     }
   }
 
@@ -1438,7 +1549,7 @@ export function setupLyricsPage(
       if (isCurrentOperation(operation)) searchMessage.textContent = ui`保存偏移失败：${error instanceof Error ? error.message : trUi("未知错误")}`;
     } finally {
       trackOperationControllers = trackOperationControllers.filter((controller) => controller !== operation.controller);
-      if (!disposed && visible) renderPreferenceDialog();
+      if (!disposed && lyricsOptionsActive()) renderPreferenceDialog();
     }
   }
 
@@ -1451,7 +1562,7 @@ export function setupLyricsPage(
   }
 
   function sampleSpectrum(): void {
-    if (!visible || disposed) return;
+    if (surface !== "legacy" || !left.open || !visible || document.hidden || disposed) return;
     let snapshot: SpectrumSnapshot | undefined;
     try { snapshot = callbacks.spectrum(); } catch { snapshot = undefined; }
     latestSpectrum = snapshot;
@@ -1487,7 +1598,7 @@ export function setupLyricsPage(
 
   function drawSpectrum(time: number): void {
     spectrumFrame = null;
-    if (!visible || disposed || document.hidden) return;
+    if (surface !== "legacy" || !left.open || !visible || disposed || document.hidden) return;
     const reducedMotion = spectrumMotionPreference.matches;
     if (time - spectrumSampleAt >= (reducedMotion ? 100 : 1000 / 30)) {
       sampleSpectrum();
@@ -1510,7 +1621,7 @@ export function setupLyricsPage(
   }
 
   function syncSpectrumVisibility(): void {
-    const active = visible && !disposed && !document.hidden;
+    const active = surface === "legacy" && left.open && visible && !disposed && !document.hidden;
     setSpectrumDemand("lyrics", active);
     if (active) {
       if (spectrumFrame === null) spectrumFrame = requestAnimationFrame(drawSpectrum);
@@ -1520,6 +1631,7 @@ export function setupLyricsPage(
       resetSpectrum();
     }
   }
+  left.addEventListener("toggle", syncSpectrumVisibility);
 
   function startVisibleRefresh(): void {
     if (!visible || disposed || visibleRefreshTimer) return;
@@ -1527,7 +1639,7 @@ export function setupLyricsPage(
     updateActiveLine(true, true);
     visibleRefreshTimer = window.setInterval(() => {
       if (document.hidden) return;
-      renderArchiveReadouts(latestSpectrum, true);
+      if (surface === "legacy") renderArchiveReadouts(latestSpectrum, true);
       updateActiveLine(true);
     }, 100);
   }
@@ -1538,44 +1650,229 @@ export function setupLyricsPage(
     syncSpectrumVisibility();
   }
 
-  document.addEventListener("visibilitychange", syncSpectrumVisibility);
+  function onLyricsVisibility(): void {
+    syncSpectrumVisibility();
+    if (document.hidden) resetFollow();
+    else if (visible) { scheduleLyricsGeometry(); updateActiveLine(true, true); }
+  }
+  document.addEventListener("visibilitychange", onLyricsVisibility);
 
-  followInput.addEventListener("change", () => {
-    followEnabled = followInput.checked;
-    resumeFollow.hidden = followEnabled;
-    if (followEnabled) updateActiveLine(true, true);
-  });
-  resumeFollow.addEventListener("click", () => {
-    followEnabled = true;
-    followInput.checked = true;
-    resumeFollow.hidden = true;
-    updateActiveLine(true, true);
-  });
+  function rowCenter(row: HTMLElement): number {
+    const viewport = lyricsScroller.getBoundingClientRect();
+    const scale = viewport.height / Math.max(1, lyricsScroller.offsetHeight) || 1;
+    const bounds = row.getBoundingClientRect();
+    return lyricsScroller.scrollTop + (bounds.top + bounds.height / 2 - viewport.top) / scale - lyricsScroller.clientTop;
+  }
+  function scrollToLyric(index: number, smooth = true): void {
+    const row = lyricRows[index];
+    if (!visible || surface === "details" || !row || !lyricsScroller.clientHeight) return;
+    lyricsScroller.scrollTo({
+      top: Math.max(0, rowCenter(row) - lyricsScroller.clientHeight / 2),
+      behavior: smooth && !callbacks.reduced?.() ? "smooth" : "instant",
+    });
+  }
+  function scheduleLyricsGeometry(): void {
+    if (geometryFrame || disposed) return;
+    geometryFrame = requestAnimationFrame(() => {
+      geometryFrame = 0;
+      if (!visible || surface === "details" || !lyricsScroller.clientHeight || !lyricRows.length) return;
+      const viewport = lyricsScroller.getBoundingClientRect();
+      const scale = viewport.height / Math.max(1, lyricsScroller.offsetHeight) || 1;
+      const padding = getComputedStyle(lyricsScroller);
+      const top = Math.max(0, lyricsScroller.clientHeight / 2 - parseFloat(padding.paddingTop) - lyricRows[0].getBoundingClientRect().height / scale / 2);
+      const bottom = Math.max(0, lyricsScroller.clientHeight / 2 - parseFloat(padding.paddingBottom) - lyricRows[lyricRows.length - 1].getBoundingClientRect().height / scale / 2);
+      lyricsList.style.paddingTop = `${top}px`;
+      lyricsList.style.paddingBottom = `${bottom}px`;
+      rowCenters = lyricRows.map(rowCenter);
+      if (followEnabled) scrollToLyric(Math.max(0, currentLyricIndex()), false);
+      else updateBrowseTarget();
+    });
+  }
+  function updateBrowseTarget(): void {
+    if (followEnabled || !visible || surface !== "listening" || !parsedLyrics?.timed) return;
+    if (rowCenters.length !== lyricRows.length || !rowCenters.length) { scheduleLyricsGeometry(); return; }
+    const center = lyricsScroller.scrollTop + lyricsScroller.clientHeight / 2;
+    let low = 0, high = rowCenters.length - 1;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (rowCenters[middle] < center) low = middle + 1;
+      else high = middle;
+    }
+    const previous = Math.max(0, low - 1);
+    const index = Math.abs(rowCenters[previous] - center) <= Math.abs(rowCenters[low] - center) ? previous : low;
+    if (index !== browseLineIndex) {
+      lyricRows[browseLineIndex]?.classList.remove("is-preview");
+      browseLineIndex = index;
+      lyricRows[index].classList.add("is-preview");
+    }
+    const line = parsedLyrics.lines[index];
+    const position = line.time === null ? null : Math.max(0, line.time - (lyricDocument?.offsetInText ? 0 : lyricDocument?.offsetMs ?? 0) / 1000);
+    browseTime.textContent = position === null ? "··" : formatTime(position);
+    browsePlay.disabled = position === null;
+    browsePlay.setAttribute("aria-label", `${trUi("播放指示行")} ${browseTime.textContent} · ${line.text}`);
+    browsePlay.title = `${trUi("播放指示行")} ${browseTime.textContent}`;
+    browseMarker.dataset.line = String(index);
+    browseMarker.hidden = position === null;
+  }
+  function scheduleBrowseTarget(): void {
+    if (browseFrame || followEnabled || disposed) return;
+    browseFrame = requestAnimationFrame(() => { browseFrame = 0; updateBrowseTarget(); });
+  }
+  function scheduleFollowReturn(): void {
+    window.clearTimeout(returnTimer);
+    returnTimer = 0;
+    if (followEnabled || lyricPointer || lyricTouches.size || !visible || surface !== "listening" || disposed) return;
+    const trackId = activeTrackId;
+    returnTimer = window.setTimeout(() => {
+      returnTimer = 0;
+      if (!disposed && visible && !lyricPointer && !lyricTouches.size && !followEnabled && activeTrackId === trackId) resumeCurrentLine();
+    }, 5000);
+  }
+  function releaseLyricPointer(): void {
+    const pointer = lyricPointer;
+    lyricPointer = undefined;
+    if (pointer?.dragging) suppressClickUntil = performance.now() + 300;
+    lyricsScroller.classList.remove("is-dragging");
+    if (pointer && lyricsScroller.hasPointerCapture?.(pointer.id)) lyricsScroller.releasePointerCapture(pointer.id);
+  }
   function resetFollow(): void {
+    window.clearTimeout(returnTimer);
+    returnTimer = 0;
+    if (browseFrame) cancelAnimationFrame(browseFrame);
+    browseFrame = 0;
+    releaseLyricPointer();
+    lyricTouches.clear();
     followEnabled = true;
-    followInput.checked = true;
     resumeFollow.hidden = true;
+    browseMarker.hidden = true;
+    lyricRows[browseLineIndex]?.classList.remove("is-preview");
+    browseLineIndex = -1;
+  }
+  function resumeCurrentLine(): void {
+    if (browseMarker.contains(document.activeElement) || document.activeElement === resumeFollow) lyricsScroller.focus({ preventScroll: true });
+    resetFollow();
+    updateActiveLine(true, true);
+    if (currentLyricIndex() < 0) scrollToLyric(0);
   }
   function pauseFollow(): void {
-    if (!visible) return;
+    if (!visible || surface !== "listening" || !parsedLyrics?.timed) return;
+    if (followEnabled) lyricsScroller.scrollTo({ top: lyricsScroller.scrollTop, behavior: "instant" });
     followEnabled = false;
-    followInput.checked = false;
     resumeFollow.hidden = false;
+    updateBrowseTarget();
+    scheduleFollowReturn();
   }
-  // Native smooth scrolling may continue for more than one frame. Only user
-  // scroll gestures suspend following; layout and playback scrolling never do.
+  resumeFollow.addEventListener("click", resumeCurrentLine);
+  browsePlay.addEventListener("click", () => {
+    const doc = lyricDocument, line = parsedLyrics?.lines[browseLineIndex];
+    if (!doc || doc.trackId !== latestState?.currentTrack?.id || !line || line.time === null) return;
+    const position = Math.max(0, line.time - (doc.offsetInText ? 0 : doc.offsetMs) / 1000);
+    lyricsScroller.focus({ preventScroll: true });
+    resetFollow();
+    try {
+      const task = callbacks.playFrom ? callbacks.playFrom(position) : callbacks.seek(position);
+      if (task) void task.then(() => {
+        if (!disposed && visible && followEnabled && activeTrackId === doc.trackId) updateActiveLine(true, true);
+      }).catch(error => callbacks.notify((error as Error).message || trUi("无法播放该歌词行")));
+      else updateActiveLine(true, true);
+    } catch (error) { callbacks.notify((error as Error).message || trUi("无法播放该歌词行")); }
+  });
+  const browsingEvents = new AbortController();
+  const lyricsResize = new ResizeObserver(scheduleLyricsGeometry);
+  lyricsResize.observe(lyricsScroller);
+  lyricsResize.observe(lyricsList);
+  // Programmatic following never enters browsing. Native wheel/touch/keyboard
+  // motion and a captured mouse drag share the same five-second idle return.
   lyricsScroller.addEventListener("wheel", event => {
     if (event.deltaY || event.deltaX) pauseFollow();
-  }, { passive: true });
-  lyricsScroller.addEventListener("touchmove", pauseFollow, { passive: true });
+  }, { passive: true, signal: browsingEvents.signal });
+  lyricsScroller.addEventListener("scroll", () => {
+    if (!followEnabled) { scheduleBrowseTarget(); scheduleFollowReturn(); }
+  }, { passive: true, signal: browsingEvents.signal });
+  lyricsScroller.addEventListener("touchstart", event => {
+    if (!visible || surface !== "listening") return;
+    for (const touch of Array.from(event.changedTouches)) lyricTouches.add(touch.identifier);
+    window.clearTimeout(returnTimer);
+    returnTimer = 0;
+  }, { passive: true, signal: browsingEvents.signal });
+  lyricsScroller.addEventListener("touchmove", event => {
+    if (!visible || surface !== "listening") return;
+    for (const touch of Array.from(event.touches)) lyricTouches.add(touch.identifier);
+    pauseFollow();
+  }, { passive: true, signal: browsingEvents.signal });
+  const finishTouch = (event: TouchEvent) => {
+    for (const touch of Array.from(event.changedTouches)) lyricTouches.delete(touch.identifier);
+    scheduleFollowReturn();
+  };
+  window.addEventListener("touchend", finishTouch, { passive: true, signal: browsingEvents.signal });
+  window.addEventListener("touchcancel", finishTouch, { passive: true, signal: browsingEvents.signal });
   lyricsScroller.addEventListener("pointerdown", event => {
+    if (!visible || surface !== "listening" || !event.isPrimary || event.button !== 0) return;
     const bounds = lyricsScroller.getBoundingClientRect();
-    if (event.target === lyricsScroller && event.clientX >= bounds.left + lyricsScroller.clientWidth) pauseFollow();
-  });
+    const scaleX = bounds.width / Math.max(1, lyricsScroller.offsetWidth) || 1;
+    const scrollbar = event.target === lyricsScroller && event.clientX >= bounds.left + (lyricsScroller.clientLeft + lyricsScroller.clientWidth) * scaleX;
+    lyricPointer = { id: event.pointerId, y: event.clientY, scrollTop: lyricsScroller.scrollTop,
+      scale: bounds.height / Math.max(1, lyricsScroller.offsetHeight) || 1, dragging: false, native: event.pointerType === "touch" || scrollbar };
+    window.clearTimeout(returnTimer);
+    returnTimer = 0;
+    if (scrollbar) pauseFollow();
+  }, { signal: browsingEvents.signal });
+  window.addEventListener("pointermove", event => {
+    const pointer = lyricPointer;
+    if (!pointer || pointer.id !== event.pointerId || pointer.native) return;
+    const movement = event.clientY - pointer.y;
+    if (!pointer.dragging && Math.abs(movement) <= 5) return;
+    if (!pointer.dragging) {
+      pointer.dragging = true;
+      pointer.scrollTop = lyricsScroller.scrollTop;
+      pauseFollow();
+      lyricsScroller.classList.add("is-dragging");
+      try { lyricsScroller.setPointerCapture(event.pointerId); } catch { /* The window listener still owns release. */ }
+    }
+    event.preventDefault();
+    lyricsScroller.scrollTop = pointer.scrollTop - movement / pointer.scale;
+    scheduleBrowseTarget();
+  }, { passive: false, signal: browsingEvents.signal });
+  const finishPointer = (event: PointerEvent) => {
+    if (lyricPointer?.id !== event.pointerId) return;
+    releaseLyricPointer();
+    scheduleBrowseTarget();
+    scheduleFollowReturn();
+  };
+  window.addEventListener("pointerup", finishPointer, { signal: browsingEvents.signal });
+  window.addEventListener("pointercancel", finishPointer, { signal: browsingEvents.signal });
+  window.addEventListener("blur", () => {
+    releaseLyricPointer();
+    lyricTouches.clear();
+    scheduleFollowReturn();
+  }, { signal: browsingEvents.signal });
+  lyricsScroller.addEventListener("lostpointercapture", finishPointer, { signal: browsingEvents.signal });
+  for (const control of [browsePlay, resumeFollow]) {
+    control.addEventListener("pointerdown", event => {
+      if (followEnabled || !event.isPrimary || event.button !== 0) return;
+      lyricPointer = { id: event.pointerId, y: event.clientY, scrollTop: lyricsScroller.scrollTop, scale: 1, dragging: false, native: true };
+      window.clearTimeout(returnTimer);
+      returnTimer = 0;
+    }, { signal: browsingEvents.signal });
+    control.addEventListener("focus", scheduleFollowReturn, { signal: browsingEvents.signal });
+    control.addEventListener("keydown", scheduleFollowReturn, { signal: browsingEvents.signal });
+  }
+  lyricsScroller.addEventListener("click", event => {
+    if (performance.now() < suppressClickUntil) { event.preventDefault(); event.stopImmediatePropagation(); }
+  }, { capture: true, signal: browsingEvents.signal });
   lyricsScroller.addEventListener("keydown", event => {
-    if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key) &&
-        !(event.target instanceof Element && event.target.closest("button, input, select, textarea, a"))) pauseFollow();
-  }, { passive: true });
+    if (!visible || surface !== "listening" || !["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key) ||
+        (event.target instanceof Element && event.target.closest("input, select, textarea, a")) ||
+        (event.key === " " && event.target instanceof Element && event.target.closest("button"))) return;
+    event.preventDefault();
+    pauseFollow();
+    const pageStep = lyricsScroller.clientHeight * .85;
+    const top = event.key === "Home" ? 0 : event.key === "End" ? lyricsScroller.scrollHeight
+      : lyricsScroller.scrollTop + (event.key === "ArrowUp" ? -48 : event.key === "ArrowDown" ? 48
+        : event.key === "PageUp" || event.key === " " && event.shiftKey ? -pageStep : pageStep);
+    lyricsScroller.scrollTo({ top, behavior: "instant" });
+    scheduleBrowseTarget();
+  }, { signal: browsingEvents.signal });
   retryLyricsButton.addEventListener("click", () => { void loadCurrentLyric(true); });
   searchButton.addEventListener("click", () => { void searchLyrics(); });
   cloudTabButton.addEventListener("click", () => { void activateVariant("cloud", true); });
@@ -1617,8 +1914,9 @@ export function setupLyricsPage(
   activeMobileQuery = window.matchMedia("(max-width: 980px)");
   const syncResponsiveDetails = () => {
     if (!activeMobileQuery) return;
-    left.open = !activeMobileQuery.matches;
+    left.open = surface === "details" || !activeMobileQuery.matches;
     right.open = !activeMobileQuery.matches;
+    syncCasePreviewVisibility();
   };
   syncResponsiveDetails();
   activeMobileQuery.addEventListener("change", syncResponsiveDetails);
@@ -1628,7 +1926,30 @@ export function setupLyricsPage(
 
   return {
     refreshCasePreview: () => casePreview?.refresh(),
+    settingsButton: trackPreferenceButton,
+    closeOptions() {
+      closePreferenceDialog(false);
+    },
+    mountSurface(targetHost, nextSurface) {
+      if (disposed) return;
+      closePreferenceDialog(false);
+      resetFollow();
+      surface = nextSurface;
+      applySurfaceLayout();
+      targetHost.replaceChildren(workspace);
+      const overlayRoot = preferenceOverlayRoot(targetHost);
+      if (overlayRoot) overlayRoot.append(preferenceDialog);
+      else if (!workspace.contains(preferenceDialog)) workspace.append(preferenceDialog);
+      syncCasePreviewVisibility();
+      casePreview?.refresh();
+      if (visible) updateActiveLine(true, true);
+      scheduleLyricsGeometry();
+    },
     currentLine(position?: number): string {
+      const index = currentLyricIndex(position);
+      return index >= 0 ? parsedLyrics!.lines[index].text : "";
+    },
+    currentLineText(position?: number): string {
       const index = currentLyricIndex(position);
       return index >= 0 ? parsedLyrics!.lines[index].text : "";
     },
@@ -1688,12 +2009,14 @@ export function setupLyricsPage(
       if (visible) {
         resetFollow();
         startVisibleRefresh();
+        scheduleLyricsGeometry();
         importInput.value = "";
         renderSourceChoices();
         offsetApply.disabled = !lyricDocument;
         void loadSources(true);
         if (!variantBusy && latestState?.currentTrack?.id && latestState.currentTrack.id !== lyricDocument?.trackId) void loadCurrentLyric();
       } else {
+        resetFollow();
         stopVisibleRefresh();
         closePreferenceDialog(false);
         abortTrackOperations(false);
@@ -1704,18 +2027,27 @@ export function setupLyricsPage(
     },
     destroy() {
       if (disposed) return;
+      closePreferenceDialog(false);
+      resetFollow();
       disposed = true;
+      browsingEvents.abort();
+      lyricsResize.disconnect();
+      if (geometryFrame) cancelAnimationFrame(geometryFrame);
+      geometryFrame = 0;
       casePreview?.destroy();
       casePreviewHost.removeEventListener("case-preview-state", syncCasePreviewState);
       right.removeEventListener("toggle", syncCasePreviewVisibility);
+      left.removeEventListener("toggle", syncSpectrumVisibility);
       stopVisibleRefresh();
-      document.removeEventListener("visibilitychange", syncSpectrumVisibility);
+      document.removeEventListener("visibilitychange", onLyricsVisibility);
       sourceRequest?.abort();
       abortTrackOperations();
       window.removeEventListener("keydown", handlePreferenceEscape, true);
       activeMobileQuery?.removeEventListener("change", syncResponsiveDetails);
       designObserver?.disconnect();
-      host.replaceChildren();
+      workspace.remove();
+      preferenceDialog.remove();
+      trackPreferenceButton.remove();
     },
   };
 }

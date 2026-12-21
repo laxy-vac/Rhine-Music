@@ -78,6 +78,37 @@ function sourceAttributeSignature(geometry: BufferGeometry): GeometryAttributeSi
   return signature;
 }
 
+function sourceAttributeSignatureMatches(geometry: BufferGeometry, signature: GeometryAttributeSignature[]): boolean {
+  const attributes = geometry.attributes;
+  let index = 0;
+
+  for (const name in attributes) {
+    if (!Object.prototype.hasOwnProperty.call(attributes, name)) continue;
+    if (index >= signature.length) return false;
+
+    const attribute = attributes[name]!;
+    const candidate = attribute as {
+      array?: unknown;
+      version?: number;
+      isInstancedBufferAttribute?: boolean;
+      isInterleavedBufferAttribute?: boolean;
+      data?: { array?: unknown; version?: number };
+    };
+    const array = candidate.array ?? candidate.data?.array;
+    const version = candidate.isInstancedBufferAttribute
+      ? null
+      : candidate.isInterleavedBufferAttribute
+        ? candidate.data?.version ?? 0
+        : candidate.version ?? 0;
+    const entry = signature[index++]!;
+
+    if (entry[0] !== name || entry[1] !== attribute || entry[2] !== array || entry[3] !== version)
+      return false;
+  }
+
+  return index === signature.length;
+}
+
 function makePackedAttribute(source: InstanceAttribute, capacity: number): InstanceAttribute | null {
   if (!Number.isInteger(source.meshPerAttribute) || source.meshPerAttribute !== 1) return null;
   if (!Number.isInteger(source.itemSize) || source.itemSize < 1 || source.count < capacity) return null;
@@ -101,15 +132,26 @@ function copyPackedAttribute(
   slots: readonly number[],
 ): void {
   const itemSize = source.itemSize;
+  let changed = false;
   for (let drawIndex = 0; drawIndex < slots.length; drawIndex += 1) {
     const sourceOffset = slots[drawIndex] * itemSize;
     const destinationOffset = drawIndex * itemSize;
     for (let component = 0; component < itemSize; component += 1) {
-      packed.array[destinationOffset + component] = source.array[sourceOffset + component];
+      const destination = destinationOffset + component;
+      const value = source.array[sourceOffset + component];
+      if (!Object.is(packed.array[destination], value)) {
+        packed.array[destination] = value;
+        changed = true;
+      }
     }
   }
+  if (!changed) return;
+
+  let mergedEnd = slots.length * itemSize;
+  for (const range of packed.updateRanges)
+    mergedEnd = Math.max(mergedEnd, range.start + range.count);
   packed.clearUpdateRanges();
-  if (slots.length > 0) packed.addUpdateRange(0, slots.length * itemSize);
+  if (mergedEnd > 0) packed.addUpdateRange(0, mergedEnd);
   packed.needsUpdate = true;
 }
 
@@ -246,7 +288,6 @@ export class MusicInstanceDrawList {
     const color = mesh.instanceColor as InstanceAttribute | null;
     const previousMatrix = asInstanceAttribute((mesh as MeshWithPreviousMatrix).previousInstanceMatrix);
     const capacity = matrix.count;
-    const signature = sourceAttributeSignature(geometry);
     const indexVersion = geometry.index?.version ?? null;
     let buffers = this.buffers.get(mesh);
 
@@ -261,11 +302,7 @@ export class MusicInstanceDrawList {
       buffers.sourcePreviousMatrix !== previousMatrix ||
       buffers.sourcePreviousMatrixArray !== (previousMatrix?.array ?? null) ||
       buffers.capacity !== capacity ||
-      signature.length !== buffers.sourceAttributes.length ||
-      signature.some((entry, index) => entry[0] !== buffers!.sourceAttributes[index][0] ||
-        entry[1] !== buffers!.sourceAttributes[index][1] ||
-        entry[2] !== buffers!.sourceAttributes[index][2] ||
-        entry[3] !== buffers!.sourceAttributes[index][3])
+      !sourceAttributeSignatureMatches(geometry, buffers.sourceAttributes)
     )) {
       this.disposeBuffers(buffers);
       this.buffers.delete(mesh);
@@ -274,6 +311,7 @@ export class MusicInstanceDrawList {
 
     if (buffers) return buffers.supported ? buffers : null;
 
+    const signature = sourceAttributeSignature(geometry);
     const next = this.createBuffers(mesh, signature);
     this.buffers.set(mesh, next);
     return next.supported ? next : null;

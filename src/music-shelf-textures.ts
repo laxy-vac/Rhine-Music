@@ -1,7 +1,12 @@
 import * as THREE from "three";
+import { cachedStaticTextureSet } from "./render-texture-cache";
 
 /** Small shared maps for the tray, independent of the selected scene floor. */
 export function createMusicShelfTextures() {
+  return cachedStaticTextureSet("shelf-surfaces", generateMusicShelfTextures);
+}
+
+function generateMusicShelfTextures() {
   const size = 256;
   // A slot is much wider than it is deep. Square color maps were minified
   // heavily along its short axis, erasing the reference's fine matte grain.

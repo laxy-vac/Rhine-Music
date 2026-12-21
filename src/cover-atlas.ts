@@ -12,8 +12,12 @@ export const COVER_SIZE = MUSIC_COVER;
 type CoverImage = { source: HTMLCanvasElement; width: number; height: number };
 type SnapshotCover = { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture; imageReady: boolean; decodedImage?: CoverImage };
 type CoverKeys = { url?: string; title: string; image?: string; pending: string; fallback: string };
+type CoverImageFailure = { retryAt: number; attempts: number };
 const COVER_PAINT_SIZE = 1024;
 const COVER_SNAPSHOT_CACHE_CAPACITY = 16;
+const COVER_IMAGE_RETRY_DELAY_MS = 2_000;
+const COVER_IMAGE_MAX_RETRY_DELAY_MS = 60_000;
+const COVER_IMAGE_FAILURE_CACHE_CAPACITY = 48;
 // Use the same UV margin at every texture resolution. A fixed two-pixel inset
 // made the 256px atlas artwork smaller than its 1024px lifted/returning copy.
 export const COVER_INSET = 1 / 128;
@@ -114,7 +118,8 @@ export class CoverAtlas {
   private readonly atlas: THREE.CanvasTexture;
   private readonly selectedTexture: THREE.CanvasTexture;
   private readonly pendingImages = new Map<string, Promise<CoverImage | undefined>>();
-  private readonly decodedImages = new Map<string, CoverImage | undefined>();
+  private readonly decodedImages = new Map<string, CoverImage>();
+  private readonly failedImages = new Map<string, CoverImageFailure>();
   private readonly slotKeys: (string | undefined)[];
   private readonly recordKeys = new WeakMap<ArchiveRecord, CoverKeys>();
   private readonly emptyKeys: CoverKeys = { title: "暂无专辑封面", pending: "", fallback: '["fallback",null,"暂无专辑封面"]' };
@@ -126,6 +131,7 @@ export class CoverAtlas {
   private selectedImageReady = false;
   private selectedSnapshotLease?: CoverSnapshotLease<SnapshotCover>;
   private generation = 0;
+  private cacheGeneration = 0;
   private disposed = false;
   private readonly columns: number;
   private readonly rows: number;
@@ -315,17 +321,38 @@ export class CoverAtlas {
   private cachedImage(url?: string) {
     if (!url || !this.decodedImages.has(url)) return undefined;
     const image = this.decodedImages.get(url);
+    if (!image) return undefined;
     this.decodedImages.delete(url);
     this.decodedImages.set(url, image);
     return image;
   }
 
+  private imageFailureCoolingDown(url: string) {
+    const failure = this.failedImages.get(url);
+    if (!failure) return false;
+    this.failedImages.delete(url);
+    this.failedImages.set(url, failure);
+    return Date.now() < failure.retryAt;
+  }
+
+  private rememberImageFailure(url: string) {
+    const attempts = Math.min(6, (this.failedImages.get(url)?.attempts ?? 0) + 1);
+    const delay = Math.min(COVER_IMAGE_MAX_RETRY_DELAY_MS, COVER_IMAGE_RETRY_DELAY_MS * 2 ** (attempts - 1));
+    this.failedImages.delete(url);
+    this.failedImages.set(url, { retryAt: Date.now() + delay, attempts });
+    const capacity = Math.max(COVER_IMAGE_FAILURE_CACHE_CAPACITY, this.slotKeys.length + this.snapshotTextures.capacity);
+    if (this.failedImages.size > capacity)
+      this.failedImages.delete(this.failedImages.keys().next().value!);
+  }
+
   private loadImage(url?: string) {
     if (!url) return Promise.resolve(undefined);
     if (this.decodedImages.has(url)) return Promise.resolve(this.cachedImage(url));
+    if (this.imageFailureCoolingDown(url)) return Promise.resolve(undefined);
     let pending = this.pendingImages.get(url);
     if (!pending) {
       const generation = this.generation;
+      const cacheGeneration = this.cacheGeneration;
       const image = new Image();
       image.crossOrigin = "anonymous";
       image.src = url;
@@ -348,10 +375,14 @@ export class CoverAtlas {
         .catch(() => undefined)
         .then((decoded) => {
           if (!this.disposed && generation === this.generation) {
-            this.decodedImages.set(url, decoded);
-            if (this.decodedImages.size > 48)
-              this.decodedImages.delete(this.decodedImages.keys().next().value!);
-            if (decoded) this.upgradeResidentTiles(url, decoded, generation);
+            if (decoded) {
+              this.failedImages.delete(url);
+              if (cacheGeneration === this.cacheGeneration) this.decodedImages.set(url, decoded);
+              if (this.decodedImages.size > COVER_IMAGE_FAILURE_CACHE_CAPACITY)
+                this.decodedImages.delete(this.decodedImages.keys().next().value!);
+              this.upgradeResidentTiles(url, decoded, generation);
+              this.upgradeSelectedCover(url, decoded);
+            } else this.rememberImageFailure(url);
           }
           if (this.pendingImages.get(url) === pending) this.pendingImages.delete(url);
           return decoded;
@@ -387,14 +418,14 @@ export class CoverAtlas {
     const imageKey = keys.image!;
     if (this.contentTiles.has(imageKey) || this.snapshotTextures.has(imageKey)) return imageKey;
     if (this.cachedImage(url)) return imageKey;
-    if (this.decodedImages.has(url)) return keys.fallback;
+    if (this.imageFailureCoolingDown(url)) return keys.fallback;
     return keys.pending;
   }
 
-  private pendingKeyForUrl(key: string, url: string) {
+  private residentKeyForUrl(key: string, url: string) {
     try {
       const value = JSON.parse(key);
-      return Array.isArray(value) && value[0] === "pending" && value[1] === url;
+      return Array.isArray(value) && (value[0] === "pending" || value[0] === "fallback") && value[1] === url;
     } catch {
       return false;
     }
@@ -439,8 +470,8 @@ export class CoverAtlas {
   ) {
     const resident = this.snapshotTextures.get(entry.key);
     if (resident !== entry) return;
-    entry.value.decodedImage = image;
-    if (!entry.value.imageReady) {
+    if (!entry.value.decodedImage) {
+      entry.value.decodedImage = image;
       paintCover(entry.value.canvas, record, image);
       entry.value.texture.needsUpdate = true;
       entry.value.imageReady = true;
@@ -450,8 +481,8 @@ export class CoverAtlas {
     const imageKey = this.imageKey(url);
     const existing = this.snapshotTextures.get(imageKey);
     if (existing && existing !== entry) {
-      existing.value.decodedImage ??= image;
-      if (!existing.value.imageReady) {
+      if (!existing.value.decodedImage) {
+        existing.value.decodedImage = image;
         paintCover(existing.value.canvas, record, image);
         existing.value.texture.needsUpdate = true;
         existing.value.imageReady = true;
@@ -474,6 +505,25 @@ export class CoverAtlas {
       this.selectedKey = imageKey;
       this.selectedImageReady = true;
     }
+  }
+
+  private upgradeSelectedCover(url: string, image: CoverImage) {
+    if (this.disposed) return;
+    const record = this.selectedRecord;
+    if (!record || record.album?.coverUrl !== url) return;
+    const imageKey = this.imageKey(url);
+    if (this.selectedKey === imageKey && this.selectedImageReady) return;
+    if (this.selectedSnapshotLease) {
+      this.updateSnapshotCover(this.selectedSnapshotLease.entry, record, image);
+      return;
+    }
+    const keys = this.keysFor(record);
+    if (this.selected.material.map !== this.selectedTexture ||
+      (this.selectedKey !== imageKey && this.selectedKey !== keys.pending && this.selectedKey !== keys.fallback)) return;
+    paintCover(this.selectedCanvas, record, image);
+    this.selectedTexture.needsUpdate = true;
+    this.selectedKey = imageKey;
+    this.selectedImageReady = true;
   }
 
   private finishSnapshotFallback(entry: CoverSnapshotLease<SnapshotCover>["entry"], record: ArchiveRecord | undefined) {
@@ -526,13 +576,13 @@ export class CoverAtlas {
   private upgradeResidentTiles(url: string, image: CoverImage, generation: number) {
     if (this.disposed || generation !== this.generation) return;
     const imageKey = this.imageKey(url);
-    const pendingKeys = new Set<string>();
+    const residentKeys = new Set<string>();
     for (const key of this.slotKeys)
-      if (key && this.pendingKeyForUrl(key, url)) pendingKeys.add(key);
+      if (key && this.residentKeyForUrl(key, url)) residentKeys.add(key);
 
-    for (const pendingKey of pendingKeys) {
+    for (const residentKey of residentKeys) {
       if (this.disposed || generation !== this.generation) return;
-      const promoted = this.contentTiles.promote(pendingKey, imageKey);
+      const promoted = this.contentTiles.promote(residentKey, imageKey);
       if (!promoted) continue;
       for (const slot of promoted.physicalSlots) this.slotKeys[slot] = imageKey;
       for (const slot of promoted.remappedSlots) this.writeTileOffset(slot, promoted.atlasSlot);
@@ -572,7 +622,7 @@ export class CoverAtlas {
     // Keep this atlas allocation pending until its pixels are actually available.
     if (url && key === keys.image && !this.contentTiles.has(key) && !image) key = keys.pending;
     if (this.slotKeys[slot] === key) {
-      if (url && !this.decodedImages.has(url)) void this.loadImage(url);
+      if (url && !this.decodedImages.has(url) && !this.imageFailureCoolingDown(url)) void this.loadImage(url);
       return;
     }
     const binding = this.contentTiles.bind(slot, key);
@@ -583,7 +633,8 @@ export class CoverAtlas {
       if (!selectedCopy) paintCover(this.tileCanvas, record, image);
       this.paintAtlasTile(binding.atlasSlot);
     }
-    if (url && !this.decodedImages.has(url) && !this.contentTiles.has(this.imageKey(url)))
+    if (url && !this.decodedImages.has(url) && !this.contentTiles.has(this.imageKey(url)) &&
+      !this.imageFailureCoolingDown(url))
       void this.loadImage(url);
   }
 
@@ -593,6 +644,9 @@ export class CoverAtlas {
   flushUploads(renderer: THREE.WebGLRenderer) {
     if (!this.dirtySlots.size) return;
     if (!this.atlasUploaded) {
+      // Warmup can sample and allocate the still-empty texture first.
+      // initTexture alone would then keep that old version on the GPU.
+      this.atlas.needsUpdate = true;
       renderer.initTexture(this.atlas);
       this.atlasUploaded = true;
       this.dirtySlots.clear();
@@ -617,6 +671,19 @@ export class CoverAtlas {
     this.dirtySlots.clear();
   }
 
+  /** Decode likely next covers through the existing bounded/in-flight cache. */
+  async prepareSelection(record: ArchiveRecord | undefined): Promise<void> {
+    const url = record?.album?.coverUrl;
+    if (url) await this.loadImage(url);
+  }
+
+  clearPreparedSelections(): void {
+    this.cacheGeneration++;
+    this.decodedImages.clear();
+    this.failedImages.clear();
+    this.snapshotTextures.clearUnused();
+  }
+
   async select(record: ArchiveRecord | undefined) {
     this.selectedRecord = record;
     const key = this.contentKey(record);
@@ -635,14 +702,15 @@ export class CoverAtlas {
       const cachedImage = url ? this.cachedImage(url) : undefined;
       if (cachedImage && !cachedLease.value.imageReady)
         this.updateSnapshotCover(cachedLease.entry, record, cachedImage);
-      if (url && !cachedLease.value.imageReady && !this.decodedImages.has(url)) {
+      if (url && !cachedLease.value.imageReady && !this.decodedImages.has(url) &&
+        !this.imageFailureCoolingDown(url)) {
         const generation = this.generation;
         const image = await this.loadImage(url);
         if (image && !this.disposed && generation === this.generation)
           this.updateSnapshotCover(cachedLease.entry, record, image);
-        else if (!image && !this.disposed && generation === this.generation && this.decodedImages.has(url))
+        else if (!image && !this.disposed && generation === this.generation && this.imageFailureCoolingDown(url))
           this.finishSnapshotFallback(cachedLease.entry, record);
-      } else if (url && !cachedLease.value.imageReady && this.decodedImages.has(url)) {
+      } else if (url && !cachedLease.value.imageReady && this.imageFailureCoolingDown(url)) {
         this.finishSnapshotFallback(cachedLease.entry, record);
       }
       return;
@@ -653,8 +721,7 @@ export class CoverAtlas {
     const copied = !image && this.copyCover(this.selectedCanvas, key);
     if (image) paintCover(this.selectedCanvas, record, image);
     else if (!copied) paintCover(this.selectedCanvas, record);
-    this.selectedImageReady = !url || !!image ||
-      (this.decodedImages.has(url!) && !this.decodedImages.get(url!));
+    this.selectedImageReady = !url || !!image || (url ? this.imageFailureCoolingDown(url) : false);
     this.selectedKey = key;
 
     const lease = this.snapshotTextures.acquire(key, () => this.createSnapshotCover(image));
@@ -670,16 +737,19 @@ export class CoverAtlas {
     }
 
     if (!url || image) return;
-    if (this.decodedImages.has(url)) {
+    if (this.imageFailureCoolingDown(url)) {
       if (lease) this.finishSnapshotFallback(lease.entry, record);
-      else this.selectedImageReady = true;
+      else {
+        this.selectedKey = JSON.stringify(["fallback", url, record?.title ?? "暂无专辑封面"]);
+        this.selectedImageReady = true;
+      }
       return;
     }
 
     const loaded = await this.loadImage(url);
     if (!loaded || this.disposed || generation !== this.generation) {
       if (!loaded && !this.disposed && generation === this.generation &&
-        this.selectedKey === key && this.decodedImages.has(url)) {
+        this.selectedKey === key && this.imageFailureCoolingDown(url)) {
         if (lease) this.finishSnapshotFallback(lease.entry, record);
         else { this.selectedKey = JSON.stringify(["fallback", url, record?.title ?? "暂无专辑封面"]); this.selectedImageReady = true; }
       }
@@ -713,7 +783,7 @@ export class CoverAtlas {
       if (url && !lease.value.imageReady) {
         const cached = this.cachedImage(url);
         if (cached) this.updateSnapshotCover(lease.entry, record, cached);
-        else if (this.decodedImages.has(url)) this.finishSnapshotFallback(lease.entry, record);
+        else if (this.imageFailureCoolingDown(url)) this.finishSnapshotFallback(lease.entry, record);
         else {
           const generation = this.generation;
           void this.loadImage(url).then((image) => {
@@ -741,7 +811,7 @@ export class CoverAtlas {
     if (cached) {
       paintCover(canvas, record, cached);
       texture.needsUpdate = true;
-    } else if (url && !this.selectedImageReady && !this.decodedImages.has(url)) {
+    } else if (url && !this.selectedImageReady && !this.imageFailureCoolingDown(url)) {
       const generation = this.generation;
       void this.loadImage(url).then((image) => {
         if (!image || mesh.userData.coverDisposed || this.disposed || generation !== this.generation) return;
@@ -767,6 +837,7 @@ export class CoverAtlas {
     this.selectedImageReady = false;
     this.pendingImages.clear();
     this.decodedImages.clear();
+    this.failedImages.clear();
   }
   dispose() {
     this.disposed = true;
@@ -777,6 +848,7 @@ export class CoverAtlas {
     this.contentTiles.clear();
     this.pendingImages.clear();
     this.decodedImages.clear();
+    this.failedImages.clear();
     this.atlas.dispose();
     this.uploadTexture.dispose();
     this.selectedTexture.dispose();

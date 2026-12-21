@@ -12,7 +12,7 @@
   display: none !important;
 }
 
-.music-app:is([data-page="settings"], [data-page="library"], [data-page="eq"], [data-page="lyrics"], [data-page="signal"]) :is(
+.music-app:is([data-page="settings"], [data-page="library"], [data-page="eq"], [data-page="lyrics"], [data-page="signal"], [data-page="details"]) :is(
   .music-vignette,
   .music-read-gradient,
   #music-empty,
@@ -25,7 +25,7 @@
 
 /* Keep the album layout measurable while its view is inactive. Quality and
    title sizing can change in settings without resizing a hidden canvas to 0. */
-.music-app:is([data-page="settings"], [data-page="library"], [data-page="eq"], [data-page="lyrics"], [data-page="signal"]) :is(#three-scene, #music-browse, #music-detail) {
+.music-app:is([data-page="settings"], [data-page="library"], [data-page="eq"], [data-page="lyrics"], [data-page="signal"], [data-page="details"]) :is(#three-scene, #music-browse, #music-detail) {
   visibility: hidden !important;
   pointer-events: none;
 }

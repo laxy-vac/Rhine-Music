@@ -1,8 +1,16 @@
 import { records, type ArchiveRecord } from "./data";
+import { registerRenderCacheClear } from "./render-resource-cache";
 import type { MusicAlbum, MusicTrack } from "./music-types";
 import { leadMusicArtist } from "./music-order.ts";
 import { musicApplication } from "./music-application-state";
 import type { MusicViewSettings } from "./music-view-settings";
+import {
+  createCatalogFilterMatcher,
+  getCatalogFilterChoices,
+  type CatalogFilterDimension,
+  type MusicCatalogFilterChoice,
+  type ReadonlyMusicCatalogFilterState,
+} from "./music-catalog-filters";
 
 /** A theme-neutral display item backed by a canonical album and optional track. */
 export interface MusicDisplayEntry {
@@ -33,6 +41,7 @@ export interface MusicCatalogGroup {
 let cachedSource: ArchiveRecord[] | undefined;
 let cachedVersion = -1;
 let displayVersion = 0;
+let clearedCatalogState: { source: ArchiveRecord[]; version: number } | undefined;
 let cachedGroups: MusicCatalogGroup[] = [];
 let cachedEntrySource: ArchiveRecord[] | undefined;
 let cachedEntryShow: MusicViewSettings["show"] | undefined;
@@ -40,6 +49,24 @@ let cachedDisplayEntries: MusicDisplayEntry[] = [];
 let entriesByKey = new Map<string, MusicDisplayEntry>();
 let visibleEntries = new Set<number>();
 let firstVisibleByRecord = new Map<number, MusicDisplayEntry>();
+
+registerRenderCacheClear(() => {
+  // These are derived catalog projections. Keep the application's view,
+  // query, filters, focus, revision, and source records untouched.
+  if (cachedSource === records && cachedVersion === musicApplication.catalogRevision)
+    clearedCatalogState = { source: records, version: cachedVersion };
+  else if (clearedCatalogState?.source !== records || clearedCatalogState.version !== musicApplication.catalogRevision)
+    clearedCatalogState = undefined;
+  cachedSource = undefined;
+  cachedVersion = -1;
+  cachedGroups = [];
+  cachedEntrySource = undefined;
+  cachedEntryShow = undefined;
+  cachedDisplayEntries = [];
+  entriesByKey = new Map();
+  visibleEntries = new Set();
+  firstVisibleByRecord = new Map();
+});
 
 const compareText = (a: string, b: string) =>
   a.localeCompare(b, "zh-CN", { sensitivity: "base", numeric: true });
@@ -61,12 +88,45 @@ const leadArtistKeyOf = (entry: MusicDisplayEntry) => leadArtistOf(entry)
 const titleOf = (entry: MusicDisplayEntry) => entry.track
   ? trackTitle(entry.track)
   : albumOf(entry)?.title || entry.record.title || "";
-const albumKeyOf = (entry: MusicDisplayEntry) => albumOf(entry)?.id || entry.albumId;
+const genreNameOf = (entry: MusicDisplayEntry) => String(entry.record.category || "").trim();
+const albumTitleOf = (entry: MusicDisplayEntry) =>
+  String(albumOf(entry)?.title || entry.record.title || "").trim();
 const trackOrdinal = (track: MusicTrack | undefined) => {
   const disc = track && Number.isFinite(track.discNumber) ? track.discNumber! : 1;
   const number = track && Number.isFinite(track.trackNumber) ? track.trackNumber! : 0;
   return disc * 1000 + number;
 };
+
+function completeTitleOf(entry: MusicDisplayEntry): string | undefined {
+  const title = String(titleOf(entry) || "").trim();
+  return title && title.toLocaleUpperCase("zh-CN") !== "UNTITLED" ? title : undefined;
+}
+
+function compareOptionalText(left: string | undefined, right: string | undefined) {
+  return left === undefined
+    ? right === undefined ? 0 : 1
+    : right === undefined ? -1 : compareText(left, right);
+}
+
+function compareOptionalNumber(left: number | undefined, right: number | undefined) {
+  return left === undefined
+    ? right === undefined ? 0 : 1
+    : right === undefined ? -1 : left - right;
+}
+
+function compareTrackPosition(left: MusicTrack | undefined, right: MusicTrack | undefined) {
+  const leftDisc = left && Number.isFinite(left.discNumber) ? left.discNumber : undefined;
+  const rightDisc = right && Number.isFinite(right.discNumber) ? right.discNumber : undefined;
+  const discOrder = compareOptionalNumber(leftDisc, rightDisc);
+  if (discOrder) return discOrder;
+  const leftTrack = left && Number.isFinite(left.trackNumber) ? left.trackNumber : undefined;
+  const rightTrack = right && Number.isFinite(right.trackNumber) ? right.trackNumber : undefined;
+  return compareOptionalNumber(leftTrack, rightTrack);
+}
+
+function compareEntryKey(left: string, right: string) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
 
 function trackTitle(track: MusicTrack) {
   const title = String(track.title || "").trim();
@@ -196,32 +256,35 @@ function recordMatches(entry: MusicDisplayEntry, words: string[]) {
 
 function sortEntryIndexes(indices: number[], entries: MusicDisplayEntry[]) {
   const sort = musicApplication.view.sort;
-  // MusicTrack and MusicAlbum have no added timestamp; preserve source order rather than inventing one.
-  if (sort === "added") return indices.sort((a, b) => a - b);
   return indices.sort((a, b) => {
     const left = entries[a];
     const right = entries[b];
-    const artistOrder = compareText(leadArtistKeyOf(left), leadArtistKeyOf(right));
-    const titleOrder = compareText(titleOf(left), titleOf(right));
-    const albumOrder = compareText(albumKeyOf(left), albumKeyOf(right));
-    const discTrackOrder = trackOrdinal(left.track) - trackOrdinal(right.track);
-
-    if (sort === "title") return titleOrder || artistOrder || a - b;
-    if (sort === "year") {
-      const leftYear = yearOf(left), rightYear = yearOf(right);
-      const yearOrder = leftYear === undefined
-        ? rightYear === undefined ? 0 : 1
-        : rightYear === undefined ? -1 : leftYear - rightYear;
-      return yearOrder || artistOrder || albumOrder || discTrackOrder || titleOrder || a - b;
-    }
-    return artistOrder || (yearOf(left) ?? Number.POSITIVE_INFINITY) - (yearOf(right) ?? Number.POSITIVE_INFINITY) ||
-      albumOrder || discTrackOrder || titleOrder || a - b;
+    const primaryOrder = sort === "genre"
+      ? compareOptionalText(genreNameOf(left) || undefined, genreNameOf(right) || undefined)
+      : sort === "artist"
+        ? compareOptionalText(leadArtistOf(left).trim() || undefined, leadArtistOf(right).trim() || undefined)
+        : sort === "az"
+          ? compareOptionalText(completeTitleOf(left), completeTitleOf(right))
+          : compareOptionalNumber(yearOf(left), yearOf(right));
+    return primaryOrder ||
+      compareOptionalText(completeTitleOf(left), completeTitleOf(right)) ||
+      compareOptionalText(leadArtistOf(left).trim() || undefined, leadArtistOf(right).trim() || undefined) ||
+      compareOptionalText(albumTitleOf(left) || undefined, albumTitleOf(right) || undefined) ||
+      compareTrackPosition(left.track, right.track) ||
+      compareEntryKey(left.key, right.key);
   });
+}
+
+function azInitialOf(entry: MusicDisplayEntry): string | undefined {
+  const title = completeTitleOf(entry);
+  if (!title) return undefined;
+  const raw = Array.from(title.normalize("NFKC").toLocaleUpperCase("zh-CN"))[0] || "";
+  return /^[A-Z]$/.test(raw) ? raw : /^\d$/.test(raw) ? "0–9" : "OTHER";
 }
 
 function groupFor(entry: MusicDisplayEntry): { key: string; name: string } {
   if (musicApplication.view.group === "genre") {
-    const name = String(entry.record.category || "").trim() || "UNKNOWN GENRE";
+    const name = genreNameOf(entry) || "UNKNOWN GENRE";
     return { key: `genre:${entry.album?.genreId || name.toLocaleLowerCase("zh-CN")}`, name };
   }
   if (musicApplication.view.group === "artist") {
@@ -234,19 +297,17 @@ function groupFor(entry: MusicDisplayEntry): { key: string; name: string } {
     const decade = Math.floor(year / 10) * 10;
     return { key: `decade:${decade}`, name: `${decade}s` };
   }
-  if (musicApplication.view.group === "az") {
-    const raw = Array.from(leadArtistOf(entry).trim().normalize("NFKC").toLocaleUpperCase("zh-CN"))[0] || "#";
-    const initial = /^[A-Z]$/.test(raw) ? raw : /^\d$/.test(raw) ? "0–9" : "OTHER";
-    return { key: `az:${initial}`, name: initial };
-  }
-  return { key: "all", name: "ALL RECORDS" };
+  const initial = azInitialOf(entry);
+  return initial ? { key: `az:${initial}`, name: initial } : { key: "az:unknown", name: "UNKNOWN TITLE" };
 }
 
 function rebuildCatalog(source: ArchiveRecord[]) {
   const words = musicApplication.query.toLocaleLowerCase("zh-CN").split(/\s+/).filter(Boolean);
   const grouped = new Map<string, { key: string; name: string; entryIndexes: number[] }>();
   const entries = getMusicDisplayEntries();
-  const indices = entries.flatMap((entry, index) => recordMatches(entry, words) ? [index] : []);
+  const matchesFilters = createCatalogFilterMatcher(musicApplication.catalogFilters);
+  const indices = entries.flatMap((entry, index) =>
+    matchesFilters(entry) && recordMatches(entry, words) ? [index] : []);
 
   for (const index of indices) {
     const group = groupFor(entries[index]);
@@ -258,9 +319,18 @@ function rebuildCatalog(source: ArchiveRecord[]) {
     target.entryIndexes.push(index);
   }
 
-  const last = new Set(["YEAR UNKNOWN", "OTHER", "UNKNOWN GENRE"]);
+  const last = new Set(["YEAR UNKNOWN", "UNKNOWN TITLE", "UNKNOWN ARTIST", "UNKNOWN GENRE", "OTHER"]);
   cachedGroups = [...grouped.values()]
-    .sort((a, b) => (Number(last.has(a.name)) - Number(last.has(b.name))) || compareText(a.name, b.name))
+    .sort((a, b) => {
+      const specialOrder = Number(last.has(a.name)) - Number(last.has(b.name));
+      if (specialOrder) return specialOrder;
+      if (musicApplication.view.group === "decade") {
+        const decadeOf = (group: { key: string }) => group.key === "decade:unknown"
+          ? undefined : Number(group.key.slice("decade:".length));
+        return compareOptionalNumber(decadeOf(a), decadeOf(b)) || compareEntryKey(a.key, b.key);
+      }
+      return compareText(a.name, b.name) || compareEntryKey(a.key, b.key);
+    })
     .map(group => ({
       key: group.key,
       name: group.name,
@@ -268,7 +338,8 @@ function rebuildCatalog(source: ArchiveRecord[]) {
     }));
   cachedSource = source;
   cachedVersion = musicApplication.catalogRevision;
-  displayVersion++;
+  if (clearedCatalogState?.source !== source || clearedCatalogState.version !== musicApplication.catalogRevision) displayVersion++;
+  clearedCatalogState = undefined;
   visibleEntries = new Set(cachedGroups.flatMap(group => group.entryKeys.flatMap(key => {
     const entry = entriesByKey.get(key);
     return entry ? [entry.index] : [];
@@ -287,6 +358,30 @@ function ensureCatalog() {
 
 export function configureMusicCatalog(next: Partial<MusicViewSettings>, query?: string) {
   musicApplication.configureView(next, query === undefined ? undefined : String(query));
+}
+
+export function configureMusicCatalogFilters(next: unknown) {
+  musicApplication.configureCatalogFilters(next);
+}
+
+export function getMusicCatalogFilters(): ReadonlyMusicCatalogFilterState {
+  return musicApplication.catalogFilters;
+}
+
+/** Return facet matches without applying the separate keyword query. */
+export function getMusicCatalogFilterMatches(): (entry: MusicDisplayEntry) => boolean {
+  return createCatalogFilterMatcher(musicApplication.catalogFilters);
+}
+
+/** Base entries matching the current keyword query, before facet filters. */
+export function getMusicCatalogFilterEntries(): MusicDisplayEntry[] {
+  const words = musicApplication.query.toLocaleLowerCase("zh-CN").split(/\s+/).filter(Boolean);
+  return getMusicDisplayEntries().filter(entry => recordMatches(entry, words));
+}
+
+/** Candidate counts use the current keyword query, then the active filter-order prefix. */
+export function getMusicCatalogFilterChoices(dimension: CatalogFilterDimension): MusicCatalogFilterChoice[] {
+  return getCatalogFilterChoices(getMusicCatalogFilterEntries(), musicApplication.catalogFilters, dimension);
 }
 
 export function getMusicCatalogOptions(): MusicViewSettings {

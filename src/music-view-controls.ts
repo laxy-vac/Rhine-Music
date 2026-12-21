@@ -1,6 +1,6 @@
 import { trUi } from "./i18n";
 import { escapeHtml } from "./html";
-import { musicGridPageSizes, type MusicViewSettings } from "./music-view-settings";
+import { availableMusicSorts, musicGridPageSizes, type MusicViewSettings } from "./music-view-settings";
 import {
   musicCountLabel,
   musicInterfaceLabels,
@@ -10,17 +10,24 @@ import {
 
 type BrowseField = MusicBrowseField;
 
-function browseButtonsMarkup(field: BrowseField, current: string, choices: readonly MusicBrowseChoice[]): string {
+function browseButtonsMarkup(
+  field: BrowseField,
+  current: string,
+  choices: readonly MusicBrowseChoice[],
+  availableSorts: ReadonlySet<MusicViewSettings["sort"]>,
+): string {
   return choices.map((choice) => {
     const selected = current === choice.value;
+    const hidden = field === "sort" && !availableSorts.has(choice.value as MusicViewSettings["sort"]);
     const attribute = field === "layout"
       ? `data-music-layout="${escapeHtml(choice.value)}"`
       : `data-music-browse-field="${field}" data-value="${escapeHtml(choice.value)}"`;
-    return `<button type="button" ${attribute} aria-pressed="${selected}">${escapeHtml(choice.label)}</button>`;
+    return `<button type="button" ${attribute}${hidden ? " hidden" : ""} aria-pressed="${selected}">${escapeHtml(choice.label)}</button>`;
   }).join("");
 }
 
 export function musicBrowseControlsMarkup(view: MusicViewSettings): string {
+  const availableSorts = new Set(availableMusicSorts(view.group));
   const groupsMarkup = [
     {
       field: "show" as const,
@@ -51,7 +58,7 @@ export function musicBrowseControlsMarkup(view: MusicViewSettings): string {
       choices: musicInterfaceLabels.browse.choices.sort,
     },
   ].map(({ field, index, copy, current, choices }) =>
-    `<div class="music-browse-tools__group" data-field="${field}" role="group" aria-label="${escapeHtml(trUi(copy.ariaKey))}"><small><i aria-hidden="true"></i><span>${escapeHtml(index)}</span><b>${escapeHtml(copy.tag)}</b></small><div class="music-browse-tools__options">${browseButtonsMarkup(field, current, choices)}</div></div>`,
+    `<div class="music-browse-tools__group" data-field="${field}" role="group" aria-label="${escapeHtml(trUi(copy.ariaKey))}"><small><i aria-hidden="true"></i><span>${escapeHtml(index)}</span><b>${escapeHtml(copy.tag)}</b></small><div class="music-browse-tools__options">${browseButtonsMarkup(field, current, choices, availableSorts)}</div></div>`,
   );
 
   const pageSize = musicInterfaceLabels.browse.fields.perPage;
@@ -63,6 +70,7 @@ export function musicBrowseControlsMarkup(view: MusicViewSettings): string {
 }
 
 export function syncMusicViewControls(root: HTMLElement, view: MusicViewSettings, total?: number): void {
+  const availableSorts = new Set(availableMusicSorts(view.group));
   if (total !== undefined) root.querySelectorAll<HTMLOutputElement>("[data-music-grid-total]").forEach(output => {
     output.textContent = `${total} ${musicCountLabel(view.show === "tracks" ? "track" : "album", total)}`;
   });
@@ -77,6 +85,7 @@ export function syncMusicViewControls(root: HTMLElement, view: MusicViewSettings
     const field = button.dataset.musicBrowseField;
     if (field === "show" || field === "group" || field === "sort") {
       button.setAttribute("aria-pressed", String(view[field] === button.dataset.value));
+      if (field === "sort") button.hidden = !availableSorts.has(button.dataset.value as MusicViewSettings["sort"]);
     }
   });
 }

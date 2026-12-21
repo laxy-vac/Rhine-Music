@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { cachedStaticTextureSet } from "./render-texture-cache";
 
 const SIZE = 256;
 const FLOOR_EXTENT = 200;
@@ -18,6 +19,10 @@ export type MusicSurfaceTextures = {
 
 /** Neutral, seamless surface maps for the large static music-scene floor. */
 export function createMusicSurfaceTextures(): MusicSurfaceTextures {
+  return cachedStaticTextureSet("floor-surfaces", generateMusicSurfaceTextures);
+}
+
+function generateMusicSurfaceTextures(): MusicSurfaceTextures {
   const plain = new Uint8Array(SIZE * SIZE * 4);
   const deck = new Uint8Array(SIZE * SIZE * 4);
   const roughness = new Uint8Array(SIZE * SIZE * 4);

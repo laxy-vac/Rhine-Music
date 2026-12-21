@@ -7,6 +7,8 @@ import { normalizeMusicGeometry } from "./music-model";
 import { minimalCaseLayout, nativeCaseLayout } from "./case-layout";
 import { applyCaseMaterials } from "./case-materials";
 import { createRhineCaseModel } from "./rhine-case-model";
+import { cachedRenderGeometry } from "./render-geometry-cache";
+import { getRenderCacheStats, hydrateRenderResources, registerRenderCacheClear } from "./render-resource-cache";
 import {
   casePartsForStructure,
   type CaseAppearance,
@@ -17,6 +19,7 @@ import {
 type CaseDetail = "low" | "medium" | "high";
 const LEVEL = { low: 0, medium: 1, high: 2 };
 const sources = new Map<string, Promise<THREE.Group>>();
+registerRenderCacheClear(() => sources.clear());
 
 function sourceScene(path: string) {
   const url = assetUrl(path);
@@ -52,9 +55,10 @@ function physical(source: THREE.Material, part: CasePart) {
 }
 
 async function loadCase(structure: "minimal" | "punk", detail: CaseDetail) {
-  const source = await sourceScene(
-    structure === "minimal" ? MUSIC_CD_ASSET : PUNK_CASE_ASSET,
-  );
+  const path = structure === "minimal" ? MUSIC_CD_ASSET : PUNK_CASE_ASSET;
+  const prefix = `geometry:case-v2:${import.meta.url}:${path}:${structure}:${detail}:`;
+  const generation = getRenderCacheStats().generation;
+  const [source] = await Promise.all([sourceScene(path), structure === "punk" ? hydrateRenderResources(prefix) : Promise.resolve()]);
   const root = new THREE.Group();
   root.name = `Case_${structure}`;
   root.userData.caseStructure = structure;
@@ -87,6 +91,7 @@ async function loadCase(structure: "minimal" | "punk", detail: CaseDetail) {
     Ivory_Edges: "frame",
     Optical_Diffuser: "back",
   };
+  let geometryOrdinal = 0;
   source.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
     if (Array.isArray(object.material))
@@ -105,26 +110,32 @@ async function loadCase(structure: "minimal" | "punk", detail: CaseDetail) {
     if (!part || !supported.has(part)) return;
     const minDetail = metadata.minDetail as CaseDetail | undefined;
     if (minDetail && LEVEL[minDetail] > LEVEL[detail]) return;
-    const geometry = object.geometry.clone();
-    geometry.userData = {
-      ...geometry.userData,
-      caseOwned: true,
-      casePart: part,
-      caseProceduralTangents: structure === "punk",
+    const createGeometry = () => {
+      const geometry = object.geometry.clone();
+      geometry.userData = {
+        ...geometry.userData,
+        caseOwned: true,
+        casePart: part,
+        caseProceduralTangents: structure === "punk",
+      };
+      delete geometry.userData.musicDimensions;
+      geometry.applyMatrix4(object.matrixWorld);
+      if (structure === "minimal") normalizeMusicGeometry(geometry);
+      else {
+        geometry.scale(
+          layout.sourceScale,
+          layout.sourceScale,
+          layout.sourceScale,
+        );
+        geometry.translate(0, layout.sourceYOffset, 0);
+      }
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+      return geometry;
     };
-    delete geometry.userData.musicDimensions;
-    geometry.applyMatrix4(object.matrixWorld);
-    if (structure === "minimal") normalizeMusicGeometry(geometry);
-    else {
-      geometry.scale(
-        layout.sourceScale,
-        layout.sourceScale,
-        layout.sourceScale,
-      );
-      geometry.translate(0, layout.sourceYOffset, 0);
-    }
-    geometry.computeBoundingBox();
-    geometry.computeBoundingSphere();
+    // The minimal shell's transforms are cheaper than cache lookup/hydration.
+    const geometry = structure === "minimal" ? createGeometry()
+      : cachedRenderGeometry(prefix + geometryOrdinal++, createGeometry, generation);
     const mesh = new THREE.Mesh(geometry, physical(object.material, part));
     mesh.name = object.name;
     mesh.userData = {

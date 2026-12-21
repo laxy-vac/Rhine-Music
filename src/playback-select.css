@@ -1,20 +1,24 @@
-.music-app .music-playback .playback-order > .settings-select-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 126px;
-  min-width: 0;
-  min-height: 34px;
-  padding: 4px 10px;
-  border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
-  border-radius: 999px;
+.music-app #music-playback .playback-order > .settings-select-trigger {
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  gap: 0;
+  width: 38px;
+  min-width: 38px;
+  max-width: 38px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
   color: var(--ink);
-  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  background: transparent;
   font: inherit;
   letter-spacing: 0;
   cursor: pointer;
 }
+.music-app #music-playback .playback-order > .settings-select-trigger > .settings-select-value,
+.music-app #music-playback .playback-order > .settings-select-trigger::after { display: none; }
 .music-app .music-playback .playback-order > .settings-select-trigger:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 62%, transparent);
   outline-offset: 2px;
@@ -40,14 +44,8 @@
 }
 .music-app .music-playback #playback-stop { color: var(--muted); }
 .music-app .music-playback #playback-stop:hover { color: var(--accent); }
-.music-app[data-design="archive"] .foobar-footer .playback-order > .settings-select-trigger {
-  width: 104px;
-  min-height: 26px;
-  padding: 2px 6px;
-  border: 0;
+.music-app[data-design="archive"] #music-playback .playback-order > .settings-select-trigger {
   border-radius: 0;
-  background: transparent;
-  font-size: 8px;
 }
 .music-app[data-design="archive"] .music-playback .settings-select-menu,
 .music-app[data-design="archive"] .music-playback .settings-select-option { border-radius: 0; }
@@ -56,3 +54,142 @@
   background: var(--ink);
   color: var(--page-bg);
 }
+
+.music-app #music-playback .playback-order-trigger {
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  width: 38px;
+  min-width: 38px;
+  max-width: 38px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  color: var(--ink);
+  background: transparent;
+  font: inherit;
+  letter-spacing: 0;
+  cursor: pointer;
+  transition: background-color 140ms linear, color 140ms linear, transform 120ms linear;
+}
+.music-app #music-playback .playback-order-trigger:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 62%, transparent);
+  outline-offset: 2px;
+}
+.music-app #music-playback .playback-order-trigger[aria-expanded="true"] {
+  background: var(--playback-control-hover);
+  color: var(--accent);
+}
+.music-app #music-playback .playback-order-trigger .playback-order-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  pointer-events: none;
+}
+.music-app #music-playback .playback-order select[data-keep-native-select] {
+  display: none;
+}
+.music-app #playback-order-menu[popover] {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  width: 264px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  border-radius: 14px;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--panel) 97%, var(--surface));
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--ink) 22%, transparent), inset 0 1px 0 color-mix(in srgb, var(--surface) 65%, transparent);
+  font-size: 10px;
+  line-height: 1.35;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  backdrop-filter: blur(16px) saturate(1.08);
+}
+.music-app #playback-order-menu[popover]:not(:popover-open) { display: none; }
+.music-app #playback-order-menu .playback-order-group + .playback-order-group {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--ink) 13%, transparent);
+}
+.music-app #playback-order-menu .playback-order-group h2 {
+  margin: 0;
+  padding: 2px 8px 5px;
+  color: var(--playback-label);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.09em;
+  line-height: 1.4;
+}
+.music-app #playback-order-menu .playback-order-options {
+  display: grid;
+  gap: 2px;
+}
+.music-app #playback-order-menu .playback-order-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.music-app #playback-order-menu .playback-order-option:hover:not(:disabled),
+.music-app #playback-order-menu .playback-order-option:focus-visible {
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  outline: none;
+}
+.music-app #playback-order-menu .playback-order-option:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 64%, transparent);
+}
+.music-app #playback-order-menu .playback-order-option[aria-checked="true"] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--ink);
+}
+.music-app #playback-order-menu .playback-order-option:disabled {
+  cursor: default;
+  opacity: 0.42;
+}
+.music-app #playback-order-menu .playback-order-check {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0;
+  text-align: center;
+}
+.music-app #playback-order-menu .playback-order-option[aria-checked="true"] .playback-order-check { opacity: 1; }
+.music-app #playback-order-menu .playback-order-help {
+  margin: 5px 8px 2px;
+  color: var(--playback-label);
+  font-size: 9px;
+  line-height: 1.4;
+}
+.music-app #playback-order-menu .playback-order-group[hidden],
+.music-app #playback-order-menu .playback-order-help[hidden] { display: none; }
+.music-app #music-playback .playback-order-trigger:active { transform: scale(0.93); }
+.music-app[data-design="archive"] #music-playback .playback-order-trigger { border-radius: 0; }
+.music-app[data-design="archive"] #playback-order-menu[popover] {
+  border-radius: 6px;
+  font-family: var(--design-mono);
+}
+.music-app[data-design="archive"] #playback-order-menu .playback-order-option { border-radius: 2px; }
+.music-app[data-design="archive"] #playback-order-menu .playback-order-option[aria-checked="true"] {
+  background: var(--ink);
+  color: var(--page-bg);
+}
+.music-app[data-design="archive"] #playback-order-menu .playback-order-option[aria-checked="true"] .playback-order-check { color: var(--page-bg); }

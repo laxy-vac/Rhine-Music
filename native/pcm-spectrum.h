@@ -37,6 +37,20 @@ class PcmSpectrum {
  public:
   static constexpr size_t bandCount=32;
 
+  // Demand can change from the control thread while the PCM producer is live.
+  // The generation and enable bit share one atomic word so a new request cannot
+  // reuse the previous consumer's ring-buffer window.
+  void setDemand(bool active) noexcept {
+    uint64_t state=demandState_.load(std::memory_order_acquire);
+    const uint64_t enabled=active?1u:0u;
+    while((state&1u)!=enabled) {
+      const uint64_t next=(((state>>1)+1u)<<1)|enabled;
+      if(demandState_.compare_exchange_weak(state,next,std::memory_order_acq_rel,std::memory_order_acquire))return;
+    }
+  }
+
+  bool demanded() const noexcept { return (demandState_.load(std::memory_order_acquire)&1u)!=0; }
+
   void clear(uint64_t trackSerial,int sampleRate) {
     // Call only when the renderer is stopped or while its PCM render lock is
     // held. A track change discovered by push() performs the same reset on the
@@ -44,19 +58,27 @@ class PcmSpectrum {
     generation_.fetch_add(1,std::memory_order_acq_rel);
     writerTrackSerial_=trackSerial;writerSampleRate_=sampleRate;
     trackStart_.store(writerCount_,std::memory_order_release);
+    publishedCount_.store(writerCount_,std::memory_order_release);
     publishedTrackSerial_.store(trackSerial,std::memory_order_relaxed);
     publishedSampleRate_.store(sampleRate,std::memory_order_relaxed);
+    writerDemandGeneration_=demandState_.load(std::memory_order_acquire)>>1;
+    publishedDemandGeneration_.store(writerDemandGeneration_,std::memory_order_relaxed);
     generation_.fetch_add(1,std::memory_order_release);
   }
 
   void push(const double* interleaved,size_t frames,int channels,int sampleRate,uint64_t trackSerial) {
     if(!interleaved||!frames||channels<1||channels>2||sampleRate<=0)return;
-    if(writerTrackSerial_!=trackSerial||writerSampleRate_!=sampleRate) {
+    const uint64_t demandState=demandState_.load(std::memory_order_acquire);
+    if(!(demandState&1u))return;
+    const uint64_t demandGeneration=demandState>>1;
+    if(writerDemandGeneration_!=demandGeneration||writerTrackSerial_!=trackSerial||writerSampleRate_!=sampleRate) {
       generation_.fetch_add(1,std::memory_order_acq_rel);
-      writerTrackSerial_=trackSerial;writerSampleRate_=sampleRate;
+      writerTrackSerial_=trackSerial;writerSampleRate_=sampleRate;writerDemandGeneration_=demandGeneration;
       trackStart_.store(writerCount_,std::memory_order_release);
+      publishedCount_.store(writerCount_,std::memory_order_release);
       publishedTrackSerial_.store(trackSerial,std::memory_order_relaxed);
       publishedSampleRate_.store(sampleRate,std::memory_order_relaxed);
+      publishedDemandGeneration_.store(demandGeneration,std::memory_order_relaxed);
       generation_.fetch_add(1,std::memory_order_release);
     }
     for(size_t frame=0;frame<frames;frame++) {
@@ -73,6 +95,12 @@ class PcmSpectrum {
 
   PcmSpectrumSnapshot snapshot(bool active,int sampleRate,const std::string& inactiveReason={}) {
     PcmSpectrumSnapshot result;result.sampleRate=sampleRate;
+    const uint64_t demandState=demandState_.load(std::memory_order_acquire);
+    if(!active||!(demandState&1u)) {result.reason=inactiveReason.empty()?"PCM spectrum is inactive":inactiveReason;return result;}
+    const uint64_t demandGeneration=demandState>>1;
+    if(publishedDemandGeneration_.load(std::memory_order_acquire)!=demandGeneration) {
+      result.reason="waiting for fresh PCM samples after spectrum demand";return result;
+    }
     const uint64_t generation=generation_.load(std::memory_order_acquire);
     if(generation&1u){result.reason="waiting for a PCM track boundary";return result;}
     const int publishedRate=publishedSampleRate_.load(std::memory_order_relaxed);
@@ -83,7 +111,6 @@ class PcmSpectrum {
       cachedFftSize_=0;cachedBinHz_=0.0;cachedPeakDb_=0.0;cachedRmsDb_=0.0;cachedUpdatedAt_=0;
       lastFftAt_=std::chrono::steady_clock::time_point{};
     }
-    if(!active) {result.reason=inactiveReason.empty()?"PCM spectrum is inactive":inactiveReason;return result;}
     if(sampleRate<=0) {result.reason="PCM output sample rate is unavailable";return result;}
     if(publishedRate!=sampleRate) {
       result.reason="waiting for PCM samples at the current output rate";return result;
@@ -105,8 +132,11 @@ class PcmSpectrum {
     const int rateAfter=publishedSampleRate_.load(std::memory_order_relaxed);
     const uint64_t trackAfter=publishedTrackSerial_.load(std::memory_order_relaxed);
     const uint64_t startAfter=trackStart_.load(std::memory_order_acquire);
+    const uint64_t demandAfter=demandState_.load(std::memory_order_acquire);
+    const uint64_t publishedDemandAfter=publishedDemandGeneration_.load(std::memory_order_acquire);
     const uint64_t writeAfter=publishedCount_.load(std::memory_order_acquire);
-    const bool changed=(generationAfter!=generation)||(generationAfter&1u)||rateAfter!=publishedRate||trackAfter!=trackSerial||startAfter!=start;
+    const bool changed=(generationAfter!=generation)||(generationAfter&1u)||rateAfter!=publishedRate||trackAfter!=trackSerial||startAfter!=start||
+      demandAfter!=demandState||publishedDemandAfter!=demandGeneration;
     const bool overwritten=writeAfter<published||writeAfter-(published-window)+publishChunkFrames>ringFrames;
     if(changed||overwritten) {
       cachedAvailable_=false;cachedBands_.fill(0.0);cachedBinCount_=0;
@@ -228,6 +258,8 @@ class PcmSpectrum {
 
   std::array<std::array<std::atomic<uint32_t>,ringFrames>,2> ring_{};
   std::array<std::complex<double>,maxWindowFrames> fft_{};
+  std::atomic<uint64_t> demandState_{0},publishedDemandGeneration_{0};
+  uint64_t writerDemandGeneration_=std::numeric_limits<uint64_t>::max();
   uint64_t writerCount_=0,writerTrackSerial_=std::numeric_limits<uint64_t>::max();
   int writerSampleRate_=0;
   std::atomic<uint64_t> publishedCount_{0},trackStart_{0},publishedTrackSerial_{0},generation_{0};

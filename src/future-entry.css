@@ -64,7 +64,7 @@
 
 .music-app .future-entry-skip {
   position: absolute;
-  top: clamp(12px, 2.5vh, 32px);
+  top: max(clamp(12px, 2.5vh, 32px), calc(var(--future-entry-window-inset, 0px) + 12px));
   right: clamp(12px, 2.5vw, 40px);
   z-index: 101;
   display: inline-flex;
@@ -72,13 +72,13 @@
   min-height: 44px;
   align-items: center;
   justify-content: center;
-  padding: 10px 14px;
+  padding: 6px 10px;
   border: 0;
   color: inherit;
   background: transparent;
   opacity: .65;
   font: inherit;
-  font-size: 12px;
+  font-size: 11px;
   letter-spacing: 0.08em;
   cursor: pointer;
   pointer-events: auto;
@@ -109,8 +109,9 @@
 }
 
 .music-app .future-entry-skip:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 3px;
+  outline: none;
+  text-decoration: underline;
+  text-underline-offset: 5px;
 }
 
 .music-app[data-future-entry] > :is(

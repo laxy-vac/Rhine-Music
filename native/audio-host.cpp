@@ -131,6 +131,26 @@ static std::atomic<bool> lspTransportPaused{true};
 static std::unique_ptr<rhine::LspPluginEq> lspIdleEditor;
 static std::string lspIdleState;
 static rhine::PcmSpectrum pcmSpectrum;
+// Frontend demand is refreshed by status requests; a dead or hidden frontend
+// cannot keep the PCM analysis ring active indefinitely.
+static std::atomic<int64_t> pcmSpectrumDemandUntilMs{0};
+static constexpr int64_t pcmSpectrumDemandLeaseMs=2000;
+static int64_t steadyMilliseconds() {
+ return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+static void setPcmSpectrumCaptureDemand(bool active) {
+ const int64_t now=steadyMilliseconds();
+ const int64_t previousUntil=pcmSpectrumDemandUntilMs.load(std::memory_order_acquire);
+ if(active&&previousUntil<=now&&pcmSpectrum.demanded())pcmSpectrum.setDemand(false);
+ pcmSpectrumDemandUntilMs.store(active?now+pcmSpectrumDemandLeaseMs:0,std::memory_order_release);
+ pcmSpectrum.setDemand(active);
+}
+static bool pcmSpectrumCaptureDemandActive() {
+ const int64_t until=pcmSpectrumDemandUntilMs.load(std::memory_order_acquire);
+ const bool active=until>0&&steadyMilliseconds()<until;
+ pcmSpectrum.setDemand(active);
+ return active;
+}
 static rhine::PcmQuantizer asioQuantizer;
 static std::unique_ptr<AsioPcmRenderer> asioPcmRenderer;
 static std::unique_ptr<AsioDsdRenderer> asioDsdRenderer;
@@ -407,6 +427,7 @@ static void initialize() {
  // PCM codecs are libFLAC / FFmpeg. BASS remains only for DSD and ASIO APIs.
 }
 static void stop() {
+ setPcmSpectrumCaptureDemand(false);
  lspTransportPaused=false;
  if(growing)growing->cancelled=true;
  wasapiOutput.reset();collectRetiredPcmSources();wasapiSnapshot={};wasapiDevice="default";wasapiMode="shared";wasapiGain=1.0f;wasapiAllow16=false;dsdRate=0;
@@ -745,7 +766,7 @@ static rhine::PcmOutputBlock readPcm(double* destination,size_t capacityFrames) 
  return block;
 }
 static void tapPcmSpectrum(const double* samples,const rhine::PcmOutputBlock& block,int channels,int sampleRate,uint64_t fallbackSerial) {
- if(!samples||block.frames==0||!block.error.empty()||channels<1||channels>2||sampleRate<=0)return;
+ if(!pcmSpectrumCaptureDemandActive()||!samples||block.frames==0||!block.error.empty()||channels<1||channels>2||sampleRate<=0)return;
  if(block.segments.empty()){pcmSpectrum.push(samples,block.frames,channels,sampleRate,fallbackSerial);return;}
  size_t offsetFrames=0,coveredFrames=0;const rhine::PcmTrackSegment* latest=nullptr;size_t latestOffset=0;
  for(const auto& segment:block.segments) {
@@ -755,6 +776,8 @@ static void tapPcmSpectrum(const double* samples,const rhine::PcmOutputBlock& bl
  pcmSpectrum.push(samples+latestOffset*static_cast<size_t>(channels),latest->frames,channels,sampleRate,latest->transitionSerial);
 }
 static json pcmSpectrumStatus(bool active,int sampleRate,const std::string& inactiveReason={}) {
+ if(!active)return {{"available",false},{"bands",json::array()},{"sampleRate",sampleRate},{"stage","pre-volume"},
+   {"reason",inactiveReason.empty()?"PCM spectrum is inactive":inactiveReason}};
  const auto snapshot=pcmSpectrum.snapshot(active,sampleRate,inactiveReason);
  json bands=json::array();for(const double value:snapshot.bands)bands.push_back(value);
  json result={{"available",snapshot.available},{"bands",std::move(bands)},{"sampleRate",snapshot.sampleRate},{"stage","pre-volume"}};
@@ -1251,7 +1274,8 @@ static json capabilities(const json& request) {
    return {{"device",device},{"outputs",info.outputs},{"pcmRates",pcm},{"nativeDsd",nativeDsd},{"dsdRates",dsd},{"channels",channels}};
  }catch(...){BASS_ASIO_SetDSD(FALSE);BASS_ASIO_Free();throw;}
 }
-static json status() {
+static json status(bool spectrumRequested=false) {
+ const bool spectrumCaptureActive=pcmSpectrumCaptureDemandActive();
  struct PreviewTransportStatus{~PreviewTransportStatus(){lspTransportPaused.store(paused||ended,std::memory_order_release);}} previewTransportStatus;
  if(backend=="wasapi")collectWasapiOutput();
  collectRetiredPcmSources();
@@ -1294,7 +1318,7 @@ static json status() {
    if(wasapiSnapshot.validBitsPerSample>0)result["validBitsPerSample"]=wasapiSnapshot.validBitsPerSample;
    if(mode=="dop")result["dsdRate"]=wasapiSnapshot.dsdRate?wasapiSnapshot.dsdRate:dsdRate;
    const int spectrumRate=mode=="pcm"?(wasapiSnapshot.sampleRate?wasapiSnapshot.sampleRate:static_cast<int>(outputRate)):0;
-   const bool spectrumActive=mode=="pcm"&&wasapiSnapshot.playing&&!wasapiSnapshot.paused&&!ended&&!wasapiSnapshot.buffering;
+   const bool spectrumActive=spectrumRequested&&spectrumCaptureActive&&mode=="pcm"&&wasapiSnapshot.playing&&!wasapiSnapshot.paused&&!ended&&!wasapiSnapshot.buffering;
    const std::string spectrumReason=mode!="pcm"?"raw DSD/DoP data is not PCM spectrum":ended||wasapiSnapshot.ended?"stopped":wasapiSnapshot.paused?"paused":wasapiSnapshot.buffering?"buffering":"";
    if(renderLock.owns_lock())renderLock.unlock();
    result["spectrum"]=pcmSpectrumStatus(spectrumActive,spectrumRate,spectrumReason);
@@ -1348,12 +1372,14 @@ static json status() {
  result["realtime"]={{"producerQueueFrames",asioPcmRenderer?asioPcmRenderer->ready.queuedFrames():asioDsdRenderer?asioDsdRenderer->ready.queuedFrames():0},{"underflows",asioPcmRenderer?asioPcmRenderer->underflows.load():asioDsdRenderer?asioDsdRenderer->ready.underflows():0},{"callbackFailures",asioPcmRenderer?(asioPcmRenderer->failed.load()?1:0):asioDsdRenderer?(asioDsdRenderer->fault.load()?1:0):0}};
  if(asioNativeContainerBits>0){result["bitsPerSample"]=asioNativeContainerBits;result["validBitsPerSample"]=asioNativeBits;}
  if(mode!="pcm")result["dsdRate"]=dsdRate;
- const bool spectrumActive=mode=="pcm"&&!paused&&!ended&&!asioPcmBuffering.load(std::memory_order_relaxed);
+ const bool spectrumActive=spectrumRequested&&spectrumCaptureActive&&mode=="pcm"&&!paused&&!ended&&!asioPcmBuffering.load(std::memory_order_relaxed);
  const std::string spectrumReason=mode!="pcm"?"raw DSD/DoP data is not PCM spectrum":ended?"stopped":paused?"paused":asioPcmBuffering.load(std::memory_order_relaxed)?"buffering":"";
+ if(renderLock.owns_lock())renderLock.unlock();
  result["spectrum"]=pcmSpectrumStatus(spectrumActive,mode=="pcm"?static_cast<int>(outputRate):0,spectrumReason);
  return result;
 }
 static json open(json request) {
+ setPcmSpectrumCaptureDemand(false);
  bool restoreEditor=false;
  const auto requestedProcessing=request.value("processing",json::object());
  const auto requestedEq=requestedProcessing.value("eq",json::object());
@@ -1987,10 +2013,14 @@ static json command(const json& value) {
  if(cmd=="shutdown"){stop();return {{"shutdown",true}};}
  if(!stream||value.value("session",std::string())!=session)throw std::runtime_error("Stale audio session");
  if(cmd=="status") {
+   if(value.contains("spectrum")) {
+     if(!value["spectrum"].is_boolean())throw std::runtime_error("Invalid spectrum demand state");
+     setPcmSpectrumCaptureDemand(value["spectrum"].get<bool>());
+   }
    bool restartLsp=false;
    {std::lock_guard<std::mutex> lock(pcmRenderMutex);restartLsp=pcmEngine&&pcmEngine->lspPlugin()&&pcmEngine->lspPlugin()->needsRestart();}
    if(restartLsp)lspEditorCommand(json{{"action","state"},{"eq",processingSettings.at("eq")},{"session",session}});
-   return status();
+   return status(value.contains("spectrum")&&value["spectrum"].get<bool>());
  }
  if(cmd=="stop"){
    if(backend=="wasapi"&&mode=="pcm"&&wasapiOutput&&processingSettings.value("transition",json::object()).value("transportFade",false)&&!paused)

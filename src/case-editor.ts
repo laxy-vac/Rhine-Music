@@ -81,7 +81,7 @@ export type CaseEditorHandle = { refresh: () => void; destroy: () => void };
 const STRUCTURE_DETAILS: Record<CaseStructure, string> = {
   minimal: "ESSENTIAL",
   rhine: "RHINE LAB",
-  punk: "LONE TRAIL–INSPIRED",
+  punk: "CUSTOM",
 };
 const SURFACE_LIMITS: Record<SurfaceNumericField, [number, number]> = {
   roughness: [0, 1],
@@ -346,7 +346,7 @@ export function setupCaseEditor(
     if (layoutConfigured) return;
     layoutConfigured = true;
     root.querySelector("h2")!.textContent = trUi("唱片盒体");
-    root.querySelector("#case-preset-heading")!.textContent = trUi("仿孤星内置预设");
+    root.querySelector("#case-preset-heading")!.textContent = trUi("内置预设");
     presetSection.querySelector("small")!.textContent = "02 / PRESETS";
     materialSection.querySelector("small")!.textContent = "03 / FINISH";
     root.querySelector<HTMLElement>("[data-builtin-help]")!.hidden = false;
@@ -404,7 +404,6 @@ export function setupCaseEditor(
     const next = cloneSettings(value);
     const allowed = caseStructuresForDesign(options.getDesign());
     if (!allowed.includes(next.structure)) next.structure = allowed[0]!;
-    if (options.getDesign() === "archive") next.enabled = true;
     return next;
   }
 
@@ -487,11 +486,8 @@ export function setupCaseEditor(
         const structure = button.dataset.structure as CaseStructure;
         button.hidden = !allowed.includes(structure);
         button.disabled = button.hidden;
-        button.querySelector("strong")!.textContent = trUi(
-          design === "archive" ? "仿孤星盒体" : caseStructureLabels[structure],
-        );
-        button.querySelector("small")!.textContent = design === "archive"
-          ? "01 / LONE TRAIL–INSPIRED" : `0${CASE_STRUCTURES.indexOf(structure) + 1} / ${STRUCTURE_DETAILS[structure]}`;
+        button.querySelector("strong")!.textContent = trUi(caseStructureLabels[structure]);
+        button.querySelector("small")!.textContent = `0${CASE_STRUCTURES.indexOf(structure) + 1} / ${STRUCTURE_DETAILS[structure]}`;
         button.setAttribute(
           "aria-pressed",
           String(structure === settings.structure),
@@ -631,9 +627,7 @@ export function setupCaseEditor(
     root.dataset.theme = options.getTheme();
     previewStage.dataset.caseStructure = settings.structure;
     root.querySelector<HTMLElement>("[data-structure-description]")!.textContent = trUi(
-      options.getDesign() === "archive"
-        ? "仿孤星使用专属盒体，可调整外观和部件。"
-        : "简单粗糙款可调玻璃透光与磨砂度；精细款可调透光与透明度；仿孤星拓展可深度定制并保存预设。",
+      "简单粗糙款可调玻璃透光与磨砂度；精细款可调透光与透明度；自定义拓展可深度定制并保存预设。",
     );
     coverVisibility.checked = showAlbumCover;
     syncStructureButtons();

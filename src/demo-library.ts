@@ -2,7 +2,6 @@ import { defaultCaseSettings, type CaseProfiles } from "./case-settings";
 import { MUSIC_SHELF_VIEW } from "./music-display-layout";
 import type { MusicAlbum, MusicGenre, MusicTrack } from "./music-types";
 import { defaultMusicViewSettings, type MusicViewSettings } from "./music-view-settings";
-import type { MusicStyle } from "./music-style";
 
 /** One finite visual demo column matches the shared shelf slot contract. */
 export const DEMO_SHELF_COLUMNS = 4;
@@ -98,9 +97,9 @@ export function createDemoCaseProfiles(saved?: CaseProfiles): CaseProfiles {
   return { rhine, archive };
 }
 
-export function demoViewForDesign(design: MusicStyle["design"]): MusicViewSettings {
+export function demoView(): MusicViewSettings {
   return {
     ...defaultMusicViewSettings,
-    layout: design === "archive" ? "shelf" : "array",
+    layout: "array",
   };
 }

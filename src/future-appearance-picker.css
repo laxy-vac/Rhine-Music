@@ -1,6 +1,11 @@
 /* Keep the selectable surfaces mounted while both indicator layers travel. */
 .music-app[data-design="rhine"] .music-style-page .design-family-section { max-width: 1280px; }
 .music-app[data-design="rhine"] .music-style-page .design-family-layout { grid-template-columns: minmax(0, 740px) minmax(320px, 1fr); }
+@media (min-width: 1051px) {
+  .music-app[data-design="rhine"] .music-style-page .design-family-layout:has(.design-family-card:only-child) {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 1fr);
+  }
+}
 html .music-app[data-design="rhine"] :is(#music-theme-page .music-style-page, .header-appearance) .future-appearance-switch {
   position: relative;
   isolation: isolate;
@@ -88,4 +93,5 @@ html .music-app[data-design="rhine"].reduce-motion :is(#music-theme-page .music-
 @media (max-width: 1050px) {
   .music-app[data-design="rhine"] .music-style-page .design-family-layout { grid-template-columns: 1fr; }
   html .music-app[data-design="rhine"] #music-theme-page .music-style-page .theme-mode-controls { width: min(100%, 460px); justify-self: end; }
+  html .music-app[data-design="rhine"] #music-theme-page .design-family-layout:has(.design-family-card:only-child) .theme-mode-controls { width: 100%; }
 }

@@ -144,7 +144,7 @@ export function normalizeQuality(
     shadows: member(v.shadows, [0, 1024, 2048, 4096], fallback.shadows),
     aoSamples: member(v.aoSamples, [0, 16, 32, 64], fallback.aoSamples),
     aoResolution: member(v.aoResolution, [0.5, 0.75, 1], fallback.aoResolution),
-    depthOfField: range(v.depthOfField, 0, 150, 5, fallback.depthOfField),
+    depthOfField: range(v.depthOfField, 0, 100, 5, fallback.depthOfField),
     transmission: member(
       v.transmission,
       [0.25, 0.5, 0.75, 1],

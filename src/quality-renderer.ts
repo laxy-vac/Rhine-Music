@@ -4,6 +4,7 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { renderDimensions, type RenderQuality } from "./render-quality";
+import { retainGeneratedTexture } from "./render-texture-cache";
 
 export function applyTextureQuality(
   root: THREE.Object3D,
@@ -27,9 +28,11 @@ export function applyTextureQuality(
     }
   });
   for (const texture of textures) {
-    if (texture.anisotropy === maximum) continue;
-    texture.anisotropy = maximum;
-    texture.needsUpdate = true;
+    if (texture.anisotropy !== maximum) {
+      texture.anisotropy = maximum;
+      texture.needsUpdate = true;
+    }
+    retainGeneratedTexture(renderer, texture);
   }
 }
 

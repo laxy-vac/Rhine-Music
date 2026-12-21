@@ -3,6 +3,8 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { assetUrl } from "./asset-url.ts";
 import { nativeCaseLayout, type CaseRect } from "./case-layout.ts";
 import { filterRhineShellGeometry, relocateRhineLabelGeometry, RHINE_LABEL_SHIFT_X } from "./rhine-shell-geometry";
+import { cachedRenderGeometry } from "./render-geometry-cache";
+import { getRenderCacheStats, hydrateRenderResources, registerRenderCacheClear } from "./render-resource-cache";
 
 export type RhineCaseDetail = "low" | "medium" | "high";
 
@@ -55,7 +57,8 @@ type CaseNative = {
 
 // Reuse RhineLabUI's shell, keeping the unmodified GLB as the source asset.
 // The music variant omits the exhibition components and holds an album card.
-const SOURCE_PATH = "assets/archive-cassette.glb";
+// Update alongside the source asset, as with MUSIC_CD_ASSET/PUNK_CASE_ASSET.
+const SOURCE_PATH = "assets/archive-cassette.glb?v=dda42b9b3b47";
 const ALBUM_CARD_THICKNESS = 0.012;
 const ALBUM_WINDOW_MARGIN = 0.02;
 const INTERNAL_SURFACES = new Set([
@@ -87,6 +90,7 @@ const RHINE_SURFACES: Record<string, RhineSurface> = {
 };
 
 const GLTF_SOURCES = new Map<string, Promise<THREE.Group>>();
+registerRenderCacheClear(() => GLTF_SOURCES.clear());
 
 function sourceScene(path: string): Promise<THREE.Group> {
   const url = assetUrl(path);
@@ -330,7 +334,9 @@ function triangleCount(geometry: THREE.BufferGeometry): number {
 export async function createRhineCaseModel(
   detail: RhineCaseDetail,
 ): Promise<THREE.Group> {
-  const scene = await sourceScene(SOURCE_PATH);
+  const prefix = `geometry:rhine-v2:${import.meta.url}:${SOURCE_PATH}:${detail}:`;
+  const generation = getRenderCacheStats().generation;
+  const [scene] = await Promise.all([sourceScene(SOURCE_PATH), hydrateRenderResources(prefix)]);
   const modelBounds = new THREE.Box3().makeEmpty();
   const glassBounds = new THREE.Box3().makeEmpty();
   const labelBounds = new THREE.Box3().makeEmpty();
@@ -388,14 +394,14 @@ export async function createRhineCaseModel(
   let totalTriangles = 0;
 
   try {
-    for (const part of parts) {
+    for (const [ordinal, part] of parts.entries()) {
       if (isReducedDetail(detail, part.surface)) continue;
 
-      const geometry = createGeometry(
+      const geometry = cachedRenderGeometry(prefix + ordinal, () => createGeometry(
         part,
         layout.sourceScale,
         layout.sourceYOffset,
-      );
+      ), generation);
       const material = clonePhysicalMaterial(part.sourceMaterial);
       // The source pane is a closed solid. Rendering both sides injects its
       // back face into Three's transmission buffer, blurring labels outside

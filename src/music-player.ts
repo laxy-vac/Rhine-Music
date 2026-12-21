@@ -1,8 +1,10 @@
 import { trUi, ui } from "./i18n.ts";
 import type { MusicTrack } from "./music-types";
 import { normalizeSony, sonyEnabled, prepareSonyAudio, type SonySettings, type SonyProcessing, type SonyExecution } from "./sony-audio.ts";
-import { NativeAudio, normalizeOutput, isDsd, directDsd, type OutputSettings, type SongAudio, type NativePlaybackSession, type NativeOutputSnapshot, type SpectrumSnapshot } from "./native-audio.ts";
+import { NativeAudio, normalizeOutput, isDsd, directDsd, hasSpectrumDemand, subscribeSpectrumDemand, type OutputSettings, type SongAudio, type NativePlaybackSession, type NativeOutputSnapshot, type SpectrumSnapshot } from "./native-audio.ts";
 import { normalizeProcessing, type ProcessingSettings } from "./audio-processing-model.mjs";
+import { normalizeTrackPlaybackOrder, orderPlaybackTracks, nextPlaybackTrackIndex, previousPlaybackTrackIndex, playbackListId, type AlbumPlaybackOrder, type PlaybackQueueScope, type PlaybackList } from "./music-playback-order.ts";
+export type { AlbumPlaybackOrder, PlaybackQueueScope } from "./music-playback-order.ts";
 
 export interface MusicPlayerState {
   transport: "idle" | "loading" | "playing" | "paused" | "error";
@@ -10,6 +12,11 @@ export interface MusicPlayerState {
   queue: readonly MusicTrack[];
   currentIndex: number;
   playbackOrder: PlaybackOrder;
+  albumOrder?: AlbumPlaybackOrder;
+  playbackScope?: PlaybackQueueScope;
+  currentList?: PlaybackList;
+  playbackContext?: string;
+  canNext?: boolean;
   playing: boolean;
   loading: boolean;
   duration: number;
@@ -49,57 +56,6 @@ const PLAYBACK_ORDERS: readonly PlaybackOrder[] = [
 ];
 const isPlaybackOrder = (value: unknown): value is PlaybackOrder =>
   typeof value === "string" && (PLAYBACK_ORDERS as readonly string[]).includes(value);
-const isShuffleOrder = (value: PlaybackOrder) =>
-  value === "shuffle-tracks" || value === "shuffle-albums" || value === "shuffle-folders";
-
-function shuffled<T>(values: readonly T[]): T[] {
-  const result = [...values];
-  for (let index = result.length - 1; index > 0; index -= 1) {
-    const next = Math.floor(Math.random() * (index + 1));
-    [result[index], result[next]] = [result[next], result[index]];
-  }
-  return result;
-}
-
-function playbackFolderKey(track: MusicTrack): string {
-  const path = track.relativePath.replace(/[\\/]+/g, "/").replace(/^\/+|\/+$/g, "");
-  const slash = path.lastIndexOf("/");
-  return (slash >= 0 ? path.slice(0, slash) : ".").toLowerCase();
-}
-
-function orderPlaybackQueue(
-  tracks: readonly MusicTrack[],
-  currentTrackId: string | undefined,
-  order: PlaybackOrder,
-): MusicTrack[] {
-  if (!isShuffleOrder(order)) return [...tracks];
-  const current = currentTrackId ? tracks.find((track) => track.id === currentTrackId) : undefined;
-  const remaining = tracks.filter((track) => track.id !== current?.id);
-  let reordered: MusicTrack[];
-  if (order === "shuffle-tracks") {
-    reordered = shuffled(remaining);
-  } else {
-    const keyFor = order === "shuffle-albums"
-      ? (track: MusicTrack) => track.albumId || track.id
-      : playbackFolderKey;
-    const units = new Map<string, MusicTrack[]>();
-    for (const track of tracks) {
-      const key = keyFor(track);
-      const unit = units.get(key);
-      if (unit) unit.push(track);
-      else units.set(key, [track]);
-    }
-    // Retain the current album/folder as a complete ordered unit. Its current
-    // index may be in the middle: keeping that index avoids jumping from track
-    // five back to track one when album shuffle is enabled during playback.
-    const currentKey = current ? keyFor(current) : undefined;
-    const currentUnit = currentKey === undefined ? undefined : units.get(currentKey);
-    if (currentKey !== undefined) units.delete(currentKey);
-    return [...(currentUnit ?? []), ...shuffled([...units.values()]).flat()];
-  }
-  return current ? [current, ...reordered] : reordered;
-}
-
 const SONG_FADE_MS = 450;
 const unit = (value: number) => Math.max(0, Math.min(1, value));
 const seconds = (value: number) =>
@@ -138,12 +94,22 @@ export class MusicPlayer {
   private preparationPaused = false;
   private queuedSignature = "";
   private originalQueue?: MusicTrack[];
+  private archiveTracks?: MusicTrack[];
+  private archiveTrackIds = new Set<string>();
+  private archiveAlbumIds = new Set<string>();
+  private archiveListIds?: ReadonlyMap<string, string>;
+  private archiveListTitles = new Map<string, string>();
+  private listSnapshotSource?: readonly MusicTrack[];
+  private listSnapshot?: PlaybackList;
+  private queueSnapshotSource?: readonly MusicTrack[];
+  private queueSnapshot: readonly MusicTrack[] = Object.freeze([]);
   private playbackOrderRevision = 0;
   private processingOperation = 0;
   private processingRetryable = false;
   private retryingProcessing = false;
-  private browserSpectrum?: { audio: HTMLAudioElement; context: AudioContext; source: MediaElementAudioSourceNode; analyser?: AnalyserNode; bins: Float32Array<ArrayBuffer> };
+  private browserSpectrum?: { audio: HTMLAudioElement; context: AudioContext; source: MediaElementAudioSourceNode; analyser?: AnalyserNode; bins: Float32Array<ArrayBuffer>; waveform?: Float32Array<ArrayBuffer> };
   private browserSpectrumError = "";
+  private unsubscribeSpectrumDemand: () => void = () => {};
 
   constructor(
     options: {
@@ -161,6 +127,8 @@ export class MusicPlayer {
       queue: [],
       currentIndex: -1,
       playbackOrder: "default",
+      albumOrder: "sequential",
+      playbackScope: "album",
       playing: false,
       loading: false,
       duration: 0,
@@ -188,11 +156,21 @@ export class MusicPlayer {
     this.bgm.addEventListener("error", this.onBgmError);
     document.addEventListener("pointerdown", this.onGesture, { capture: true });
     document.addEventListener("keydown", this.onGesture, { capture: true });
+    this.unsubscribeSpectrumDemand = subscribeSpectrumDemand(active => this.syncBrowserSpectrumDemand(active));
     // Intentionally no visibilitychange handler: music must continue in the background.
   }
 
   get state(): MusicPlayerState {
-    return { ...this.value, transport: this.transport, queue: [...this.value.queue],
+    // TRACKS can contain the whole visible archive. Copy a read-only snapshot
+    // only when the queue changes, rather than on every progress notification.
+    if (this.queueSnapshotSource !== this.value.queue) {
+      this.queueSnapshotSource = this.value.queue;
+      this.queueSnapshot = Object.freeze([...this.value.queue]);
+    }
+    return { ...this.value, transport: this.transport, queue: this.queueSnapshot,
+      currentList: this.currentListSnapshot(),
+      canNext: this.value.queue.length > 0 && this.value.currentIndex >= 0 &&
+        (this.value.currentIndex < this.value.queue.length - 1 || !!this.archiveTracks?.length || this.queueScope() === "album" || this.value.playbackOrder === "repeat-queue"),
       sonySettings: { ...this.value.sonySettings }, sonyExecution: { ...this.value.sonyExecution }, sonyProcessing: { ...this.value.sonyProcessing },outputSettings:{...this.value.outputSettings},nativeSessionId:this.song instanceof NativeAudio?this.song.sessionId:undefined,
       volumeLocked:this.song instanceof NativeAudio?this.song.volumeLocked:this.value.volumeLocked,
       nativeOutputStatus:this.song instanceof NativeAudio&&this.songTrackId===this.value.currentTrack?.id?this.song.outputStatus:undefined };
@@ -200,6 +178,7 @@ export class MusicPlayer {
 
   /** Actual current-song frequency data; native DSD carriers are never analysed as PCM. */
   readSpectrum(): SpectrumSnapshot {
+    if (!hasSpectrumDemand()) return { available: false, bands: [], reason: trUi("频谱采样未启用。") };
     if (!this.song || !this.value.currentTrack || !this.value.playing) return { available: false, bands: [], reason: this.transport === "paused" ? trUi("已暂停") : this.transport === "loading" ? trUi("缓冲中") : trUi("等待播放") };
     if (this.song instanceof NativeAudio) {
       const spectrum = this.song.outputStatus?.spectrum;
@@ -209,6 +188,7 @@ export class MusicPlayer {
     }
     if (typeof HTMLAudioElement === "undefined" || !(this.song instanceof HTMLAudioElement) || typeof AudioContext === "undefined") return { available: false, bands: [], reason: trUi("当前播放环境不提供频谱采样。") };
     if (this.browserSpectrum?.audio !== this.song) this.attachBrowserSpectrum(this.song);
+    else if (!this.browserSpectrum.analyser) this.syncBrowserSpectrumDemand(true);
     const session = this.browserSpectrum;
     if (!session?.analyser || session.context.state !== "running") return { available: false, bands: [], reason: this.browserSpectrumError || trUi("点击播放后启用频谱采样。") };
     session.analyser.getFloatFrequencyData(session.bins);
@@ -225,7 +205,13 @@ export class MusicPlayer {
       let peakDb = -240; for (let bin = first; bin <= last; bin++) peakDb = Math.max(peakDb, binsDb[bin]);
       return Math.max(0, Math.min(1, (peakDb + 72) / 72));
     });
-    return { available: true, bands, sampleRate: rate, fftSize, binHz, binsDb, updatedAt: Date.now(), stage: trUi("浏览器歌曲采样") };
+    if (session.waveform?.length !== fftSize) session.waveform = new Float32Array(fftSize);
+    session.analyser.getFloatTimeDomainData(session.waveform);
+    let peak = 0, power = 0;
+    for (const sample of session.waveform) { peak = Math.max(peak, Math.abs(sample)); power += sample * sample; }
+    const peakDb = 20 * Math.log10(Math.max(1e-12, peak));
+    const rmsDb = 20 * Math.log10(Math.max(1e-12, Math.sqrt(power / session.waveform.length)));
+    return { available: true, bands, sampleRate: rate, fftSize, binHz, binsDb, peakDb, rmsDb, updatedAt: Date.now(), stage: trUi("浏览器歌曲采样") };
   }
 
   private attachBrowserSpectrum(audio: HTMLAudioElement): void {
@@ -233,13 +219,12 @@ export class MusicPlayer {
     let context: AudioContext | undefined, source: MediaElementAudioSourceNode | undefined;
     try {
       context = new AudioContext();
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 8192; analyser.minDecibels = -240; analyser.maxDecibels = 0; analyser.smoothingTimeConstant = 0;
-      const bins = new Float32Array(analyser.frequencyBinCount);
       source = context.createMediaElementSource(audio);
-      source.connect(analyser); analyser.connect(context.destination);
-      this.browserSpectrum = { audio, context, source, analyser, bins };
+      // Audio always has its own direct route. The analyser is a removable tap.
+      source.connect(context.destination);
+      this.browserSpectrum = { audio, context, source, bins: new Float32Array(0) };
       this.browserSpectrumError = "";
+      this.syncBrowserSpectrumDemand(hasSpectrumDemand());
       void context.resume().catch(() => { this.browserSpectrumError = trUi("点击播放后启用频谱采样。"); });
     } catch {
       this.browserSpectrumError = trUi("浏览器频谱采样暂不可用。");
@@ -251,6 +236,30 @@ export class MusicPlayer {
     }
   }
 
+  private syncBrowserSpectrumDemand(active: boolean): void {
+    const session = this.browserSpectrum;
+    if (!session) return;
+    if (!active) {
+      if (session.analyser) {
+        session.source.disconnect(session.analyser);
+        session.analyser.disconnect();
+        session.analyser = undefined;
+        session.bins = new Float32Array(0);
+        session.waveform = undefined;
+      }
+      return;
+    }
+    if (session.analyser) return;
+    try {
+      const analyser = session.context.createAnalyser();
+      analyser.fftSize = 8192; analyser.minDecibels = -240; analyser.maxDecibels = 0; analyser.smoothingTimeConstant = 0;
+      session.source.connect(analyser);
+      session.analyser = analyser;
+      session.bins = new Float32Array(analyser.frequencyBinCount);
+      this.browserSpectrumError = "";
+    } catch { this.browserSpectrumError = trUi("浏览器频谱采样暂不可用。"); }
+  }
+
   subscribe(listener: Listener): () => void {
     if (this.disposed) return () => {};
     this.listeners.add(listener);
@@ -258,23 +267,127 @@ export class MusicPlayer {
     return () => this.listeners.delete(listener);
   }
 
+  /** The application supplies the archive's visible order, never filesystem order. */
+  configureArchivePlayback(tracks: readonly MusicTrack[], scope: PlaybackQueueScope, lists?: readonly PlaybackList[]): void {
+    if (this.disposed) return;
+    const source = uniqueTracks(tracks);
+    const sourceIds = new Set(source.map(track => track.id));
+    const listIds = new Map<string, string>();
+    const titles = new Map<string, string>();
+    for (const list of lists ?? []) {
+      titles.set(list.id, list.title);
+      for (const track of list.tracks) if (sourceIds.has(track.id) && !listIds.has(track.id)) listIds.set(track.id, list.id);
+    }
+    for (const track of source) if (!listIds.has(track.id)) listIds.set(track.id, scope === "album" ? track.albumId : "archive-tracks");
+    const context = JSON.stringify([scope, source.map(track => [track.id, listIds.get(track.id)])]);
+    const changed = this.value.playbackContext !== context;
+    const currentId = this.value.currentTrack?.id;
+    // An excluded song finishes in its original category without stopping its audio.
+    if (currentId && !sourceIds.has(currentId)) {
+      const previousId = this.archiveListIds?.get(currentId);
+      if (previousId) {
+        listIds.set(currentId, previousId);
+        if (!titles.has(previousId)) titles.set(previousId, this.archiveListTitles.get(previousId) ?? previousId);
+      }
+    }
+    const titlesChanged = titles.size !== this.archiveListTitles.size || [...titles].some(([id, title]) => this.archiveListTitles.get(id) !== title);
+    this.archiveTracks = source;
+    this.archiveTrackIds = sourceIds;
+    this.archiveAlbumIds = new Set(source.map(track => track.albumId));
+    this.archiveListIds = listIds;
+    this.archiveListTitles = titles;
+    this.value.playbackScope = scope;
+    this.value.playbackContext = context;
+    if (titlesChanged || changed) this.listSnapshotSource = undefined;
+    if (!changed) {
+      if (titlesChanged) this.emit();
+      return;
+    }
+    const id = this.value.currentTrack?.id;
+    if (id) this.reorderQueue(this.sourceQueueFor(id, this.originalQueue ?? this.value.queue), id);
+    this.playbackOrderRevision += 1;
+    this.cancelQueuedNativeTracks();
+    this.emit();
+  }
+
+  setAlbumOrder(order: AlbumPlaybackOrder): void {
+    if (this.disposed || !["sequential", "random"].includes(order) || order === this.value.albumOrder) return;
+    this.value.albumOrder = order;
+    this.reorderQueue(this.originalQueue ?? this.value.queue, this.value.currentTrack?.id);
+    this.playbackOrderRevision += 1;
+    this.cancelQueuedNativeTracks();
+    this.emit();
+  }
+
+  private sourceQueueFor(id: string, fallback: readonly MusicTrack[]): MusicTrack[] {
+    if (!this.archiveTracks) return uniqueTracks(fallback);
+    if (this.archiveTrackIds.has(id)) return [...this.archiveTracks];
+    const current = fallback.find(track => track.id === id) ?? (this.value.currentTrack?.id === id ? this.value.currentTrack : undefined);
+    if (!current) return uniqueTracks(fallback);
+    // A filter or view change must not cut off the song already in progress.
+    const retained = this.value.playbackScope === "archive-tracks"
+      ? [current]
+      : fallback.filter(track => track.albumId === current.albumId);
+    if (this.value.playbackScope === "archive-tracks") {
+      const category = this.archiveListIds?.get(id);
+      const categoryStart = category === undefined ? -1 : this.archiveTracks.findIndex(track => this.archiveListIds?.get(track.id) === category);
+      return categoryStart < 0
+        ? uniqueTracks([current, ...this.archiveTracks])
+        : uniqueTracks([...this.archiveTracks.slice(0, categoryStart), current, ...this.archiveTracks.slice(categoryStart)]);
+    }
+    return uniqueTracks([...this.archiveTracks, ...(retained.length ? retained : [current])]);
+  }
+
+  private reorderQueue(source: readonly MusicTrack[], id: string | undefined): void {
+    this.originalQueue = uniqueTracks(source);
+    this.value.queue = this.orderTracks(this.originalQueue, id);
+    this.value.currentIndex = this.value.queue.findIndex(track => track.id === id);
+    if (this.value.currentIndex >= 0) this.value.currentTrack = this.value.queue[this.value.currentIndex];
+  }
+
+  private queueScope(): PlaybackQueueScope {
+    // Standalone/empty-archive queues retain their ordinary finite-list behavior.
+    return this.archiveTracks?.length ? this.value.playbackScope ?? "album" : "archive-tracks";
+  }
+
+  private orderTracks(source: readonly MusicTrack[], id: string | undefined): MusicTrack[] {
+    return orderPlaybackTracks(source, id, normalizeTrackPlaybackOrder(this.value.playbackOrder),
+      this.value.playbackScope ?? "album", this.value.albumOrder ?? "sequential", this.archiveListIds);
+  }
+
+  private currentListSnapshot(): PlaybackList | undefined {
+    const current = this.value.currentTrack;
+    if (!current) return undefined;
+    const scope = this.value.playbackScope ?? "album";
+    const id = playbackListId(current, scope, this.archiveListIds);
+    if (this.listSnapshotSource !== this.value.queue || this.listSnapshot?.id !== id) {
+      this.listSnapshotSource = this.value.queue;
+      this.listSnapshot = Object.freeze({ id,
+        title: this.archiveListTitles.get(id) ?? (scope === "album" ? current.albumId : trUi("当前曲目列表")),
+        tracks: Object.freeze(this.value.queue.filter(track => playbackListId(track, scope, this.archiveListIds) === id)),
+      });
+    }
+    return this.listSnapshot;
+  }
+
+  private retainVisibleProgramFor(id: string, queue: readonly MusicTrack[]): readonly MusicTrack[] {
+    if (!this.archiveTracks?.length || !this.archiveTrackIds.has(id)) return queue;
+    const included = this.value.playbackScope === "archive-tracks"
+      ? (track: MusicTrack) => this.archiveTrackIds.has(track.id)
+      : (track: MusicTrack) => this.archiveAlbumIds.has(track.albumId);
+    if (queue.every(included)) return queue;
+    if (this.originalQueue) this.originalQueue = this.originalQueue.filter(included);
+    return queue.filter(included);
+  }
+
   setQueue(tracks: readonly MusicTrack[]): void {
     if (this.disposed) return;
     const sourceQueue = uniqueTracks(tracks);
     const id = this.value.currentTrack?.id;
-    let queue = sourceQueue;
-    if (this.value.playbackOrder === "default") {
-      this.originalQueue = undefined;
-    } else if (isShuffleOrder(this.value.playbackOrder)) {
-      this.originalQueue = [...sourceQueue];
-      queue = orderPlaybackQueue(sourceQueue, id, this.value.playbackOrder);
-    } else {
-      this.originalQueue = undefined;
-    }
-    if (this.value.playbackOrder !== "default") {
-      this.playbackOrderRevision += 1;
-      this.cancelQueuedNativeTracks();
-    } else if(this.song instanceof NativeAudio&&JSON.stringify(queue.map(track=>track.id))!==JSON.stringify(this.value.queue.map(track=>track.id))){this.queuedSignature="";void this.song.clearQueue().catch(()=>{})}
+    this.originalQueue = [...sourceQueue];
+    const queue = this.orderTracks(sourceQueue, id);
+    this.playbackOrderRevision += 1;
+    this.cancelQueuedNativeTracks();
     const index = queue.findIndex((track) => track.id === id);
     this.value.queue = queue;
     if (id && index === -1) {
@@ -289,17 +402,13 @@ export class MusicPlayer {
   }
 
   setPlaybackOrder(order: PlaybackOrder): void {
-    if (this.disposed || !isPlaybackOrder(order) || order === this.value.playbackOrder) return;
+    if (this.disposed || !isPlaybackOrder(order)) return;
+    const normalized = normalizeTrackPlaybackOrder(order);
+    if (normalized === this.value.playbackOrder) return;
     const currentTrackId = this.value.currentTrack?.id;
     const sourceQueue = this.originalQueue ?? [...this.value.queue];
-    const queue = order === "default"
-      ? sourceQueue
-      : orderPlaybackQueue(sourceQueue, currentTrackId, order);
-    this.originalQueue = isShuffleOrder(order) ? [...sourceQueue] : undefined;
-    this.value.playbackOrder = order;
-    this.value.queue = queue;
-    this.value.currentIndex = queue.findIndex((track) => track.id === currentTrackId);
-    if (this.value.currentIndex >= 0) this.value.currentTrack = queue[this.value.currentIndex];
+    this.value.playbackOrder = normalized;
+    this.reorderQueue(sourceQueue, currentTrackId);
     this.playbackOrderRevision += 1;
     this.cancelQueuedNativeTracks();
     this.emit();
@@ -311,15 +420,23 @@ export class MusicPlayer {
     const queue=this.value.queue.map(track=>byId.get(track.id)??track);
     if(JSON.stringify(queue)===JSON.stringify(this.value.queue))return;
     this.value.queue=queue;
+    this.listSnapshotSource=undefined;
     if(this.originalQueue)this.originalQueue=this.originalQueue.map(track=>byId.get(track.id)??track);
     if(this.value.currentTrack)this.value.currentTrack=byId.get(this.value.currentTrack.id)??this.value.currentTrack;
     this.emit();
   }
 
-  restoreNativePlayback(session: NativePlaybackSession, tracks: readonly MusicTrack[]): boolean {
+  restoreNativePlayback(session: NativePlaybackSession, tracks: readonly MusicTrack[], options: { preserveQueue?: boolean } = {}): boolean {
     if(this.disposed||this.value.currentTrack)return false;
-    const queue=uniqueTracks(tracks),index=queue.findIndex(track=>track.id===session.trackId);
+    const restoredQueue=uniqueTracks(tracks),sourceQueue=this.sourceQueueFor(session.trackId,restoredQueue);
+    const restoredIds=new Set(restoredQueue.map(track=>track.id));
+    const rebuildQueue=options.preserveQueue===false||sourceQueue.some(track=>!restoredIds.has(track.id));
+    const queue=rebuildQueue
+      ? this.orderTracks(sourceQueue, session.trackId)
+      : restoredQueue;
+    const index=queue.findIndex(track=>track.id===session.trackId);
     if(index<0)return false;
+    this.originalQueue=sourceQueue;
     const track=queue[index],output=normalizeOutput(session.settings);
     ++this.operation;this.value.queue=queue;this.value.currentIndex=index;this.value.currentTrack=track;
     this.value.outputSettings=output;this.value.backend=output.backend;this.value.sonySettings=normalizeSony(session.sonySettings);
@@ -330,14 +447,15 @@ export class MusicPlayer {
     this.transport=session.state.ended?'idle':this.value.playing?'playing':'paused';
     this.songSonyStartPosition=session.state.sourceStart??0;
     this.createSong(track,session.sonyJobId?`/api/sony/audio/${session.sonyJobId}`:track.audioUrl||`/api/audio/${track.id}`,session.state.sourceStart??0,session);
+    if(rebuildQueue){this.playbackOrderRevision+=1;this.cancelQueuedNativeTracks()}
     this.emit();void this.reconcileBgm();return true;
   }
 
   async play(id: string, tracks?: readonly MusicTrack[], restore?: { position: number; paused: boolean }): Promise<void> {
     if (this.disposed) return;
-    const sourceQueue = tracks ? uniqueTracks(tracks) : this.value.queue;
-    const queue = tracks && this.value.playbackOrder !== "default"
-      ? orderPlaybackQueue(sourceQueue, id, this.value.playbackOrder)
+    const sourceQueue = tracks ? this.sourceQueueFor(id, tracks) : this.retainVisibleProgramFor(id, this.value.queue);
+    const queue = tracks
+      ? this.orderTracks(sourceQueue, id)
       : sourceQueue;
     const index = queue.findIndex((track) => track.id === id);
     if (index === -1) {
@@ -346,13 +464,9 @@ export class MusicPlayer {
       return;
     }
     if (tracks) {
-      if (this.value.playbackOrder === "default") {
-        this.originalQueue = undefined;
-      } else {
-        this.originalQueue = isShuffleOrder(this.value.playbackOrder) ? [...sourceQueue] : undefined;
-        this.playbackOrderRevision += 1;
-        this.cancelQueuedNativeTracks();
-      }
+      this.originalQueue = [...sourceQueue];
+      this.playbackOrderRevision += 1;
+      this.cancelQueuedNativeTracks();
     }
     const track = queue[index];
     if(!restore&&this.song instanceof NativeAudio&&this.song.outputStatus?.capabilities?.manualAdvance===true&&this.value.outputSettings.processing.transition.manual!=='none'&&await this.tryNativeTransition(track,queue))return;
@@ -552,7 +666,7 @@ export class MusicPlayer {
       this.seek(0);
       return;
     }
-    const track = this.value.queue[Math.max(0, this.value.currentIndex - 1)];
+    const track = this.value.queue[previousPlaybackTrackIndex(this.value.queue, this.value.currentIndex, normalizeTrackPlaybackOrder(this.value.playbackOrder), this.queueScope(), this.archiveTracks?.length ? this.archiveListIds : undefined)];
     if (track) {
       if (track.id === this.value.currentTrack?.id) this.seek(0);
       await this.play(track.id);
@@ -685,7 +799,7 @@ export class MusicPlayer {
   }
 
   private queueNext(audio:NativeAudio):void{
-    if (this.value.playbackOrder === "repeat-track" || this.value.playbackOrder === "random") return;
+    if (this.value.playbackOrder === "repeat-track") return;
     const nextIndex = this.nextPlaybackIndex(true);
     const track=this.value.queue[nextIndex],processing=this.value.outputSettings.processing;
     if(!track||audio.volumeLocked||isDsd(track)||sonyEnabled(this.value.sonySettings)||processing.transition.automatic==='none'||audio.outputStatus?.capabilities?.queue!==true)return;
@@ -705,16 +819,7 @@ export class MusicPlayer {
   }
 
   private nextPlaybackIndex(naturalEnd: boolean): number {
-    const queue = this.value.queue;
-    if (!queue.length) return -1;
-    const currentIndex = this.value.currentIndex;
-    if (naturalEnd && this.value.playbackOrder === "repeat-track") return currentIndex;
-    if (this.value.playbackOrder === "random") {
-      return Math.floor(Math.random() * queue.length);
-    }
-    const nextIndex = currentIndex + 1;
-    if (nextIndex >= 0 && nextIndex < queue.length) return nextIndex;
-    return this.value.playbackOrder === "repeat-queue" ? 0 : -1;
+    return nextPlaybackTrackIndex(this.value.queue, this.value.currentIndex, normalizeTrackPlaybackOrder(this.value.playbackOrder), this.queueScope(), naturalEnd, this.archiveTracks?.length ? this.archiveListIds : undefined);
   }
 
   private cancelQueuedNativeTracks(): void {
@@ -749,6 +854,7 @@ export class MusicPlayer {
   }
 
   dispose(): void {
+    this.unsubscribeSpectrumDemand();
     if (this.disposed) return;
     this.disposed = true;
     ++this.operation;
@@ -782,6 +888,7 @@ export class MusicPlayer {
     audio.addEventListener("trackchange",event=>{
       if(this.song!==audio||!(event instanceof CustomEvent))return;
       const next=event.detail as MusicTrack;
+      this.value.queue=this.retainVisibleProgramFor(next.id,this.value.queue);
       let index=this.value.queue.findIndex(item=>item.id===next.id);
       // A committed crossfade can become audible just as its queued item is removed.
       // Keep the real foreground source visible rather than labelling it as the old song.

@@ -13,7 +13,9 @@ import { sourcePreviewPaths } from './source-preview-paths.mjs'
 const fs = process.versions.electron ? createRequire(import.meta.url)('original-fs').promises : nodeFs
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const { dataDir, home } = sourcePreviewPaths(project)
+const previewPaths = sourcePreviewPaths(project)
+const dataDir = process.env.MUSIC_DATA_DIR?.trim() ? path.resolve(process.env.MUSIC_DATA_DIR) : previewPaths.dataDir
+const home = process.env.RHINE_APP_HOME?.trim() ? path.resolve(process.env.RHINE_APP_HOME) : previewPaths.home
 const runtime = path.join(project, '.tools/source-preview-electron')
 
 try {
@@ -39,24 +41,42 @@ try {
   for (const name of ['app', 'app.asar', 'app.asar.unpacked']) {
     if (await fs.access(path.join(runtime, 'resources', name)).then(() => true, () => false)) throw new Error('调试运行时混入旧应用，不能用于验证当前源码。请按项目说明处理，不要启动旧副本。')
   }
-  await fs.mkdir(home, { recursive: true })
-  const python = path.join(project, '.tools/desktop-staging/resources/app/runtime/python/python.exe')
-  const env = { ...process.env, RHINE_SOURCE_PREVIEW: '1', RHINE_APP_HOME: home, MUSIC_DATA_DIR: dataDir, MUSIC_ROOTS: '', RHINE_SOURCE_INTERFACE: interfaceDir, ELECTRON_ENABLE_STACK_DUMPING: '1' }
-  delete env.ELECTRON_RUN_AS_NODE
-  if (await fs.access(python).then(() => true, () => false)) env.SONY_WALKMAN_PYTHON = python
-  console.log('正在打开桌面源码验证窗口…')
-  console.log(`音乐库索引：${dataDir}`)
-  console.log(`调试界面：${interfaceDir}`)
-  console.log('源码验证模式：Electron --no-sandbox（仅此本地验证入口）。')
-  console.log('关闭应用窗口即可停止它拥有的服务和音频进程；改完代码后重新启动。')
-  const code = await new Promise((resolve, reject) => {
-    const child = spawn(path.join(runtime, 'electron.exe'), ['--no-sandbox', path.join(project, 'desktop'), ...process.argv.slice(2)], { cwd: project, env, stdio: 'inherit', windowsHide: false })
-    child.once('error', reject)
-    child.once('close', resolve)
-  })
-  if (code !== 0) {
-    const nativeCode = Number.isInteger(code) ? `（0x${(code >>> 0).toString(16).toUpperCase().padStart(8, '0')}）` : ''
-    throw new Error(`桌面应用退出码：${code}${nativeCode}`)
+  if (process.argv.includes('--check-only')) {
+    console.log('源码验证启动检查通过。未启动应用、服务或读取曲库。')
+    console.log(`调试界面：${interfaceDir}`)
+    console.log(`启动入口：${path.join(project, '启动源码验证.cmd')}`)
+  } else {
+    await fs.mkdir(home, { recursive: true })
+    const python = path.join(project, '.tools/desktop-staging/resources/app/runtime/python/python.exe')
+    const env = { ...process.env, RHINE_SOURCE_PREVIEW: '1', RHINE_APP_HOME: home, MUSIC_DATA_DIR: dataDir, MUSIC_ROOTS: '', RHINE_SOURCE_INTERFACE: interfaceDir, ELECTRON_ENABLE_STACK_DUMPING: '1' }
+    delete env.ELECTRON_RUN_AS_NODE
+    if (await fs.access(python).then(() => true, () => false)) env.SONY_WALKMAN_PYTHON = python
+    console.log('正在打开桌面源码验证窗口…')
+    console.log(`音乐库索引：${dataDir}`)
+    console.log(`调试界面：${interfaceDir}`)
+    console.log('源码验证模式：Electron --no-sandbox（仅此本地验证入口）。')
+    console.log('关闭应用窗口即可停止它拥有的服务和音频进程；改完代码后重新启动。')
+    const logDirectory = path.join(project, '.tools/source-launch')
+    await fs.mkdir(logDirectory, { recursive: true })
+    const logPath = path.join(logDirectory, `desktop-${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}.log`)
+    const logFile = await fs.open(logPath, 'a')
+    console.log(`桌面进程日志：${logPath}`)
+    let code
+    try {
+      code = await new Promise((resolve, reject) => {
+        // A GUI process can outlive the terminal pipe that launched it. Give it
+        // stable file handles so a later console write cannot raise EPIPE.
+        const child = spawn(path.join(runtime, 'electron.exe'), ['--no-sandbox', path.join(project, 'desktop'), ...process.argv.slice(2)], { cwd: project, env, stdio: ['ignore', logFile.fd, logFile.fd], windowsHide: false })
+        child.once('error', reject)
+        child.once('close', resolve)
+      })
+    } finally {
+      await logFile.close()
+    }
+    if (code !== 0) {
+      const nativeCode = Number.isInteger(code) ? `（0x${(code >>> 0).toString(16).toUpperCase().padStart(8, '0')}）` : ''
+      throw new Error(`桌面应用退出码：${code}${nativeCode}；桌面进程日志：${logPath}`)
+    }
   }
 } catch (error) {
   console.error(`源码验证启动失败：${error.message}`)

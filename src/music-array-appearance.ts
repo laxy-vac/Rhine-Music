@@ -26,6 +26,7 @@ export class MusicArrayAppearance {
   private readonly submersionGroundYUniform = { value: 0 };
   private readonly wrappers = new WeakMap<THREE.Material, MaterialWrapper>();
   private readonly instanceAttributes = new WeakMap<THREE.InstancedMesh, THREE.InstancedBufferAttribute>();
+  private readonly dirtyInstanceAttributes = new WeakSet<THREE.InstancedMesh>();
   private readonly assignedDepthMeshes = new Set<THREE.InstancedMesh>();
   private depthMaterial?: THREE.MeshDepthMaterial;
 
@@ -44,15 +45,8 @@ export class MusicArrayAppearance {
 
   get backgroundColor() { return this.pageColor; }
 
-  write(mesh: THREE.InstancedMesh, index: number, alpha: number, tint: number, extra = false): void {
-    const capacity = mesh.instanceMatrix.count;
-    if (!Number.isInteger(index) || index < 0 || index >= capacity) return;
-
-    const instanceColor = this.ensureInstanceAttribute(mesh);
-    const offset = index * 3;
-    instanceColor.array[offset] = 1 + THREE.MathUtils.clamp(alpha, 0, 1);
-    instanceColor.array[offset + 1] = 1 + THREE.MathUtils.clamp(tint, 0, 1);
-    instanceColor.array[offset + 2] = 1 + Number(extra);
+  prepare(mesh: THREE.InstancedMesh): void {
+    this.ensureInstanceAttribute(mesh);
 
     if (mesh.castShadow && !mesh.customDepthMaterial) {
       const depthMaterial = this.getDepthMaterial();
@@ -67,7 +61,32 @@ export class MusicArrayAppearance {
     }
   }
 
+  write(mesh: THREE.InstancedMesh, index: number, alpha: number, tint: number, extra = false): void {
+    const capacity = mesh.instanceMatrix.count;
+    if (!Number.isInteger(index) || index < 0 || index >= capacity) return;
+
+    let instanceColor = this.instanceAttributes.get(mesh);
+    if (!instanceColor || mesh.instanceColor !== instanceColor || instanceColor.count !== capacity) {
+      this.prepare(mesh);
+      instanceColor = this.instanceAttributes.get(mesh);
+    }
+    if (!instanceColor) return;
+
+    const offset = index * 3;
+    const values = instanceColor.array;
+    let changed = false;
+    const alphaValue = Math.fround(1 + THREE.MathUtils.clamp(alpha, 0, 1));
+    if (!Object.is(values[offset], alphaValue)) { values[offset] = alphaValue; changed = true; }
+    const tintValue = Math.fround(1 + THREE.MathUtils.clamp(tint, 0, 1));
+    if (!Object.is(values[offset + 1], tintValue)) { values[offset + 1] = tintValue; changed = true; }
+    const extraValue = 1 + Number(extra);
+    if (!Object.is(values[offset + 2], extraValue)) { values[offset + 2] = extraValue; changed = true; }
+    if (changed) this.dirtyInstanceAttributes.add(mesh);
+  }
+
   finish(mesh: THREE.InstancedMesh): void {
+    this.prepare(mesh);
+    if (!this.dirtyInstanceAttributes.delete(mesh)) return;
     const instanceColor = this.instanceAttributes.get(mesh);
     if (instanceColor && mesh.instanceColor === instanceColor) {
       instanceColor.needsUpdate = true;
@@ -76,6 +95,7 @@ export class MusicArrayAppearance {
 
   release(mesh: THREE.InstancedMesh): void {
     this.assignedDepthMeshes.delete(mesh);
+    this.dirtyInstanceAttributes.delete(mesh);
     if (this.depthMaterial && mesh.customDepthMaterial === this.depthMaterial) {
       mesh.customDepthMaterial = undefined;
     }

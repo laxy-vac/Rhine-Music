@@ -11,6 +11,8 @@ const source=path.join(project,'native/audio-host.cpp')
 const wasapiHeader=path.join(project,'native/wasapi-output.h')
 const dopPackingHeader=path.join(project,'native/dop-packing.h')
 const preview=process.argv.includes('--source-preview')
+const hostOnly=process.argv.includes('--host-only')
+if(hostOnly&&!preview)throw new Error('--host-only is limited to the source preview and reuses its prepared dependencies')
 const bundledCompiler=path.join(project,'.tools/walkman/compiler/zig-x86_64-windows-0.15.2/zig.exe')
 const compiler=preview?bundledCompiler:(process.env.RHINE_CXX??bundledCompiler)
 const bassDllNames=['bass.dll','bassasio.dll','bassdsd.dll']
@@ -45,14 +47,16 @@ if(process.argv.includes('--retire-lsp-plugin-runtime')) {
 }
 // Build only the already-vendored LSP implementation with the existing Zig.
 // Preparing/downloading sources is a separate explicit command.
-await new Promise((resolve,reject)=>{
-  const child=spawn(process.execPath,[path.join(project,'scripts/build-lsp-eq.mjs')],{cwd:project,windowsHide:true,stdio:'inherit'});
-  child.once('error',reject);child.once('close',code=>code===0?resolve():reject(new Error(`LSP EQ build failed (${code})`)));
-});
-await new Promise((resolve,reject)=>{
-  const child=spawn(process.execPath,[path.join(project,'scripts/build-lsp-plugin.mjs')],{cwd:project,windowsHide:true,stdio:'inherit'});
-  child.once('error',reject);child.once('close',code=>code===0?resolve():reject(new Error(`LSP native plugin build failed (${code})`)));
-});
+if(!hostOnly) {
+  await new Promise((resolve,reject)=>{
+    const child=spawn(process.execPath,[path.join(project,'scripts/build-lsp-eq.mjs')],{cwd:project,windowsHide:true,stdio:'inherit'});
+    child.once('error',reject);child.once('close',code=>code===0?resolve():reject(new Error(`LSP EQ build failed (${code})`)));
+  });
+  await new Promise((resolve,reject)=>{
+    const child=spawn(process.execPath,[path.join(project,'scripts/build-lsp-plugin.mjs')],{cwd:project,windowsHide:true,stdio:'inherit'});
+    child.once('error',reject);child.once('close',code=>code===0?resolve():reject(new Error(`LSP native plugin build failed (${code})`)));
+  });
+}
 const componentInputs=await nativeSourceManifest(project)
 const codecLibraries=new Map(componentInputs.codecs.runtimeFiles.map(entry=>{
   const absolute=path.resolve(project,entry.path),root=path.join(project,'.tools','audio-codecs','windows-x64')+path.sep;

@@ -102,7 +102,7 @@ function findEnabledOptionByValue(select: HTMLSelectElement, value: string) {
   return -1;
 }
 
-export function enhanceSettingsSelectControls(container: HTMLElement, options: { menuMinWidth?: number } = {}): {
+export function enhanceSettingsSelectControls(container: HTMLElement, options: { menuMinWidth?: number; placement?: "auto" | "above" } = {}): {
   sync(): void;
   close(): void;
   destroy(): void;
@@ -154,7 +154,7 @@ export function enhanceSettingsSelectControls(container: HTMLElement, options: {
     const above = Math.max(0, rect.top - edge - gap);
     const below = Math.max(0, viewportHeight - rect.bottom - edge - gap);
     const naturalHeight = control.menu.scrollHeight || 180;
-    const openAbove = below < Math.min(naturalHeight, 240) && above > below;
+    const openAbove = options.placement === "above" || (below < Math.min(naturalHeight, 240) && above > below);
     const available = openAbove ? above : below;
     control.menu.style.maxHeight = `${Math.max(80, Math.min(320, available))}px`;
 

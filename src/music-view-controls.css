@@ -125,6 +125,10 @@
   cursor: pointer;
 }
 
+.music-browse-tools__options button[hidden] {
+  display: none;
+}
+
 .music-browse-tools__options button:hover {
   color: var(--ink);
 }

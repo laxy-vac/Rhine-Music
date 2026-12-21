@@ -1,6 +1,9 @@
 /* Punk inherits the complete Future lyrics workspace. Only the Archive skin changes. */
 .music-app[data-design="archive"] #music-lyrics-page {
-  display:none;grid-template-rows:auto minmax(0,1fr);gap:10px;color:var(--ink);
+  display:none;grid-template-rows:auto minmax(0,1fr);gap:10px;
+}
+.music-app[data-design="archive"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) {
+  color:var(--ink);
   .settings-page-heading { display:block;margin:0;padding:0 0 8px;border-bottom:2px solid var(--ink); }
   .settings-page-heading > div { display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:5px 16px; }
   .settings-page-heading small { grid-column:1/-1;color:var(--fg-soft);font:10px var(--design-mono);letter-spacing:.14em; }
@@ -93,6 +96,6 @@
 }
 .music-app[data-design="archive"][data-page="lyrics"] #music-lyrics-page:not([hidden]) { display:grid; }
 @keyframes punk-lyrics-tab-scan { from { transform:translateX(-100%); } to { transform:translateX(100%); } }
-.music-app[data-design="archive"][data-reduced-motion="true"] #music-lyrics-page .lyrics-dialog-tab::after,
-.music-app[data-design="archive"].reduce-motion #music-lyrics-page .lyrics-dialog-tab::after { animation:none; }
-@media(prefers-reduced-motion:reduce) { .music-app[data-design="archive"] #music-lyrics-page .lyrics-dialog-tab::after { animation:none; } }
+.music-app[data-design="archive"][data-reduced-motion="true"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-dialog-tab::after,
+.music-app[data-design="archive"].reduce-motion :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-dialog-tab::after { animation:none; }
+@media(prefers-reduced-motion:reduce) { .music-app[data-design="archive"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-dialog-tab::after { animation:none; } }

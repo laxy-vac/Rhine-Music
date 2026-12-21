@@ -9,8 +9,11 @@ import type { MusicPlayerState } from "./music-player";
 import type { MusicAlbum } from "./music-types";
 import { setSpectrumDemand } from "./native-audio";
 import type { SpectrumSnapshot } from "./native-audio";
+import "./spectrum-analyzer.css";
 
-type Mode = "3d" | "2d" | "classic" | "spectrum";
+export type SignalMode = "3d" | "2d" | "classic" | "spectrum";
+type Mode = SignalMode;
+type SignalSurface = "display" | "spectrum";
 type Spectrum = SpectrumSnapshot;
 type SpectrumPlot = {
   bins: number;
@@ -96,19 +99,26 @@ export function setupSignalPage(
   const root = document.createElement("div");
   root.className = "signal-workspace";
   const musicApp = host.closest<HTMLElement>(".music-app");
-  root.innerHTML = ui`<div class="signal-toolbar"><div class="signal-ident"><span class="signal-square"></span><span>信号监视 · 04</span><b class="signal-status">待机</b></div><div class="signal-models" role="group" aria-label="信号显示模式">${(Object.keys(modeNames) as Mode[]).map((m) => `<button type="button" data-signal-mode="${m}" aria-label="${m === "spectrum" ? trUi("真实折线频谱") : modeNames[m]}" aria-pressed="false"><i></i>${modeNames[m]}</button>`).join("")}</div></div>
-    <div class="signal-viewport"><div class="signal-classic-ground" aria-hidden="true"></div><canvas class="signal-canvas" role="img" aria-label="音乐信号可视化"></canvas><div class="signal-classic-caption"><small>当前播放</small><div><h2></h2><span class="signal-large-time"></span></div><p></p></div><div class="signal-spectrum-caption"><span class="signal-resolution"></span><output class="signal-probe"></output></div></div>
+  root.innerHTML = ui`<div class="signal-toolbar"><div class="signal-ident"><span class="signal-square"></span><span>信号监视 · 04</span><b class="signal-status" aria-live="polite">待机</b></div><div class="signal-models" role="group" aria-label="信号显示模式">${(Object.keys(modeNames) as Mode[]).map((m) => `<button type="button" data-signal-mode="${m}" aria-label="${m === "spectrum" ? trUi("真实折线频谱") : modeNames[m]}" aria-pressed="false"><i></i>${modeNames[m]}</button>`).join("")}</div><button type="button" class="signal-freeze" aria-pressed="false">${trUi("保持画面")}</button></div>
+    <dl class="spectrum-readouts" aria-label="${trUi("频谱采样参数")}">${[["rate", "Fs / Hz"], ["fft", "FFT / N"], ["bin", "Δf / Hz"], ["peak", "PEAK / dBFS"], ["rms", "RMS / dBFS"], ["dominant", trUi("最大谱线 / Hz")]].map(([key,label]) => `<div><dt>${label}</dt><dd data-spectrum-readout="${key}">—</dd></div>`).join("")}</dl>
+    <div class="signal-viewport"><div class="signal-classic-ground" aria-hidden="true"></div><canvas class="signal-canvas" role="img" aria-label="音乐信号可视化"></canvas><div class="signal-classic-caption"><small>当前播放</small><div><h2></h2><span class="signal-large-time"></span></div><p></p></div></div>
+    <div class="signal-spectrum-caption"><span class="signal-resolution"></span><output class="signal-probe"></output></div>
     <div class="signal-trace"><div class="signal-trace-heading"><span>播放轨迹 · 本次采样</span><span class="signal-trace-time">00:00 / 00:00</span></div><canvas class="signal-trace-canvas" aria-hidden="true"></canvas><input type="range" min="0" max="1000" value="0" step="1" aria-label="播放位置"><div class="signal-footer"><span class="signal-data-state">等待播放</span><span class="signal-meter"></span></div></div>`;
 
   const signalLabel = root.querySelector<HTMLElement>(".signal-ident > span:nth-of-type(2)")!;
   host.append(root);
   const get = <T extends HTMLElement>(selector: string) =>
     root.querySelector<T>(selector)!;
-  const viewport = get<HTMLDivElement>(".signal-viewport"),
+  const toolbar = get<HTMLElement>(".signal-toolbar"),
+    readouts = get<HTMLElement>(".spectrum-readouts"),
+    spectrumCaption = get<HTMLElement>(".signal-spectrum-caption"),
+    freeze = get<HTMLButtonElement>(".signal-freeze"),
+    viewport = get<HTMLDivElement>(".signal-viewport"),
+    tracePanel = get<HTMLElement>(".signal-trace"),
     canvas = get<HTMLCanvasElement>(".signal-canvas"),
     trace = get<HTMLCanvasElement>(".signal-trace-canvas");
-  const ctx = canvas.getContext("2d")!,
-    tc = trace.getContext("2d")!;
+  let ctx = canvas.getContext("2d")!;
+  const tc = trace.getContext("2d")!;
   const seek = get<HTMLInputElement>(".signal-trace input"),
     status = get(".signal-status"),
     dataState = get(".signal-data-state"),
@@ -127,11 +137,13 @@ export function setupSignalPage(
     spectrumLayerCtx = spectrumLayer.getContext("2d")!;
   const ringLayer = document.createElement("canvas"),
     ringLayerCtx = ringLayer.getContext("2d")!;
+  const previewRingLayer = document.createElement("canvas"),
+    previewRingLayerCtx = previewRingLayer.getContext("2d")!;
   const traceLayer = document.createElement("canvas"),
     traceLayerCtx = traceLayer.getContext("2d")!;
   const ringPaths = createSignalRingPaths(infinityPoints);
   const drawBands = new Float32Array(32);
-  let ringLayerKey = "", traceLayerKey = "", historyRevision = 0, drawEnergy = 0;
+  let ringLayerKey = "", previewRingLayerKey = "", traceLayerKey = "", historyRevision = 0, drawEnergy = 0;
   let traceDirty = true, traceTimeValue = -1, traceDurationValue = -1, lastBandDraw = 0;
   const cover = new Image(),
     rings = [new Image(), new Image()];
@@ -139,6 +151,7 @@ export function setupSignalPage(
   rings[1].src = nightRing;
   let mode: Mode = "3d",
     modelMode: Exclude<Mode, "spectrum"> = "3d",
+    surface: SignalSurface = "display",
     state: MusicPlayerState | undefined,
     visible = false,
     disposed = false,
@@ -158,6 +171,9 @@ export function setupSignalPage(
     spectrumTargetStamp = -1,
     dirty = true,
     pointerX: number | undefined;
+  let held = false;
+  let dominantBin: number | undefined;
+  let plotGrid = "#d4dce5", plotMinor = "#e7ecf1", plotText = "#657482", plotTrace = "#2778b2";
   let spectrumPlot: SpectrumPlot | undefined,
     spectrumGridDirty = true;
   let snapshot: Spectrum | undefined,
@@ -167,6 +183,7 @@ export function setupSignalPage(
     accent = "#d27430",
     bg = "#e8e5e1",
     theme = "";
+  let previewTargets: Partial<Record<Exclude<Mode, "spectrum">, HTMLCanvasElement>> = {};
   const history = new Map<number, number>(); // Only observed audio, never invented full-track peaks.
   const setText = (element: HTMLElement, value: string) => {
     if (element.textContent !== value) element.textContent = value;
@@ -190,10 +207,11 @@ export function setupSignalPage(
   function syncDesign() {
     const archive = musicApp?.dataset.design === "archive";
     root.dataset.design = archive ? "archive" : "rhine";
-    signalLabel.textContent = "SIGNAL MONITOR · 04";
+    signalLabel.textContent = surface === "spectrum" ? "FFT SPECTRUM" : "SIGNAL MONITOR · 04";
   }
 
   function setMode(next: Mode) {
+    if (surface === "spectrum" && next !== "spectrum") next = "spectrum";
     mode = next;
     if (next !== "spectrum") modelMode = next;
     root.dataset.signalMode = next;
@@ -202,7 +220,7 @@ export function setupSignalPage(
       if (b.getAttribute("aria-pressed") !== pressed)
         b.setAttribute("aria-pressed", pressed);
     });
-    canvas.setAttribute("aria-label", ui`${modeNames[next]} · 音乐信号`);
+    canvas.setAttribute("aria-label", next === "spectrum" ? trUi("实时 FFT 频谱：频率 Hz，电平 dBFS") : ui`${modeNames[next]} · 音乐信号`);
     try {
       localStorage.setItem("rhine-signal-mode", next);
     } catch {}
@@ -218,6 +236,35 @@ export function setupSignalPage(
     const models: Exclude<Mode, "spectrum">[] = ["3d", "2d", "classic"];
     const index = models.indexOf(modelMode);
     setMode(models[(index + 1) % models.length]);
+  }
+  function syncSurfaceLayout(): void {
+    root.dataset.signalSurface = surface;
+    const analyzer = surface === "spectrum";
+    toolbar.hidden = !analyzer;
+    toolbar.style.display = analyzer ? "flex" : "none";
+    get<HTMLElement>(".signal-models").hidden = true;
+    readouts.hidden = !analyzer;
+    freeze.hidden = !analyzer;
+    spectrumCaption.hidden = !analyzer;
+    tracePanel.hidden = true;
+    tracePanel.style.display = "none";
+    if (analyzer) root.style.removeProperty("grid-template-rows");
+    else root.style.gridTemplateRows = "minmax(0, 1fr)";
+    syncDesign();
+    lastPaletteRead = -Infinity;
+    spectrumGridDirty = true;
+  }
+  function mountSurface(targetHost: HTMLElement, nextSurface: SignalSurface): void {
+    if (disposed) return;
+    held = false;
+    freeze.setAttribute("aria-pressed", "false");
+    surface = nextSurface;
+    syncSurfaceLayout();
+    if (surface === "spectrum") setMode("spectrum");
+    else if (mode === "spectrum") setMode(modelMode);
+    targetHost.replaceChildren(root);
+    resize();
+    syncSpectrumDemand();
   }
   function palette(now: number) {
     const next = musicApp?.dataset.theme ?? "day";
@@ -237,6 +284,12 @@ export function setupSignalPage(
         nextLine = s.getPropertyValue("--line").trim() || line,
         nextAccent = s.getPropertyValue("--accent").trim() || accent,
         nextBg = s.getPropertyValue("--page-bg").trim() || bg;
+      const nextGrid = s.getPropertyValue("--spectrum-grid").trim() || plotGrid;
+      const nextMinor = s.getPropertyValue("--spectrum-minor").trim() || plotMinor;
+      const nextText = s.getPropertyValue("--spectrum-muted").trim() || plotText;
+      const nextTrace = s.getPropertyValue("--spectrum-trace").trim() || plotTrace;
+      if (nextGrid !== plotGrid || nextMinor !== plotMinor || nextText !== plotText || nextTrace !== plotTrace) spectrumGridDirty = true;
+      plotGrid = nextGrid; plotMinor = nextMinor; plotText = nextText; plotTrace = nextTrace;
       if (
         nextInk !== ink ||
         nextMuted !== muted ||
@@ -274,6 +327,7 @@ export function setupSignalPage(
       tc.setTransform(dpr, 0, 0, dpr, 0, 0);
       traceLayerKey = ""; traceDirty = true;
     }
+    syncSpectrumDemand();
     invalidate();
   }
   const observer = new ResizeObserver(resize);
@@ -295,6 +349,8 @@ export function setupSignalPage(
   });
   const imageReady = () => {
     ringLayerKey = "";
+    previewRingLayerKey = "";
+    if (Object.keys(previewTargets).length) paintPreviews(previewTargets);
     invalidate();
   };
   cover.onload = imageReady;
@@ -356,38 +412,50 @@ export function setupSignalPage(
     lastBandDraw = now;
   }
   function drawBars(cx: number, y: number, w: number) {
-    ctx.fillStyle = line;
-    ctx.fillRect(cx - w / 2, y, w, 1);
-    for (let i = 0; i < 32; i++) {
-      const v = sampleBand(i),
-        x = cx - w / 2 + (i * w) / 32,
-        h = v * Math.min(22, height * 0.07);
-      ctx.fillStyle = i < 3 ? accent : ink;
-      ctx.globalAlpha = 0.25 + 0.6 * v;
-      ctx.fillRect(x, y - h, (w / 32) * 0.55, h);
-      ctx.globalAlpha = 0.12;
-      ctx.fillRect(x, y + 2, (w / 32) * 0.55, h * 0.4);
+    // Unroll CLASSIC's segmented ring into a quiet, symmetric horizontal rhythm.
+    // Reuse the already smoothed audio bands; this is decoration without axes.
+    const columns = 72, step = w / columns;
+    const segmentHeight = Math.max(1, Math.min(3, height * .008));
+    const segmentStep = segmentHeight + Math.max(1.5, height * .004);
+    const barWidth = Math.max(1, Math.min(3, step * .45));
+    for (let i = 0; i < columns; i++) {
+      const position = (i + .5) / columns;
+      const band = Math.floor(Math.abs(position * 2 - 1) * (drawBands.length - 1));
+      const v = state?.playing ? sampleBand(band) : 0;
+      const envelope = .4 + .6 * Math.sin(Math.PI * position);
+      const segments = Math.ceil(Math.sqrt(v) * envelope * 7);
+      const x = cx - w / 2 + position * w - barWidth / 2;
+      ctx.fillStyle = Math.abs(position - .5) < .035 ? accent : ink;
+      ctx.globalAlpha = segments ? (.22 + .5 * v) * envelope : .12 * envelope;
+      for (let k = 0; k < Math.max(1, segments); k++) {
+        ctx.fillRect(x, y - k * segmentStep - segmentHeight, barWidth, segmentHeight);
+      }
     }
     ctx.globalAlpha = 1;
   }
-  function drawRing() {
+  function drawRing(preview = false) {
+    const layer = preview ? previewRingLayer : ringLayer,
+      layerContext = preview ? previewRingLayerCtx : ringLayerCtx;
+    const modelHeight = preview ? height : Math.max(1, height - 64);
     const cx = width / 2,
-      cy = height * 0.44,
-      w = Math.min(width * 0.64, height * (musicApp?.dataset.design === "archive" ? 1.2 : 1.68), 900),
+      cy = preview ? height * .44 : modelHeight * .5,
+      w = Math.min(width * 0.64, modelHeight * (musicApp?.dataset.design === "archive" ? 1.2 : 1.68), 900) * (preview ? 1 : .7),
       h = w * 0.5;
     const layerKey = `${mode}/${width}/${height}/${pixelRatio}/${theme}/${line}/${musicApp?.dataset.design}`;
-    if (ringLayerKey !== layerKey) {
-      ringLayer.width = canvas.width; ringLayer.height = canvas.height;
-      ringLayerCtx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-      cornerFrame(cx - w * 0.6, cy - h * 0.65, w * 1.2, h * 1.45, ringLayerCtx);
+    if ((preview ? previewRingLayerKey : ringLayerKey) !== layerKey) {
+      layer.width = Math.max(1, Math.round(width * pixelRatio));
+      layer.height = Math.max(1, Math.round(height * pixelRatio));
+      layerContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+      cornerFrame(cx - w * 0.6, cy - h * 0.65, w * 1.2, h * 1.45, layerContext);
       if (mode === "3d") {
         const scale = w / (ringMeta.bounds[2] - ringMeta.bounds[0]);
         const img = rings[theme === "night" ? 1 : 0];
-        if (img.complete && img.naturalWidth) ringLayerCtx.drawImage(img, cx - ringMeta.center[0] * scale, cy - ringMeta.center[1] * scale, ringMeta.resolution[0] * scale, ringMeta.resolution[1] * scale);
+        if (img.complete && img.naturalWidth) layerContext.drawImage(img, cx - ringMeta.center[0] * scale, cy - ringMeta.center[1] * scale, ringMeta.resolution[0] * scale, ringMeta.resolution[1] * scale);
       }
-      ringLayerKey = layerKey;
+      if (preview) previewRingLayerKey = layerKey;
+      else ringLayerKey = layerKey;
     }
-    ctx.drawImage(ringLayer, 0, 0, width, height);
+    ctx.drawImage(layer, 0, 0, width, height);
     if (mode === "3d") {
       const [bw0, , bw1] = ringMeta.bounds,
         s = w / (bw1 - bw0),
@@ -455,7 +523,7 @@ export function setupSignalPage(
         ctx.fillRect(cx + p[0] * s - 4, cy + p[1] * s - 4, 8, 8);
       }
     }
-    drawBars(cx, height * 0.86, w * 0.65);
+    drawBars(cx, preview ? height * .86 : height - 18, preview ? w * .65 : Math.min(width * .72, 1080));
   }
   function drawClassic() {
     const plotHeight = Math.max(90, height - 110);
@@ -576,6 +644,42 @@ export function setupSignalPage(
       );
     }
   }
+  function paintPreviews(targets: Partial<Record<Exclude<Mode, "spectrum">, HTMLCanvasElement>>): void {
+    previewTargets = { ...targets };
+    if (!Object.keys(previewTargets).length || disposed) return;
+    const previous = { ctx, width, height, pixelRatio, mode };
+    palette(performance.now());
+    try {
+      for (const [previewMode, target] of Object.entries(previewTargets) as Array<[Exclude<Mode, "spectrum">, HTMLCanvasElement]>) {
+        if (!target || target === canvas) continue;
+        const bounds = target.getBoundingClientRect();
+        // Hidden popovers have no CSS size; backing pixels must not be scaled as CSS again.
+        if (bounds.width <= 0 || bounds.height <= 0) continue;
+        const previewWidth = Math.max(1, bounds.width);
+        const previewHeight = Math.max(1, bounds.height);
+        const previewDpr = Math.min(2, devicePixelRatio || 1);
+        target.width = Math.max(1, Math.round(previewWidth * previewDpr));
+        target.height = Math.max(1, Math.round(previewHeight * previewDpr));
+        const targetContext = target.getContext("2d");
+        if (!targetContext) continue;
+        ctx = targetContext;
+        width = previewWidth;
+        height = previewHeight;
+        pixelRatio = previewDpr;
+        mode = previewMode;
+        ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+        if (previewMode === "classic") drawClassic();
+        else drawRing(true);
+      }
+    } finally {
+      ctx = previous.ctx;
+      width = previous.width;
+      height = previous.height;
+      pixelRatio = previous.pixelRatio;
+      mode = previous.mode;
+    }
+  }
   function ensureSpectrumPlot(
     value: Spectrum | undefined,
   ): SpectrumPlot | undefined {
@@ -673,22 +777,16 @@ export function setupSignalPage(
     };
     spectrumGridDirty = true;
     spectrumTargetStamp = -1;
-    setText(
-      resolution,
-      ui`FFT ${value?.fftSize?.toLocaleString()} 点 · ${step.toFixed(2)} Hz / 点 · ${value?.stage ?? trUi("音乐采样")}`,
-    );
     return spectrumPlot;
   }
   function updateSpectrumTarget(value: Spectrum, now: number, smooth: boolean) {
     const bins = value.binsDb,
       plot = ensureSpectrumPlot(value);
     if (!bins || !plot) return;
-    setText(
-      resolution,
-      ui`FFT ${value.fftSize?.toLocaleString()} 点 · ${plot.binHz.toFixed(2)} Hz / 点 · ${value.stage ?? trUi("音乐采样")}`,
-    );
     if (plot.initialized && plot.lastUpdatedAt === value.updatedAt) return;
     if (plot.initialized) advanceSpectrum(plot, now);
+    let largestDb = -120;
+    dominantBin = undefined;
     for (let bucket = 0; bucket < plot.bucketCount; bucket++) {
       let peakBin = plot.bucketStart[bucket],
         peakDb = -240;
@@ -700,6 +798,7 @@ export function setupSignalPage(
       }
       plot.targetDb[bucket] = peakDb;
       plot.targetX[bucket] = plot.binX[peakBin];
+      if (peakDb > largestDb) { largestDb = peakDb; dominantBin = peakBin; }
     }
     if (!plot.initialized) {
       plot.fromDb.set(plot.targetDb.subarray(0, plot.bucketCount));
@@ -761,10 +860,21 @@ export function setupSignalPage(
       y = (db: number) => top + clamp(-db / 120) * plotHeight,
       x = (frequency: number) =>
         left + (Math.log(frequency / 20) / Math.log(maximum / 20)) * plotWidth;
-    spectrumLayerCtx.strokeStyle = line;
+    spectrumLayerCtx.strokeStyle = plotMinor;
     spectrumLayerCtx.lineWidth = 1;
     spectrumLayerCtx.beginPath();
-    for (const db of [0, -24, -48, -72, -96, -120]) {
+    for (let db = -6; db > -120; db -= 12) {
+      const yy = y(db); spectrumLayerCtx.moveTo(left, yy); spectrumLayerCtx.lineTo(right, yy);
+    }
+    for (const frequency of [30, 40, 60, 80, 300, 400, 600, 800, 3000, 4000, 6000, 8000, 12000, 16000]) {
+      if (frequency > maximum) continue;
+      const xx = x(frequency); spectrumLayerCtx.moveTo(xx, top); spectrumLayerCtx.lineTo(xx, bottom);
+    }
+    spectrumLayerCtx.stroke();
+    spectrumLayerCtx.strokeStyle = plotGrid;
+    spectrumLayerCtx.lineWidth = 1;
+    spectrumLayerCtx.beginPath();
+    for (let db = 0; db >= -120; db -= 12) {
       const yy = y(db);
       spectrumLayerCtx.moveTo(left, yy);
       spectrumLayerCtx.lineTo(right, yy);
@@ -778,10 +888,11 @@ export function setupSignalPage(
       spectrumLayerCtx.lineTo(xx, bottom);
     }
     spectrumLayerCtx.stroke();
-    spectrumLayerCtx.font = `10px ${musicApp?.dataset.design === "archive" ? '"Archive Mono",' : ""} ui-monospace, Consolas, monospace`;
-    spectrumLayerCtx.fillStyle = muted;
+    spectrumLayerCtx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
+    spectrumLayerCtx.fillStyle = plotText;
     spectrumLayerCtx.textAlign = "right";
-    for (const db of [0, -24, -48, -72, -96, -120])
+    const labelStep = plotHeight < 180 ? 24 : 12;
+    for (let db = 0; db >= -120; db -= labelStep)
       spectrumLayerCtx.fillText(`${db}`, left - 10, y(db) + 3);
     spectrumLayerCtx.textAlign = "center";
     for (const frequency of [
@@ -819,7 +930,7 @@ export function setupSignalPage(
         if (bucket === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
-      ctx.strokeStyle = accent;
+      ctx.strokeStyle = plotTrace;
       ctx.lineWidth = 1.4;
       ctx.stroke();
       if (
@@ -844,14 +955,14 @@ export function setupSignalPage(
           ctx.beginPath();
           ctx.moveTo(xx, plot.top);
           ctx.lineTo(xx, plot.bottom);
-          ctx.strokeStyle = muted;
+          ctx.strokeStyle = plotText;
           ctx.lineWidth = 1;
           ctx.stroke();
-          ctx.fillStyle = accent;
+          ctx.fillStyle = plotTrace;
           ctx.fillRect(xx - 3, yy - 3, 6, 6);
           setText(
             probe,
-            `${hz(index * plot.binHz)} · ${bins[index].toFixed(1)} dBFS`,
+            `${hz(index * plot.binHz)} · ${bins[index].toFixed(2)} dBFS · BIN ${index}`,
           );
         } else setText(probe, "");
       } else setText(probe, "");
@@ -920,8 +1031,10 @@ export function setupSignalPage(
         Number.isFinite(snapshot?.rmsDb)
           ? ui`峰值 ${snapshot!.peakDb!.toFixed(1)} · RMS ${snapshot!.rmsDb!.toFixed(1)} dBFS`
           : "";
-    setText(status, statusText);
-    if (status.dataset.live !== live) status.dataset.live = live;
+    if (surface !== "spectrum") {
+      setText(status, statusText);
+      if (status.dataset.live !== live) status.dataset.live = live;
+    }
     setText(
       dataState,
       available
@@ -929,11 +1042,33 @@ export function setupSignalPage(
         : (snapshot?.reason ?? trUi("等待播放")),
     );
     setText(meter, meterText);
+    if (surface === "spectrum") {
+      const data = snapshot?.available ? snapshot : undefined;
+      const hasFft = !!data?.binsDb?.length;
+      const values: Record<string, string> = {
+        rate: data?.sampleRate ? data.sampleRate.toLocaleString() : "—",
+        fft: data?.fftSize ? data.fftSize.toLocaleString() : "—",
+        bin: data?.binHz ? data.binHz.toFixed(2) : "—",
+        peak: Number.isFinite(data?.peakDb) ? data!.peakDb!.toFixed(2) : "—",
+        rms: Number.isFinite(data?.rmsDb) ? data!.rmsDb!.toFixed(2) : "—",
+        dominant: hasFft && dominantBin !== undefined && data?.binHz ? (dominantBin * data.binHz).toFixed(1) : "—",
+      };
+      for (const [key, value] of Object.entries(values)) setText(get<HTMLElement>(`[data-spectrum-readout="${key}"]`), value);
+      get<HTMLElement>('[data-spectrum-readout="peak"]').classList.toggle("is-over", Number.isFinite(data?.peakDb) && data!.peakDb! >= 0);
+      freeze.disabled = !hasFft;
+      setText(status, held ? "HOLD" : transport === "paused" ? "PAUSED" : transport === "loading" ? "WAIT" : transport === "error" ? "ERROR" : hasFft && state?.playing ? "LIVE" : "NO DATA");
+      const sampling = String(hasFft && !!state?.playing && !held);
+      if (status.dataset.live !== sampling) status.dataset.live = sampling;
+      if (hasFft) {
+        const label = held ? trUi("保持画面") : state?.playing ? trUi("实时采样") : trUi("上次采样");
+        setText(resolution, `${label} · 20 Hz – ${hz(Math.min(20000, (data?.sampleRate ?? 40000) / 2))} · ${data?.stage ?? trUi("音乐采样")}`);
+      }
+    }
   }
   function tick(ms: number) {
     frame = 0;
-    if (!visible || disposed || document.hidden) return;
-    if (ms - lastRead >= ((mode === "2d" || mode === "3d") ? 33 : 100)) {
+    if (!visible || disposed || document.hidden || !width || !height) return;
+    if (needsSpectrumData() && ms - lastRead >= ((mode === "2d" || mode === "3d") ? 33 : 100)) {
       const previous = snapshot,
         latest = callbacks.spectrum(),
         changed =
@@ -1013,7 +1148,7 @@ export function setupSignalPage(
       dirty = false;
     }
     if (
-      state?.playing ||
+      needsSpectrumData() ||
       animateRing ||
       smoothSpectrum ||
       themeTransition ||
@@ -1029,16 +1164,32 @@ export function setupSignalPage(
     frame = 0;
     lastTick = 0;
   }
+  function needsSpectrumData(): boolean {
+    return visible && !disposed && !document.hidden && width > 0 && height > 0 && !!state?.playing && !(surface === "spectrum" && held);
+  }
+  function syncSpectrumDemand(): void {
+    const active = needsSpectrumData();
+    setSpectrumDemand("signal", active);
+    if (root.dataset.spectrumSampling !== String(active)) root.dataset.spectrumSampling = String(active);
+  }
   function visibility() {
+    syncSpectrumDemand();
     if (document.hidden) {
-      setSpectrumDemand("signal", false);
       stop();
     } else {
-      setSpectrumDemand("signal", visible);
       start();
     }
   }
   document.addEventListener("visibilitychange", visibility);
+  freeze.addEventListener("click", () => {
+    if (!held && !snapshot?.binsDb?.length) return;
+    held = !held;
+    if (held && snapshot) snapshot = { ...snapshot, bands: [...snapshot.bands], binsDb: snapshot.binsDb ? [...snapshot.binsDb] : undefined };
+    freeze.setAttribute("aria-pressed", String(held));
+    lastRead = 0;
+    syncSpectrumDemand();
+    invalidate();
+  });
   modeButtons.forEach((b) =>
     b.addEventListener("click", () => setMode(b.dataset.signalMode as Mode)),
   );
@@ -1068,13 +1219,24 @@ export function setupSignalPage(
     }
   });
   setMode(mode);
+  if (mode === "spectrum") setMode(modelMode);
+  syncSurfaceLayout();
   return {
+    get mode(): SignalMode {
+      return mode;
+    },
+    setMode: (next: SignalMode) => setMode(next),
+    mountSurface,
+    paintPreviews,
     update(next: MusicPlayerState, album?: MusicAlbum) {
       state = next;
       if (next.currentTime !== traceTimeValue || next.duration !== traceDurationValue) {
         traceTimeValue = next.currentTime; traceDurationValue = next.duration; traceDirty = true;
       }
       if (next.currentTrack?.id !== lastTrack) {
+        held = false;
+        freeze.setAttribute("aria-pressed", "false");
+        dominantBin = undefined;
         lastTrack = next.currentTrack?.id ?? "";
         history.clear();
         historyRevision++; traceDirty = true; traceLayerKey = "";
@@ -1109,12 +1271,14 @@ export function setupSignalPage(
       if (seek.value !== seekValue) seek.value = seekValue;
       if (seek.getAttribute("aria-valuetext") !== currentTimeText)
         seek.setAttribute("aria-valuetext", currentTimeText);
+      syncSpectrumDemand();
       invalidate();
     },
     setVisible(next: boolean) {
       visible = next;
-      setSpectrumDemand("signal", next && !document.hidden);
+      syncSpectrumDemand();
       if (next) {
+        lastRead = 0;
         resize();
         start();
       } else stop();
@@ -1129,6 +1293,7 @@ export function setupSignalPage(
       window.removeEventListener("keydown", archiveKeydown, true);
       cover.onload = null;
       rings.forEach((img) => (img.onload = null));
+      previewTargets = {};
       root.remove();
     },
   };

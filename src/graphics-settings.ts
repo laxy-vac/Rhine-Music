@@ -18,6 +18,7 @@ export function displaySettingsMarkup(
     </div>
     <div data-gpu-settings></div>
     ${qualityMarkup(quality, design, layout, true)}
+    <label class="settings-row"><span>渲染缓存<small>删除已生成的渲染缓存，后续按需重新生成。音乐库和当前设置不受影响。</small></span><button type="button" class="text-button" data-action="clear-render-cache">清空全部渲染缓存</button></label>
   </section>`;
 }
 

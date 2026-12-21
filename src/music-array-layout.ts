@@ -13,9 +13,10 @@ function directionalOccurrence(value: number, current: number, direction: number
   return value + (sign > 0 ? Math.floor(cycles) + 1 : Math.ceil(cycles) - 1) * period;
 }
 
-/** Project the shared filtered catalog into the reusable, unbounded array pool. */
+/** Logical categories repeat through the finite visible pool without duplicating the catalog. */
 export function musicArrayEntry(cell: ArchiveCell): MusicDisplayEntry | undefined {
-  const shelves = getMusicCatalogShelves();
+  if (!Number.isInteger(cell.lane) || !Number.isInteger(cell.row)) return undefined;
+  const shelves = getMusicCatalogShelves("array");
   const shelf = shelves[wrap(cell.lane, shelves.length)];
   if (!shelf?.entryKeys.length) return undefined;
   const key = shelf.entryKeys[wrap(cell.row - MUSIC_ARRAY_VIEW.firstRow, shelf.entryKeys.length)];
@@ -30,7 +31,7 @@ export function musicArrayCell(cell: ArchiveCell): ArchiveCell {
 
 /** Keep the physical lane and nearest integer row while resolving its repeated entry. */
 export function musicArraySnapCell(cell: ArchiveCell): ArchiveCell {
-  const shelves = getMusicCatalogShelves();
+  const shelves = getMusicCatalogShelves("array");
   if (!Number.isInteger(cell.lane) || !Number.isFinite(cell.row) || !shelves.length)
     return { lane: cell.lane, row: cell.row };
 
@@ -43,21 +44,18 @@ export function musicArraySelectionCell(index: number, current: ArchiveCell, nav
   const requested = navigation && "cell" in navigation ? navigation.cell : undefined;
   const candidate = requested?.foobarEntryKey ? getMusicEntryByKey(requested.foobarEntryKey) : getMusicFocusedEntry(index);
   const entry = candidate?.recordIndex === index ? candidate : undefined;
-  const location = entry && getMusicEntryLocation(entry.key);
+  const location = entry && getMusicEntryLocation(entry.key, "array");
   if (!entry || !location) return { lane: 0, row: MUSIC_ARRAY_VIEW.firstRow };
   if (requested && musicArrayEntry(requested)?.key === entry.key) return musicArrayCell(requested);
-  const shelves = getMusicCatalogShelves();
+  const shelves = getMusicCatalogShelves("array");
   const period = shelves[location.shelf]?.entryKeys.length || ARRAY_ROW_SLOTS;
   const targetRow = navigation && "axis" in navigation && navigation.axis === "row"
     ? directionalOccurrence(location.slot + MUSIC_ARRAY_VIEW.firstRow, current.row, navigation.direction, period)
     : nearestOccurrence(location.slot + MUSIC_ARRAY_VIEW.firstRow, current.row, period);
-  const directed = navigation && "axis" in navigation ? {
-    lane: navigation.axis === "lane" ? current.lane + navigation.direction : current.lane,
-    row: targetRow,
-  } : undefined;
-  if (directed && musicArrayEntry(directed)?.key === entry.key) return musicArrayCell(directed);
   return musicArrayCell({
-    lane: nearestOccurrence(location.shelf, current.lane, shelves.length),
+    lane: navigation && "axis" in navigation && navigation.axis === "lane"
+      ? directionalOccurrence(location.shelf, current.lane, navigation.direction, shelves.length)
+      : nearestOccurrence(location.shelf, current.lane, shelves.length),
     row: targetRow,
   });
 }

@@ -102,15 +102,32 @@ export function nativeFrontendIdentity(): { clientId: string; clientStartedAt: n
 }
 const spectrumDemandOwners=new Set<string>();
 const nativeAudioInstances=new Set<NativeAudio>();
+const spectrumDemandListeners=new Set<(active:boolean)=>void>();
+let effectiveSpectrumDemand=false;
+export function hasSpectrumDemand(): boolean {
+ return spectrumDemandOwners.size>0&&!(typeof document!=='undefined'&&document.hidden===true);
+}
+function publishSpectrumDemand(): void {
+ const active=hasSpectrumDemand();if(active===effectiveSpectrumDemand)return;
+ effectiveSpectrumDemand=active;
+ for(const audio of nativeAudioInstances)audio.spectrumDemandChanged(active);
+ for(const listener of spectrumDemandListeners)listener(active);
+}
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('visibilitychange',publishSpectrumDemand);
+/** Subscribe to effective spectrum use; the initial value is delivered immediately. */
+export function subscribeSpectrumDemand(listener:(active:boolean)=>void):()=>void {
+ spectrumDemandListeners.add(listener);listener(hasSpectrumDemand());
+ return ()=>{spectrumDemandListeners.delete(listener)};
+}
 export function setSpectrumDemand(owner:string,active:boolean): void {
  const key=owner.trim();if(!key)return;
- const hadDemand=spectrumDemandOwners.size>0;
  if(active)spectrumDemandOwners.add(key);else spectrumDemandOwners.delete(key);
- if(hadDemand!==(spectrumDemandOwners.size>0))for(const audio of nativeAudioInstances)audio.spectrumDemandChanged();
+ publishSpectrumDemand();
 }
 /** Media lifecycle adapter; all song samples go to the C++ host, never HTMLAudio. */
 export class NativeAudio extends EventTarget implements SongAudio {
  src='';preload='metadata';paused=true;ended=false;duration=0;readyState=0;error: {code:number;message:string}|null=null;
+ private spectrumDemand=hasSpectrumDemand();
  private position=0;private gain=1;private readonly session: string;private readonly abort=new AbortController();
  private opened=false;private disposed=false;private desiredPlaying=false;private opening?: Promise<void>;private playingTask?: Promise<void>;
  private tail: Promise<unknown>=Promise.resolve();private pauseTask?:Promise<void>;private pollTimer?: ReturnType<typeof setTimeout>;private gainTimer?: ReturnType<typeof setTimeout>;private pollInFlight=false;
@@ -137,9 +154,15 @@ export class NativeAudio extends EventTarget implements SongAudio {
  get outputStatus(): NativeOutputSnapshot|undefined {return this.opened&&!this.disposed&&this.reportedOutput?{...this.reportedOutput}:undefined}
  get processingSignature(){return JSON.stringify(this.output.processing)}
  private needsProgress(){return this.recovered&&this.sonyProcessing?.streaming===true&&this.sonyProcessing.progress<1}
- spectrumDemandChanged(){
-  if(this.disposed||this.error||this.pollInFlight||this.paused&&(this.ended||!this.needsProgress()))return;
-  clearTimeout(this.pollTimer);this.pollTimer=undefined;this.poll();
+ spectrumDemandChanged(active=hasSpectrumDemand()){
+  this.spectrumDemand=active;
+  if(this.disposed||this.error||!this.opened)return;
+  clearTimeout(this.pollTimer);this.pollTimer=undefined;
+  if(this.paused&&(this.ended||!this.needsProgress())){
+   void this.control('status',{spectrum:active}).catch(()=>{});return;
+  }
+  if(this.pollInFlight){void this.control('status',{spectrum:active}).catch(()=>{});return}
+  this.poll(true);
  }
  monitor(){if(!this.paused||this.needsProgress())this.poll()}
  get volumeLocked(){return this.direct||this.reportedOutput?.volumeLocked===true||this.output.processing.bitPerfect}
@@ -164,7 +187,7 @@ export class NativeAudio extends EventTarget implements SongAudio {
  set currentTime(value: number){if(!Number.isFinite(value)||value<0)return;this.position=value;if(this.opened&&!this.disposed){this.event('seeking');if(!this.paused)this.event('waiting');void this.control('seek',{position:value}).then(state=>{this.accept(state);this.event('seeked')}).catch(error=>this.failure(error))}}
  private event(name: string){this.dispatchEvent(new Event(name))}
  private control(action: string,extra: object={}): Promise<NativeState> {
-   const task=this.tail.catch(()=>{}).then(()=>post('/api/native/control',{session:this.session,action,...extra},this.abort.signal));this.tail=task;return task;
+  const task=this.tail.catch(()=>{}).then(()=>post('/api/native/control',{session:this.session,action,...(action==='status'?{spectrum:this.spectrumDemand}:{}),...extra},this.abort.signal));this.tail=task;return task;
  }
  private accept(value: NativeState){if(this.disposed)return;if(value.stale)throw new Error(trUi('音频输出会话已结束，请重新播放。'));if(value.error)throw new Error(value.error);if(Number.isFinite(value.duration))this.duration=value.duration!;if(Number.isFinite(value.position))this.position=value.position!;if(Number.isFinite(value.sourceStart))this.sourceStartTime=value.sourceStart!;if(value.sonyProcessing)this.sonyProcessing=value.sonyProcessing;
   if(value.backend||value.mode||Number.isFinite(value.sampleRate)||Number.isFinite(value.channels)||typeof value.volumeLocked==='boolean'||
@@ -266,9 +289,9 @@ export class NativeAudio extends EventTarget implements SongAudio {
    nativeAudioInstances.delete(this);
    void post('/api/native/control',{session:this.session,action:'stop'}).catch(()=>{});
  }
- private poll(){
+ private poll(immediate=false){
    clearTimeout(this.pollTimer);if(this.disposed||this.error||this.paused&&(this.ended||!this.needsProgress())||this.pollInFlight)return;
-   const interval=spectrumDemandOwners.size?100:250;
+  const interval=immediate?0:this.spectrumDemand?100:250;
    this.pollTimer=setTimeout(()=>{
     this.pollTimer=undefined;if(this.disposed||this.error||this.paused&&(this.ended||!this.needsProgress()))return;
     this.pollInFlight=true;

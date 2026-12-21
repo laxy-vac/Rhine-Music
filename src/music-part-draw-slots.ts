@@ -11,6 +11,7 @@ import {
   ShaderMaterial,
 } from "three";
 import type { InstancedMesh } from "three";
+import { MusicAffineBox3 } from "./music-affine-box";
 
 const WORLD_MARGIN = 0.04;
 
@@ -101,7 +102,7 @@ export class MusicPartDrawSlots {
   private frustum?: Frustum;
   private readonly instanceMatrix = new Matrix4();
   private readonly combinedMatrix = new Matrix4();
-  private readonly worldBounds = new Box3();
+  private readonly worldBounds = new MusicAffineBox3();
 
   /** Stable callback suitable for MusicInstanceDrawList's per-mesh slots argument. */
   readonly forMesh = (mesh: InstancedMesh): readonly number[] => {

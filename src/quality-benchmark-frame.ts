@@ -1,7 +1,7 @@
 import { ArchiveScene } from "./scene";
 import { setMusicAlbums } from "./data";
 import { configureMusicCatalog, focusMusicEntry, getMusicEntry } from "./music-catalog";
-import { normalizeMusicStyle, type MusicStyle } from "./music-style";
+import { isMusicDesign, normalizeMusicStyle, type MusicStyle } from "./music-style";
 import { normalizeCaseSettings, type CaseSettings } from "./case-settings";
 import { qualityPresets, type QualityPreset } from "./render-quality";
 import { recommendQuality, QUALITY_DETECTION_MIN_SAMPLES, type QualityDetectionResult, type QualityPresetMetrics, type QualityScenario, type QualityScenarioMetrics } from "./quality-detection";
@@ -53,7 +53,7 @@ function isInitMessage(value: unknown): value is InitMessage {
     Number.isInteger(value.width) && Number.isInteger(value.height) &&
     Number(value.width) >= 640 && Number(value.width) <= 8192 &&
     Number(value.height) >= 360 && Number(value.height) <= 8192 &&
-    isRecord(value.style) && (value.style.design === "rhine" || value.style.design === "archive") &&
+    isRecord(value.style) && isMusicDesign(value.style.design) &&
     (value.theme === "day" || value.theme === "night") && isRecord(value.caseSettings);
 }
 

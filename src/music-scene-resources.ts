@@ -48,6 +48,8 @@ type RowLabel = {
   material: THREE.MeshBasicMaterial;
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   lane: number | null;
+  painted?: { lane: number | null; color: string; width: number; height: number;
+    fontRevision: number; fontCount: number; fontsReady: boolean };
 };
 
 /** Shared Three.js tray, shelf frame and local floor details for music layouts. */
@@ -131,6 +133,9 @@ export class MusicSceneResources {
   private readonly horizontal = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
   private style: MusicStyle | null = null;
   private rowLabelColor = "#283b48";
+  private rowLabelFontVersion = 0;
+  private readonly rowLabelFonts = typeof document === "undefined" ? undefined : document.fonts;
+  private readonly rowLabelFontsLoaded = () => { this.rowLabelFontVersion += 1; };
   private silverEnvironmentFactor = 1;
   private plateEnvironmentFactor = 1;
   private visibleDeployment = 0;
@@ -213,6 +218,7 @@ export class MusicSceneResources {
     this.floorGuide.visible = false;
     this.group.add(this.floorGuide);
     this.createRowLabels();
+    this.rowLabelFonts?.addEventListener("loadingdone", this.rowLabelFontsLoaded);
     this.group.add(this.trays.group);
     // The ground's guide, floor panels and ticks remain fixed in world space.
     // Only the rack, its labels and contact shadows join the rigid flight.
@@ -268,7 +274,6 @@ export class MusicSceneResources {
     this.night = night;
     this.labFogEnabled.value = style.floor === "deck" ? 1 : 0;
     this.labFogColor.value.set(night ? "#050607" : "#c0c3c6");
-    const archive = style.design === "archive";
     if (this.ownsAppearance) {
       this.appearanceBackground.set(palette.bg);
       this.appearance.setBackground(this.appearanceBackground);
@@ -276,19 +281,19 @@ export class MusicSceneResources {
     this.trays.setMode(night, palette.accent, style.design, palette);
     const finish = musicShelfFinish(night, style.design, palette);
     this.frameMaterial.color.copy(finish.base);
-    this.frameMaterial.metalness = archive ? .3 : .24;
+    this.frameMaterial.metalness = .24;
     this.frameMaterial.roughness = .55;
     this.supportPlateMaterial.color.copy(finish.supportPlate);
     this.plateEnvironmentFactor = finish.plateEnvironment;
     this.edgeMaterial.color.copy(finish.wall);
-    this.edgeMaterial.metalness = archive ? .32 : .28;
+    this.edgeMaterial.metalness = .28;
     this.edgeMaterial.roughness = .48;
     this.edgeMaterial.transmission = 0;
-    this.edgeMaterial.clearcoat = archive ? .12 : .24;
+    this.edgeMaterial.clearcoat = .24;
     this.railTopMaterial.color.copy(finish.rail);
     this.backstopTopMaterial.color.copy(finish.backstop);
-    this.backstopTopMaterial.metalness = archive ? .32 : .55;
-    this.backstopTopMaterial.roughness = archive ? .48 : .27;
+    this.backstopTopMaterial.metalness = .55;
+    this.backstopTopMaterial.roughness = .27;
     this.silverEnvironmentFactor = finish.railEnvironment;
     this.channelMaterial.color.copy(finish.channel);
     this.channelMaterial.roughness = finish.channelRoughness;
@@ -376,10 +381,8 @@ export class MusicSceneResources {
     const shelfFrame: MusicSceneResourceUpdate = { ...options };
     delete shelfFrame.deployment;
     this.lastShelfFrame = shelfFrame;
-    // An implicit StandardMaterial environment uses scene.environmentIntensity
-    // directly. Borrow it explicitly only for Punk silver to retain its calibrated
-    // reflection multiplier, while still following the Scene's changing light.
-    const environment = style.design === "archive" ? options.environment ?? null : null;
+    // Use the scene environment rather than overriding it per material.
+    const environment = null;
     const environmentIntensity = Number.isFinite(options.environmentIntensity) ? Math.max(0, options.environmentIntensity!) : 1;
     const silverIntensity = environmentIntensity * this.silverEnvironmentFactor;
     const plateIntensity = environmentIntensity * this.plateEnvironmentFactor;
@@ -406,7 +409,7 @@ export class MusicSceneResources {
     const deckY = shelfAssemblySlot(deployment, { laneX: 0, frontZ: 0, floorY, rowRatio: 0 }).deckY;
     // Like the original fixed floor plate, this is one world-space line. It
     // never travels with a column's remembered slot position or row alpha.
-    this.floorGuide.visible = style.design === "archive" && style.floor === "deck";
+    this.floorGuide.visible = false;
     this.floorGuide.position.set((options.guideOriginX ?? 0) + width / 2 + .8, groundY + .001,
       (options.guideOriginZ ?? 0) + MUSIC_ARRAY_VIEW.inspectionZ - 22 * rowSpacing);
     this.floorGuide.scale.set(.10, 51 * rowSpacing, 1);
@@ -589,6 +592,7 @@ export class MusicSceneResources {
   }
 
   dispose(): void {
+    this.rowLabelFonts?.removeEventListener("loadingdone", this.rowLabelFontsLoaded);
     this.trays.dispose();
     if (this.ownsAppearance) this.appearance.dispose();
     for (const mesh of [this.laneBase, this.laneLeftGuide, this.laneRightGuide, this.laneAccentLines,
@@ -655,6 +659,13 @@ export class MusicSceneResources {
   }
 
   private drawRowLabel(label: RowLabel, lane: number | null, color: string) {
+    const fontCount = this.rowLabelFonts?.size ?? 0;
+    const fontsReady = this.rowLabelFonts?.status !== "loading";
+    const painted = label.painted;
+    if (fontsReady && painted?.fontsReady && painted.lane === lane && painted.color === color &&
+      painted.width === label.canvas.width && painted.height === label.canvas.height &&
+      painted.fontRevision === this.rowLabelFontVersion && painted.fontCount === fontCount) return;
+
     label.context.clearRect(0, 0, label.canvas.width, label.canvas.height);
     if (lane !== null) {
       label.context.fillStyle = color;
@@ -664,6 +675,8 @@ export class MusicSceneResources {
       label.context.fillText(`ROW ${String(lane + 1).padStart(2, "0")}`, 12, 48, 492);
     }
     label.lane = lane;
+    label.painted = { lane, color, width: label.canvas.width, height: label.canvas.height,
+      fontRevision: this.rowLabelFontVersion, fontCount, fontsReady };
     label.texture.needsUpdate = true;
   }
 

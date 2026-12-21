@@ -2,8 +2,8 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { createArchiveLighting, type LightingLook } from "./archive-lighting";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
-import { SSAOPass } from "three/addons/postprocessing/SSAOPass.js";
+import { MusicSceneRenderPass } from "./music-scene-render-pass";
+import { MusicSSAOPass } from "./music-ssao-pass";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { PlaybackGlassPass } from "./playback-glass";
 import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
@@ -37,7 +37,7 @@ import {
   type ArchiveNavigation,
 } from "./archive-loop";
 import { labelMarkSvg } from "./brand";
-import { albumDetailWidth, archiveFraming, foobarArchiveWidth, swipeDirection } from "./viewport-layout";
+import { albumDetailWidth, archiveFraming, swipeDirection } from "./viewport-layout";
 import { assetUrl as publicAsset } from "./asset-url";
 import { ThemeTransition } from "./theme-transition";
 import { defaultMusicStyle, normalizeMusicStyle, stylePalette, type MusicStyle } from "./music-style";
@@ -48,7 +48,6 @@ import { musicArrayCompositionFrame } from "./music-layout-framing";
 import { musicSpatialCell, musicSpatialEntry, musicSpatialSelectionCell, musicShelfPoolCell } from "./music-spatial-layout";
 import { musicArraySnapCell } from "./music-array-layout";
 import { MusicSceneResources, type MusicSceneResourceUpdate } from "./music-scene-resources";
-import { musicLabFloorColor } from "./music-surface-textures";
 import { defaultCaseSettings, normalizeCaseSettings, activeCaseAppearance, type CaseSettings } from "./case-settings";
 import { setCaseAlbumOcclusion, setCaseGlassFrost } from "./case-materials";
 import { createCaseModel, applyCaseAppearance, disposeCaseModel } from "./case-model";
@@ -65,10 +64,14 @@ import { shelfAssemblySlot, type ShelfSlotFrame } from "./music-shelf-deployment
 import { MusicMatrixDrag } from "./music-matrix-drag";
 import { MusicInstanceDrawList } from "./music-instance-draw-list";
 import { MusicPartDrawSlots } from "./music-part-draw-slots";
+import { MusicAffineBox3 } from "./music-affine-box";
 import { MusicInstanceTransforms } from "./music-instance-transforms";
 import { MusicFrameViewport } from "./music-frame-viewport";
 import { MusicInstanceShadows } from "./music-instance-shadows";
 import { MusicSharedDepthBokehPass } from "./music-shared-depth-bokeh";
+import { MusicFrameSubmitQueue } from "./music-frame-submit-queue";
+import { STATIC_TEXTURE_CACHE_PREFIX } from "./render-texture-cache";
+import { hydrateRenderResources, rememberRenderCombination, scheduleRenderPreparation, registerRenderCacheClear } from "./render-resource-cache";
 import {
   archiveWave,
   extraction,
@@ -103,9 +106,10 @@ export class ArchiveScene {
   // All visible foreground geometry is beyond 5; retain the framing and lens.
   readonly camera = new THREE.PerspectiveCamera(34, 16 / 9, 5, 300);
   private composer: EffectComposer;
+  private scenePass: MusicSceneRenderPass;
   private playbackGlass?: PlaybackGlassPass;
   private arrayFade?: MusicArrayFadePass;
-  private ao: SSAOPass;
+  private ao: MusicSSAOPass;
   private bokeh: MusicSharedDepthBokehPass;
   private readonly instanceDrawList = new MusicInstanceDrawList();
   private readonly partDrawSlots = new MusicPartDrawSlots();
@@ -116,7 +120,7 @@ export class ArchiveScene {
   private readonly visibleDrawSlots: number[] = [];
   private readonly shadowDrawSlots: number[] = [];
   private readonly drawBounds = new THREE.Box3();
-  private readonly worldDrawBounds = new THREE.Box3();
+  private readonly worldDrawBounds = new MusicAffineBox3();
   private readonly drawMatrix = new THREE.Matrix4();
   private readonly drawProjection = new THREE.Matrix4();
   private readonly drawFrustum = new THREE.Frustum();
@@ -148,8 +152,6 @@ export class ArchiveScene {
   private arrayAppearance = new MusicArrayAppearance(new THREE.Color("#eae5e1"));
   private arrayInspectionRail = { value: 0, velocity: 0 };
   private arraySlotsInView = 6;
-  private arrayBrowseWidth = 0;
-  private arrayBrowseViewportWidth = 0;
   private arrayFrameCache?: { key: string; span: number; effectiveSpan: number; availableWidth: number; visibleSlots: number };
   private hoveredEntryKey: string | undefined;
   private matrixHoverCell: ArchiveCell | undefined;
@@ -226,9 +228,6 @@ export class ArchiveScene {
   private catalogView = false;
   private displayLayout = resolveMusicDisplayLayout("array", ["array"]);
   private displayCatalogVersion = -1;
-  private displayViewportWidth = 0;
-  private displayBleed = 0;
-  private bleedCacheKey = "";
   private arrayDetailWidthRatio = .65;
   onStyleError?: (message: string) => void;
   private labelCanvas = document.createElement("canvas");
@@ -236,6 +235,12 @@ export class ArchiveScene {
   private labelMark = new Image();
   private reduced = false;
   private quality = normalizeQuality(undefined);
+  private renderCombinationRevision = 0;
+  private recordedRenderCombination = -1;
+  private resourcePreparationEpoch = 0;
+  private resourcePreparationCancels: (() => void)[] = [];
+  private readonly frameSubmitQueue: MusicFrameSubmitQueue;
+  private archiveDrawingEnabled = true;
   private appliedQuality = "";
   private caseSettings = defaultCaseSettings();
   private caseGeometryKey = "";
@@ -259,10 +264,14 @@ export class ArchiveScene {
     private readonly lightingLook: LightingLook = "baseline",
   ) {
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      // Fullscreen output has no geometric edges; MSAA is applied offscreen.
+      antialias: false,
       alpha: false,
+      // Only fullscreen output reaches the default framebuffer.
+      depth: false,
       powerPreference: "high-performance",
     });
+    this.frameSubmitQueue = new MusicFrameSubmitQueue(this.renderer.getContext() as WebGL2RenderingContext, this.renderer.domElement);
     this.renderer.setPixelRatio(
       Math.min(devicePixelRatio, 1.5) *
         Math.min(innerWidth / 1920, innerHeight / 1080),
@@ -317,8 +326,9 @@ export class ArchiveScene {
     this.camera.fov = 6.15;
     this.camera.lookAt(this.cameraAim);
     this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.ao = new SSAOPass(
+    this.scenePass = new MusicSceneRenderPass(this.renderer, this.scene, this.camera);
+    this.composer.addPass(this.scenePass);
+    this.ao = new MusicSSAOPass(
       this.scene,
       this.camera,
       container.clientWidth,
@@ -333,9 +343,11 @@ export class ArchiveScene {
       aperture: 0.0018,
       maxblur: 0.011,
     });
+    // AO and bokeh see the same posed scene/camera, also during transitions.
+    // The pass validates full-resolution depth and falls back when AO is off
+    // or reduced in size; packed-depth rounding and line/point coverage stay intact.
     this.bokeh.setDepthSource(() => ({ target: this.ao.normalRenderTarget,
-      eligible: musicLibrary && this.ao.enabled && this.musicPresentation.phase === "archive" &&
-        !this.layoutTransition.active && this.detail < .001 && !this.targetDetail }));
+      eligible: musicLibrary && this.ao.enabled }));
     this.composer.addPass(this.bokeh);
     this.smaa.enabled = false;
     this.composer.addPass(this.smaa);
@@ -344,12 +356,25 @@ export class ArchiveScene {
       this.arrayFade = new MusicArrayFadePass(this.scene, this.camera, this.arrayAppearance);
       this.composer.addPass(this.arrayFade);
     }
+    const weakScene = new WeakRef(this);
+    let removeCacheListener = () => {};
+    removeCacheListener = registerRenderCacheClear(() => {
+      const scene = weakScene.deref();
+      if (!scene) { removeCacheListener(); return; }
+      scene.resourcePreparationEpoch++;
+      for (const cancel of scene.resourcePreparationCancels) cancel();
+      scene.resourcePreparationCancels = [];
+      scene.rhineInfo?.clearPreparedSelections();
+      scene.covers?.clearPreparedSelections();
+      scene.renderCombinationRevision++;
+    });
     this.bindPointer();
   }
   attachPlaybackGlass(host: HTMLElement) {
     this.playbackGlass?.attach(host, this.renderer.domElement);
   }
   async load(assetUrl = publicAsset(musicLibrary ? MUSIC_CD_ASSET : "assets/archive-cassette.glb")) {
+    await hydrateRenderResources(STATIC_TEXTURE_CACHE_PREFIX);
     if (!musicLibrary) {
       this.labelMark.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(labelMarkSvg)}`;
       await this.labelMark.decode();
@@ -622,19 +647,16 @@ export class ArchiveScene {
   }
 
   setTheme(theme: "day" | "night" | "dusk", animate = false) {
+    this.renderCombinationRevision++;
     this.theme = theme;
     // A new request samples the currently rendered colors/intensities. It
     // replaces the previous targets without finishing the previous transition.
     const targets = new ThemeTransition();
     targets.number(this.themeWarmth, "value", theme === "day" ? 1 : 0);
-    const punkPalette = this.catalogView && this.musicStyle.design === "archive"
-      ? stylePalette(this.musicStyle, theme === "night" ? "night" : "day") : undefined;
-    const background = punkPalette?.bg ?? (theme === "night" ? "#07111f" : theme === "dusk" ? "#b9c7cc" : "#eae5e1");
+    const background = theme === "night" ? "#07111f" : theme === "dusk" ? "#b9c7cc" : "#eae5e1";
     targets.color(this.scene.background as THREE.Color, background);
     targets.color((this.scene.fog as THREE.Fog).color, background);
-    targets.color(this.floor.material.color, this.catalogView && this.musicStyle.floor === "deck"
-      ? musicLabFloorColor(theme === "night")
-      : punkPalette?.well ?? (theme === "night" ? "#0b1828" : theme === "dusk" ? "#a6b8c0" : "#d8c9b9"));
+    targets.color(this.floor.material.color, theme === "night" ? "#0b1828" : theme === "dusk" ? "#a6b8c0" : "#d8c9b9");
     targets.number(this.renderer, "toneMappingExposure", theme === "night" ? 1.08 : 1.05);
     targets.number(this.scene, "environmentIntensity", theme === "night" ? .68 : .48);
     targets.color(this.light.color, theme === "night" ? "#e5f0ff" : theme === "dusk" ? "#eff8ff" : "#fff7ed");
@@ -664,13 +686,7 @@ export class ArchiveScene {
   private arrayComposition(shelfRowSpacing = this.spatialSpacing.row) {
     const viewport = this.frameViewport.read(this.container);
     const width = Math.max(1, viewport.width), height = Math.max(1, viewport.height);
-    if (this.musicStyle.design === "archive" && !this.musicPresentation.holdsDetail && this.detail < .001) {
-      const previousWidth = this.arrayBrowseViewportWidth > 0
-        ? this.arrayBrowseWidth * width / this.arrayBrowseViewportWidth : this.arrayBrowseWidth;
-      this.arrayBrowseWidth = foobarArchiveWidth(this.container, width, 0, previousWidth);
-      this.arrayBrowseViewportWidth = width;
-    }
-    const availableWidth = this.musicStyle.design === "archive" ? this.arrayBrowseWidth || width * .65 : width;
+    const availableWidth = width;
     const bounds = this.caseLayout.bounds;
     const compact = viewport.compact;
     const key = `${width}|${height}|${availableWidth}|${this.musicStyle.arrayScale}|${bounds.min}|${bounds.max}|${shelfRowSpacing}|${compact}`;
@@ -688,9 +704,8 @@ export class ArchiveScene {
   get musicDisplayLayout() { return { ...this.displayLayout }; }
 
   private syncViewCanvases() {
-    const pendingPunk = this.catalogView && this.musicStyle.design === "archive" && !this.caseGeometryKey.startsWith("punk:");
-    this.renderer.domElement.style.opacity = pendingPunk ? "0" : "1";
-    this.renderer.domElement.style.pointerEvents = pendingPunk ? "none" : "";
+    this.renderer.domElement.style.opacity = "1";
+    this.renderer.domElement.style.pointerEvents = "";
     this.playbackGlass?.setSceneComposite(true);
   }
 
@@ -703,29 +718,11 @@ export class ArchiveScene {
     const version = getMusicCatalogVersion();
     if (version !== this.canonicalVersion) {
       const catalog = new Map<string, CanonicalSlot>(); let order = 0;
-      getMusicCatalogShelves().forEach((shelf, lane) => shelf.entryKeys.forEach((entry, row) =>
+      getMusicCatalogShelves(this.shelfView ? "shelf" : "array").forEach((shelf, lane) => shelf.entryKeys.forEach((entry, row) =>
         catalog.set(entry, { lane, row: row + MUSIC_ARRAY_VIEW.firstRow, order: order++ })));
       this.canonicalCatalog = catalog; this.canonicalVersion = version;
     }
     return this.canonicalCatalog;
-  }
-
-  private syncDisplayViewportClip(composition?: { availableWidth: number }) {
-    const width = this.frameViewport.read(this.container).width;
-    const stage = this.container.closest<HTMLElement>(".music-app");
-    const bleedKey = `${width}|${stage?.dataset.design}|${stage?.dataset.mode}|${stage?.dataset.page}|${stage?.dataset.foobarLayout}`;
-    if (bleedKey !== this.bleedCacheKey) {
-      this.bleedCacheKey = bleedKey;
-      this.displayBleed = Number.parseFloat(getComputedStyle(stage ?? this.container).getPropertyValue("--foobar-scene-bleed")) || 0;
-    }
-    const clipToInfo = this.catalogView && this.musicStyle.design === "archive";
-    if (clipToInfo) this.displayViewportWidth = this.shelfView && this.detail < .001 && !this.musicPresentation.holdsDetail
-      ? (this.frameViewport.enabled && composition ? composition : this.arrayComposition()).availableWidth : foobarArchiveWidth(this.container, width, this.detail, this.displayViewportWidth);
-    // Preserve the existing information panel's clear background while the
-    // unchanged Future camera still composes in the full scene coordinates.
-    const bleed = clipToInfo && this.detail < .001 && !this.musicPresentation.holdsDetail ? this.displayBleed : 0;
-    const clip = clipToInfo ? `inset(0 ${Math.max(0, width - this.displayViewportWidth - bleed)}px 0 0)` : "";
-    if (this.renderer.domElement.style.clipPath !== clip) this.renderer.domElement.style.clipPath = clip;
   }
 
   /** Rebind display coordinates without rebuilding the album's information panel. */
@@ -764,11 +761,12 @@ export class ArchiveScene {
     this.model.visible = visible;
     for (const inst of this.instances) inst.visible = visible;
     this.covers?.setVisibility(visible, visible);
-    this.rhineInfo?.setVisibility(visible && (this.musicStyle.design !== "archive" || this.caseGeometryKey.startsWith("punk:")));
+    this.rhineInfo?.setVisibility(visible);
   }
 
-  /** Layout is independent of theme identity: Punk keeps its shell, palette and DOM. */
+  /** Catalog layout is independent of the selected theme. */
   setMusicStyle(value: MusicStyle, _animate = false) {
+    this.renderCombinationRevision++;
     this.frameViewport.clear();
     if (this.layoutTransition.active && this.catalogMotionFingerprint() !== this.layoutCatalogFingerprint) this.clearLayoutTransition();
     const previousView = this.catalogView;
@@ -779,7 +777,6 @@ export class ArchiveScene {
     const nextLayout = resolveMusicDisplayLayout(getMusicCatalogOptions().layout, ["shelf", "array", "grid"]);
     const morph = this.loaded && this.catalogView && !this.reduced && this.reveal > .8 &&
       !this.musicPresentation.holdsDetail && this.detail < .01 && previousDesign === value.design &&
-      (value.design !== "archive" || this.caseGeometryKey.startsWith("punk:")) &&
       previousCanvas !== nextLayout.canvas && !this.displayLayout.grid && !nextLayout.grid;
     if (morph) {
       if (!this.layoutTransition.retarget(nextLayout.canvas === "shelf")) this.beginLayoutTransition(nextLayout.canvas === "shelf");
@@ -787,7 +784,6 @@ export class ArchiveScene {
     }
     else if (nextLayout.grid || previousDesign !== value.design) this.clearLayoutTransition();
     this.musicStyle = normalizeMusicStyle(value);
-    this.displayBleed = Number.parseFloat(getComputedStyle(this.container.closest(".music-app") ?? this.container).getPropertyValue("--foobar-scene-bleed")) || 0;
     this.displayLayout = nextLayout;
     // All music layouts resolve public entry identities; only the array wraps.
     this.catalogView = musicLibrary;
@@ -800,7 +796,6 @@ export class ArchiveScene {
     applyTextureQuality(this.floor, this.renderer, this.quality);
     if (this.sceneResources) applyTextureQuality(this.sceneResources.group, this.renderer, this.quality);
     this.syncViewCanvases();
-    this.syncDisplayViewportClip();
     if (previousView !== this.catalogView || previousCanvas !== this.displayLayout.canvas) this.syncDisplayCatalog();
     if (morph) {
       this.lift = { value: this.shelfView ? ARRAY_SELECTED_EXTRA_LIFT : MUSIC_PREVIEW_LIFT, velocity: 0 };
@@ -874,7 +869,7 @@ export class ArchiveScene {
     this.layoutCatalogFingerprint = this.catalogMotionFingerprint();
     const stage = this.container.closest<HTMLElement>(".music-app"), frame = this.container.getBoundingClientRect();
     const info = stage?.querySelector<HTMLElement>(".album-callout")?.getBoundingClientRect();
-    const tools = stage?.querySelector<HTMLElement>(this.musicStyle.design === "archive" ? ".foobar-catalog-tools" : ".music-browse-tools")?.getBoundingClientRect();
+    const tools = stage?.querySelector<HTMLElement>(".music-browse-tools")?.getBoundingClientRect();
     const navigation = stage?.querySelector<HTMLElement>(".music-navigation")?.getBoundingClientRect();
     const left = 24, right = Math.min(frame.width - 24, info && info.width > 0 ? info.left - frame.left - 16 : frame.width - 24);
     const top = tools && tools.height > 0 ? tools.bottom - frame.top + 12 : 72;
@@ -906,6 +901,7 @@ export class ArchiveScene {
 
   /** Swap only the reusable shell; album state, hit targets and cover atlas survive. */
   async setCaseSettings(value: CaseSettings) {
+    this.renderCombinationRevision++;
     const settings = normalizeCaseSettings(value, this.musicStyle.design);
     this.caseSettings = settings;
     const revision = ++this.caseRevision;
@@ -1044,7 +1040,7 @@ export class ArchiveScene {
   private assemblyTemplate?: Promise<THREE.Group>;
   private musicAssemblyTemplate?: Promise<THREE.Group>;
   private async createMusicAssemblyModel() {
-    if (this.caseGeometryKey || this.musicStyle.design === "archive") {
+    if (this.caseGeometryKey) {
       const model = await createCaseModel(this.caseSettings.structure, this.quality.modelDetail);
       applyCaseAppearance(model, activeCaseAppearance(this.caseSettings), this.quality);
       model.traverse(child => {
@@ -1313,6 +1309,7 @@ export class ArchiveScene {
     }
   }
   setQuality(value: RenderQuality | boolean) {
+    this.renderCombinationRevision++;
     const quality =
       typeof value === "boolean"
         ? normalizeQuality(undefined, value)
@@ -1325,7 +1322,7 @@ export class ArchiveScene {
     if (musicLibrary && this.loaded) void this.setCaseSettings(this.caseSettings).catch(error => this.onStyleError?.((error as Error).message));
     if (quality.aoSamples && quality.aoSamples !== this.aoKernelSize) {
       const old = this.ao;
-      this.ao = new SSAOPass(this.scene, this.camera, 1, 1, quality.aoSamples);
+      this.ao = new MusicSSAOPass(this.scene, this.camera, 1, 1, quality.aoSamples);
       this.ao.kernelRadius = old.kernelRadius;
       this.ao.minDistance = old.minDistance;
       this.ao.maxDistance = old.maxDistance;
@@ -1339,6 +1336,17 @@ export class ArchiveScene {
     this.ao.enabled = quality.aoSamples > 0;
     this.bokeh.enabled = quality.depthOfField > 0;
     this.smaa.enabled = quality.antialias === "smaa";
+    this.scenePass.setAntialias(this.smaa.enabled);
+    this.arrayFade?.setSamples(this.scenePass.samples);
+    // Geometry has its own multisample depth attachment. These ping-pong
+    // buffers carry only colour through fullscreen passes; AA-off fallback
+    // still renders geometry here and therefore retains depth testing.
+    const composerDepth = this.scenePass.samples === 0;
+    for (const target of [this.composer.renderTarget1, this.composer.renderTarget2]) {
+      if (target.depthBuffer === composerDepth) continue;
+      target.dispose();
+      target.depthBuffer = composerDepth;
+    }
     this.renderer.shadowMap.enabled = quality.shadows > 0;
     const size = Math.min(
       quality.shadows || 1024,
@@ -1500,6 +1508,39 @@ export class ArchiveScene {
     if (musicLibrary) void this.covers?.select(records[index]);
     if (musicLibrary) setHiResGold(this.model, this.hiResAlbums[index] ?? false);
     this.rhineInfo?.select(records[index], index);
+    this.prepareNearbyResources(index);
+  }
+
+  private prepareNearbyResources(index: number) {
+    const epoch = ++this.resourcePreparationEpoch;
+    for (const cancel of this.resourcePreparationCancels) cancel();
+    this.resourcePreparationCancels = [];
+    const valid = () => epoch === this.resourcePreparationEpoch && this.loaded;
+    this.resourcePreparationCancels.push(scheduleRenderPreparation(`nearby-plan:${this.scene.uuid}`, () => {
+      if (!valid()) return;
+      const focused = getMusicFocusedEntry(index);
+      if (!focused) return;
+      const shelves = getMusicCatalogShelves(), lane = shelves.findIndex(shelf => shelf.entryKeys.includes(focused.key));
+      if (lane < 0) return;
+      const keys = new Set<string>(), shelf = shelves[lane], slot = shelf.entryKeys.indexOf(focused.key);
+      for (const next of [slot - 1, slot + 1]) if (shelf.entryKeys[next]) keys.add(shelf.entryKeys[next]);
+      for (const next of [lane - 1, lane + 1]) {
+        const neighbor = shelves[next];
+        if (!neighbor) continue;
+        keys.add(neighbor.entryKeys[0]);
+        keys.add(neighbor.entryKeys[Math.min(slot, neighbor.entryKeys.length - 1)]);
+      }
+      keys.delete(focused.key);
+      for (const key of keys) this.resourcePreparationCancels.push(scheduleRenderPreparation(`nearby:${this.scene.uuid}:${key}`, () => {
+        if (!valid()) return;
+        const entry = getMusicEntryByKey(key);
+        if (!entry) return;
+        // CPU idleness is not GPU headroom; canvas raster/upload preparation
+        // must not compete with interactive frames already waiting for the GPU.
+        if (this.frameSubmitQueue.isIdle()) this.rhineInfo?.prepareSelection(entry.recordIndex, this.renderer);
+        void this.covers?.prepareSelection(records[entry.recordIndex]).catch(() => {});
+      }));
+    }));
   }
   private emitPulse(cell: ArchiveCell) {
     if (this.shelfView) return;
@@ -1518,7 +1559,6 @@ export class ArchiveScene {
     // Frozen flight endpoints belong to one viewport. A resize/quality change
     // adopts the requested normal layout instead of flying with a stale frustum.
     if (this.layoutTransition.active) this.clearLayoutTransition();
-    this.displayBleed = Number.parseFloat(getComputedStyle(this.container.closest(".music-app") ?? this.container).getPropertyValue("--foobar-scene-bleed")) || 0;
     const w = this.container.clientWidth,
       h = this.container.clientHeight;
     const kind = this.container.closest<HTMLElement>("[data-layout]")?.dataset.layout ?? "";
@@ -1554,7 +1594,6 @@ export class ArchiveScene {
     });
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.syncDisplayViewportClip();
   }
   private bindPointer() {
     const canvas = this.renderer.domElement;
@@ -1583,7 +1622,6 @@ export class ArchiveScene {
       if (!this.model.visible || (this.catalogView && !getMusicCatalogShelves().length)) return null;
       const rect = canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return null;
-      if (this.catalogView && this.musicStyle.design === "archive" && clientX - rect.left >= this.displayViewportWidth) return null;
       this.cursor.set(
         ((clientX - rect.left) / rect.width) * 2 - 1,
         (-(clientY - rect.top) / rect.height) * 2 + 1,
@@ -1843,6 +1881,22 @@ export class ArchiveScene {
     if (musicLibrary && this.loaded && this.musicArchiveReady && !this.layoutTransition.active &&
       this.detail < .001 && !this.targetDetail) this.frameViewport.prepare(this.container);
     else this.frameViewport.clear();
+  }
+  /** Keep input/animation updates current without queuing obsolete GPU frames. */
+  updateForDisplay(time: number, cinematic?: Parameters<ArchiveScene["update"]>[1],
+    renderAllowed = this.prepareFrameSubmission()): boolean {
+    const before = this.renderer.info.render.frame;
+    this.archiveDrawingEnabled = renderAllowed;
+    try { this.update(time, cinematic); }
+    finally {
+      this.archiveDrawingEnabled = true;
+      if (this.renderer.info.render.frame !== before) this.frameSubmitQueue.submitted();
+    }
+    return this.renderer.info.render.frame !== before;
+  }
+  private prepareFrameSubmission(): boolean {
+    this.frameSubmitQueue.setLimit(2);
+    return this.frameSubmitQueue.canSubmit();
   }
   update(
     time: number,
@@ -2551,7 +2605,6 @@ export class ArchiveScene {
       }
     }
     const { width, height, compact } = this.frameViewport.read(this.container);
-    this.syncDisplayViewportClip(arrayComposition);
     const framing = archiveFraming(width, height, span, detail,
       compact);
     if (localArray && !framing.portrait && (this.musicPresentation.holdsDetail || detail > 0)) {
@@ -2739,7 +2792,6 @@ export class ArchiveScene {
       (THREE.MathUtils.lerp(0.0003, 0.0008, detail) *
         this.quality.depthOfField) /
       100;
-    this.renderer.info.reset();
     this.selectionLighting?.setWindow(windowProgress, this.windowLightAnchor, this.caseLayout);
     this.selectionLighting?.update(musicLibrary && records.length > 0);
     this.caseIllumination.update(this.model, !musicLibrary && !!this.caseGeometryKey && records.length > 0 && this.model.visible);
@@ -2792,11 +2844,11 @@ export class ArchiveScene {
     this.renderer.shadowMap.autoUpdate = !musicLibrary;
     if (musicLibrary && this.renderer.shadowMap.enabled)
       this.renderer.shadowMap.needsUpdate = true;
-    this.covers?.flushUploads(this.renderer);
     this.playbackGlass?.update(performance.now() / 1000, this.reduced, 1 - this.themeWarmth.value);
     this.shelfEntryPhase = shelfIntroTime !== undefined ? shelfEntryFrame(shelfIntroTime).phase : undefined;
     this.shelfEntryDeployment = shelfIntroTime !== undefined ? shelfEntryFrame(shelfIntroTime).deployment : 1;
     if (!(musicLibrary && this.displayLayout.grid && !this.musicPresentation.holdsDetail && this.detail < .001)) this.renderArchiveFrame();
+    else this.renderer.info.reset();
     if (this.layoutWarmFrame && this.layoutTransition.active) {
       this.layoutWarmFrame = false;
       this.last = performance.now() / 1000;
@@ -2826,14 +2878,21 @@ export class ArchiveScene {
       this.matrixPhysicalSelection = { cell: { ...this.selectedCell }, fingerprint: this.catalogMotionFingerprint(), version: this.displayCatalogVersion };
   }
   private renderArchiveFrame() {
+    if (!this.archiveDrawingEnabled) return;
+    this.renderer.info.reset();
+    this.covers?.flushUploads(this.renderer);
+    if (this.rhineInfo?.arrayLabel.visible && this.rhineInfo.arrayLabel.material.visible && this.rhineInfo.arrayLabel.count > 0)
+      this.rhineInfo.flushUploads(this.renderer);
     if (!musicLibrary) { this.composer.render(); return; }
     const meshes = [...this.instances, this.covers?.array, this.covers?.arrayInsert,
       this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge].filter((mesh): mesh is THREE.InstancedMesh => !!mesh);
     let slots = this.drawSlots;
     let shadowSlots = this.drawSlots;
     let separateShadows = false;
-    if (this.instanceDrawList.enabled && this.musicPresentation.phase === "archive" &&
-      !this.layoutTransition.active && this.detail < .001 && !this.targetDetail) {
+    // Cull the actual matrices of this frame, including flight/inspection poses.
+    // Their conservative bounds do not depend on the animation phase. Keep a
+    // separate light-frustum list so off-camera boxes still cast their shadows.
+    if (this.instanceDrawList.enabled) {
       this.scene.updateMatrixWorld(true);
       this.camera.updateMatrixWorld(true);
       // Keep every possible shadow caster, including boxes outside the view.
@@ -2880,6 +2939,15 @@ export class ArchiveScene {
     if (separateShadows && this.renderer.shadowMap.enabled)
       this.instanceShadows.render(this.renderer, this.scene, meshes, shadowSlots, render);
     else render();
+    if (this.recordedRenderCombination !== this.renderCombinationRevision) {
+      this.recordedRenderCombination = this.renderCombinationRevision;
+      const settings = { structure: this.caseSettings.structure,
+        appearance: activeCaseAppearance(this.caseSettings), style: this.musicStyle, theme: this.theme, quality: this.quality,
+        layout: getMusicCatalogOptions().layout };
+      // Filters/record identities do not duplicate static geometry or textures.
+      const key = `combination:v1:${import.meta.url}:${JSON.stringify(settings)}`;
+      scheduleRenderPreparation(`combination:${this.scene.uuid}:${key}`, () => rememberRenderCombination(key, settings));
+    }
   }
   projectCard(x: number, y: number) {
     this.model.updateMatrixWorld(true);
@@ -2905,28 +2973,111 @@ export class ArchiveScene {
   }
   get musicPresentationPhase() { return this.musicPresentation.phase; }
   async warmup() {
-    // Compile lifted/returning mesh variants as well as instances, including
-    // their shadow, normal and depth passes, before the 5.2-second opening.
+    // Program keys include visible light counts, even for unlit materials.
+    // Prepare the lights of the first real frame, restoring their flags before
+    // any asynchronous compilation wait or visible rendering can take place.
+    const withFrameLights = <T>(action: () => T): T => {
+      const visibility: [THREE.Light, boolean][] = [];
+      this.scene.traverse(object => {
+        if (object instanceof THREE.Light) visibility.push([object, object.visible]);
+      });
+      this.selectionLighting?.update(musicLibrary && records.length > 0);
+      try { return action(); }
+      finally { for (const [light, visible] of visibility) light.visible = visible; }
+    };
+    // Prepare the same attribute/material variants used by the first real frame.
+    // Compilation does not draw or depend on visibility/count, so no temporary
+    // scene state needs to survive an asynchronous boundary.
+    const pools = [...this.instances, this.covers?.array, this.covers?.arrayInsert,
+      this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge]
+      .filter((mesh): mesh is THREE.InstancedMesh => !!mesh);
+    this.instanceTransforms.bind([...this.instances, this.caseHitProxy,
+      this.covers?.array, this.covers?.arrayInsert, this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge]
+      .filter((mesh): mesh is THREE.InstancedMesh => !!mesh));
+    this.scene.traverse(object => {
+      if (object instanceof THREE.InstancedMesh) this.arrayAppearance.prepare(object);
+    });
+    this.arrayAppearance.patchAuxiliary(this.ao.normalMaterial);
+    const depth = (this.bokeh as BokehPass & { _materialDepth?: THREE.MeshDepthMaterial })._materialDepth ?? this.bokeh.materialDepth;
+    if (depth) this.arrayAppearance.patchAuxiliary(depth);
+    await withFrameLights(() => this.renderer.compileAsync(this.scene, this.camera));
+
     const groups: THREE.Object3D[] = [this.model];
-    if (this.covers)
-      groups.push(
-        this.covers.selected,
-        this.covers.array,
-        this.covers.selectedInsert,
-        this.covers.arrayInsert,
-      );
+    if (this.covers) groups.push(this.covers.selected, this.covers.array,
+      this.covers.selectedInsert, this.covers.arrayInsert);
+    if (this.sceneResources) groups.push(this.sceneResources.group);
     const visible = groups.map(object => object.visible);
     const culled: [THREE.Object3D, boolean][] = [];
-    this.model.traverse(object => { culled.push([object, object.frustumCulled]); object.frustumCulled = false; });
+    this.model.traverse(object => culled.push([object, object.frustumCulled]));
+    const instanceStates: { mesh: THREE.InstancedMesh; count: number; visible: boolean; culled: boolean }[] = [];
+    this.scene.traverse(object => {
+      if (object instanceof THREE.InstancedMesh) instanceStates.push({ mesh: object,
+        count: object.count, visible: object.visible, culled: object.frustumCulled });
+    });
+    const target = this.renderer.getRenderTarget(), face = this.renderer.getActiveCubeFace(), mip = this.renderer.getActiveMipmapLevel();
+    const output = this.composer.renderToScreen, fade = this.arrayFade?.enabled;
+    const shadowAuto = this.renderer.shadowMap.autoUpdate;
     try {
       groups.forEach(object => { object.visible = true; });
-      await this.renderer.compileAsync(this.scene, this.camera);
+      for (const [object] of culled) object.frustumCulled = false;
+      for (const state of instanceStates) {
+        state.mesh.count = Math.min(1, state.mesh.instanceMatrix.count);
+        state.mesh.visible = true; state.mesh.frustumCulled = false;
+      }
+      // A non-prefix slot builds the actual packed geometry/attribute buffers.
+      // Their capacities stay unchanged; only this hidden draw uses one slot.
+      for (const mesh of pools) mesh.count = mesh.instanceMatrix.count;
+      const slots = pools.every(mesh => mesh.instanceMatrix.count > 1) ? [1] : [0];
+      this.composer.renderToScreen = false;
+      if (this.arrayFade) this.arrayFade.enabled = true;
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.light.shadow.needsUpdate = true;
       this.covers?.flushUploads(this.renderer);
-      this.composer.render();
+      if (this.rhineInfo?.arrayLabel.material.visible) this.rhineInfo.flushUploads(this.renderer);
+      withFrameLights(() => this.instanceShadows.render(this.renderer, this.scene, pools, slots, () =>
+        this.instanceDrawList.render(pools, slots, () => this.composer.render())));
     } finally {
+      this.composer.renderToScreen = output;
+      this.renderer.shadowMap.autoUpdate = shadowAuto;
+      if (this.arrayFade && fade !== undefined) this.arrayFade.enabled = fade;
+      for (const state of instanceStates) {
+        state.mesh.count = state.count; state.mesh.visible = state.visible;
+        state.mesh.frustumCulled = state.culled;
+      }
       groups.forEach((object, index) => { object.visible = visible[index]; });
       culled.forEach(([object, value]) => { object.frustumCulled = value; });
+      this.renderer.setRenderTarget(target, face, mip);
+      // The next visible draw must replace the representative-slot shadow map.
+      this.renderer.shadowMap.needsUpdate = true;
+      this.light.shadow.needsUpdate = true;
     }
+
+    // Offscreen output has a different program key. Compile the real screen
+    // variants without drawing into the user's canvas.
+    const materials = this.composer.passes.filter((pass): pass is OutputPass => pass instanceof OutputPass)
+      .map(pass => pass.material as THREE.Material);
+    if (this.arrayFade) materials.push(this.arrayFade.outputMaterial);
+    if (!materials.length) { this.prepareNearbyResources(fileAtSlot(this.selectedSlot)); return; }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute([-1, 3, 0, -1, -1, 0, 3, -1, 0], 3));
+    geometry.setAttribute("uv", new THREE.Float32BufferAttribute([0, 2, 0, 0, 2, 0], 2));
+    const quad = new THREE.Mesh(geometry, materials[0]);
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    try {
+      for (const material of materials) {
+        quad.material = material;
+        let pending: Promise<unknown>;
+        try {
+          this.renderer.setRenderTarget(null);
+          pending = this.renderer.compileAsync(quad, camera);
+        } finally {
+          this.renderer.setRenderTarget(target, face, mip);
+        }
+        await pending;
+      }
+    } finally { geometry.dispose(); }
+    this.prepareNearbyResources(fileAtSlot(this.selectedSlot));
   }
   private caseCorners(matrix: THREE.Matrix4) {
     const { min, max } = this.caseLayout.bounds, corners: THREE.Vector3[] = [];
@@ -3005,7 +3156,7 @@ export class ArchiveScene {
       albumCovers: this.covers?.array.visible ?? false,
       theme: this.theme,
       design: this.musicStyle.design,
-      archiveView: this.musicStyle.design === "archive" ? this.shelfView ? "shelf" : "future" : "future-theme",
+      archiveView: "future-theme",
       displayLayout: { ...this.displayLayout },
       submittedInstances: musicLibrary ? this.lastDrawCount : this.instances[0]?.count ?? 0,
       logicalInstances: this.instances[0]?.count ?? 0,
@@ -3014,6 +3165,8 @@ export class ArchiveScene {
       spatialSpacing: this.spatialSpacing,
       caseStructure: this.model.userData.caseStructure ?? null,
       renderPipeline: this.composer.passes.map(pass => ({ type: pass.constructor.name, enabled: pass.enabled })),
+      antialias: { sceneSamples: this.scenePass.samples, supportedSamples: this.scenePass.supportedSamples,
+        smaa: this.smaa.enabled },
       selectionLight: this.selectionLighting?.state ?? null,
       focus: { point: this.focusPoint.toArray(), distance: (this.bokeh.uniforms as Record<string, { value: number }>).focus.value,
         fixedTo: musicLibrary && !this.shelfView && this.detail === 0 ? "selection-window" : "presentation" },

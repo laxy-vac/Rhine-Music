@@ -30,14 +30,15 @@ function formatDuration(value: number): string {
   return `${Math.floor(total / 60)}:${seconds}`;
 }
 
-function coverMarkup(album: MusicAlbum, track: MusicTrack): string {
-  const alt = `${album.title} · ${track.title}`;
-  return album.coverUrl
-    ? `<img class="album-queue-cover-image" src="${escapeHtml(album.coverUrl)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async">`
+function coverMarkup(album: MusicAlbum | undefined, track: MusicTrack): string {
+  const alt = `${album?.title ?? track.albumId} · ${track.title}`;
+  const cover = track.coverUrl || album?.coverUrl;
+  return cover
+    ? `<img class="album-queue-cover-image" src="${escapeHtml(cover)}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async">`
     : `<span class="album-queue-cover-fallback" aria-hidden="true"><i></i><i></i><i></i></span>`;
 }
 
-function trackMarkup(album: MusicAlbum, track: MusicTrack, index: number): string {
+function trackMarkup(album: MusicAlbum | undefined, track: MusicTrack, index: number): string {
   const badges = `${isHiResTrack(track) ? hiResBadgeMarkup("track") : ""}${isDsdTrack(track) ? dsdBadgeMarkup("track") : ""}`;
   return `<button class="album-queue-track" type="button" data-track-id="${escapeHtml(track.id)}" aria-label="${escapeHtml(trUi("播放"))} ${escapeHtml(track.title)}">
     <span class="album-queue-cover" aria-hidden="true">${coverMarkup(album, track)}</span>
@@ -93,7 +94,12 @@ export function setupAlbumQueue(root: HTMLElement, options: AlbumQueueOptions): 
   let activeTrigger: HTMLElement | undefined;
   let renderedAlbumId: string | undefined;
   let renderedAlbum: MusicAlbum | undefined;
-  let renderedTracks: MusicTrack[] | undefined;
+  let renderedTracks: readonly MusicTrack[] | undefined;
+  let renderedQueue: readonly MusicTrack[] | undefined;
+  let renderedScope: MusicPlayerState["playbackScope"];
+  let renderedCurrentListId: string | undefined;
+  let renderedCurrentListTitle: string | undefined;
+  let renderedHasCurrentList = false;
   let activeTrackId: string | undefined;
   const triggerAttributes = new Map<HTMLElement, {
     controls: string | null;
@@ -123,19 +129,46 @@ export function setupAlbumQueue(root: HTMLElement, options: AlbumQueueOptions): 
     const currentTrack = latestState?.currentTrack;
     const albumId = currentTrack?.albumId;
     const album = albumId ? options.albumFor(albumId) : undefined;
-    const sameAlbum = albumId === renderedAlbumId;
+    const archiveTracks = latestState?.playbackScope === "archive-tracks";
+    const scope = latestState?.playbackScope ?? "album";
+    const currentList = latestState?.currentList;
+    const archiveTrackList = currentList?.tracks ?? latestState?.queue ?? [];
+    const archiveListTitle = currentList?.title || trUi("当前曲目列表");
+    const archiveQueueLabel = trUi(currentList ? "当前分类播放队列" : "当前 ARCHIVE 的曲目队列");
+    const sameArchiveList = currentList
+      ? renderedHasCurrentList && currentList.id === renderedCurrentListId
+      : !renderedHasCurrentList && latestState?.queue === renderedQueue;
+    const sameContent = scope === renderedScope && (archiveTracks
+      ? sameArchiveList
+      : albumId === renderedAlbumId);
     const list = dialog.querySelector<HTMLElement>(".album-queue-list");
-    const savedScrollTop = sameAlbum ? list?.scrollTop ?? 0 : 0;
-    const needsRender = force || albumId !== renderedAlbumId || album !== renderedAlbum || album?.tracks !== renderedTracks;
+    const savedScrollTop = sameContent ? list?.scrollTop ?? 0 : 0;
+    const archiveListChanged = currentList
+      ? !renderedHasCurrentList || currentList.id !== renderedCurrentListId || currentList.title !== renderedCurrentListTitle || currentList.tracks !== renderedTracks
+      : renderedHasCurrentList || latestState?.queue !== renderedQueue;
+    const needsRender = force || scope !== renderedScope || (archiveTracks
+      ? archiveListChanged
+      : albumId !== renderedAlbumId || album !== renderedAlbum || album?.tracks !== renderedTracks);
 
     if (needsRender) {
-      dialog.innerHTML = album ? albumMarkup(album) : emptyMarkup(currentTrack);
+      dialog.innerHTML = archiveTracks && latestState
+        ? `<header class="album-queue-header"><div class="album-queue-heading-copy"><small class="album-queue-kicker">ARCHIVE / TRACKS</small><strong data-cjk="${containsCjk(archiveListTitle)}">${escapeHtml(archiveListTitle)}</strong><span>${escapeHtml(archiveQueueLabel)}</span></div><span class="album-queue-count">${archiveTrackList.length} <small>${escapeHtml(trUi("曲目"))}</small></span></header><div class="album-queue-list" aria-label="${escapeHtml(archiveListTitle)}">${archiveTrackList.map((track, index) => trackMarkup(options.albumFor(track.albumId), track, index)).join("")}</div>`
+        : album ? albumMarkup(album) : emptyMarkup(currentTrack);
+      const queueLabel = archiveTracks
+        ? `${archiveQueueLabel}${currentList?.title ? ` · ${currentList.title}` : ""}`
+        : trUi("当前专辑播放队列");
+      dialog.setAttribute("aria-label", queueLabel);
       renderedAlbumId = albumId;
       renderedAlbum = album;
-      renderedTracks = album?.tracks;
+      renderedTracks = archiveTracks ? archiveTrackList : album?.tracks;
+      renderedQueue = latestState?.queue;
+      renderedCurrentListId = currentList?.id;
+      renderedCurrentListTitle = currentList?.title;
+      renderedHasCurrentList = !!currentList;
+      renderedScope = scope;
       activeTrackId = undefined;
       const nextList = dialog.querySelector<HTMLElement>(".album-queue-list");
-      if (sameAlbum && nextList) nextList.scrollTop = savedScrollTop;
+      if (sameContent && nextList) nextList.scrollTop = savedScrollTop;
     }
 
     const nextTrackId = currentTrack?.id;
@@ -167,12 +200,18 @@ export function setupAlbumQueue(root: HTMLElement, options: AlbumQueueOptions): 
     const bottomBound = Math.min(viewportHeight - padding, rootBounds.bottom - padding);
     const availableWidth = Math.max(0, rightBound - leftBound);
     const availableHeight = Math.max(0, bottomBound - topBound);
+    const gap = 10;
+    const above = Math.max(0, triggerBounds.top - topBound - gap);
+    const below = Math.max(0, bottomBound - triggerBounds.bottom - gap);
+    const openAbove = above >= Math.min(160, availableHeight) || above >= below;
+    const availableForPanel = Math.max(1, openAbove ? above : below);
 
     dialog.style.maxWidth = `${availableWidth}px`;
-    dialog.style.maxHeight = `${Math.min(availableHeight,viewportHeight*.68,540)}px`;
+    dialog.style.maxHeight = `${Math.min(availableHeight,viewportHeight*.68,540,availableForPanel)}px`;
     const panelBounds = dialog.getBoundingClientRect();
     const left = Math.max(leftBound, Math.min(rightBound - panelBounds.width, triggerBounds.right - panelBounds.width));
-    const top = Math.max(topBound, Math.min(bottomBound - panelBounds.height, triggerBounds.top - panelBounds.height - 10));
+    const preferredTop = openAbove ? triggerBounds.top - panelBounds.height - gap : triggerBounds.bottom + gap;
+    const top = Math.max(topBound, Math.min(bottomBound - panelBounds.height, preferredTop));
     dialog.style.left = `${left}px`;
     dialog.style.top = `${top}px`;
   };
@@ -233,10 +272,14 @@ export function setupAlbumQueue(root: HTMLElement, options: AlbumQueueOptions): 
     if (!row || !dialog.contains(row) || !activeTrigger) return;
     const album = renderedAlbum;
     const trackId = row.dataset.trackId;
-    if (!album || !trackId) return;
+    if (!trackId) return;
+    const tracks = latestState?.playbackScope === "archive-tracks"
+      ? latestState.currentList?.tracks ?? latestState.queue
+      : album?.tracks;
+    if (!tracks) return;
     event.preventDefault();
     event.stopPropagation();
-    options.play(trackId, album.tracks);
+    options.play(trackId, [...tracks]);
     close(true);
   };
 
