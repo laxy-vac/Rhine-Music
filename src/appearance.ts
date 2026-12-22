@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { sameBackFaceCoverage } from "./music-transmission-reuse";
+import { registerShellLighting } from "./case-materials";
 import { glassRevealGLSL, frostedTransmissionGLSL, FROSTED_ROUGHNESS } from "./glass-reveal.ts";
 import { internalOpticsFragment } from "./internal-optics.ts";
 import { setMusicGlassClarity, setMusicGlassTheme } from "./music-model.ts";
@@ -65,6 +66,8 @@ export class CardAppearance {
         });
         mat.customProgramCacheKey = () =>
           `editable-case-${this.musicLighting?.surfaceProgram(mesh.userData.surface) ?? "standard"}-selected-v3-${useGold}`;
+        if (mesh.userData.caseRhineOptics && !useGold && this.musicLighting)
+          registerShellLighting(mat, this.musicLighting, mesh.userData.surface);
         continue;
       }
       const name = mesh.userData.surface as string;

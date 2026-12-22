@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { isShadingOnly, sameBackFaceCoverage } from "./music-transmission-reuse";
+import { isShadingOnly, sameBackFaceCoverage } from "./music-transmission-reuse.ts";
 
 type AppearanceShader = Parameters<THREE.Material["onBeforeCompile"]>[0];
 
@@ -79,6 +79,12 @@ export class MusicArrayAppearance {
   get backgroundColor() { return this.pageColor; }
 
   setPackingRowTint(enabled: boolean) { this.packRowTint.value = enabled; }
+
+  matrixWrapper(material: THREE.Material): Readonly<MaterialWrapper> | undefined {
+    const row = this.wrappers.get(material);
+    return row?.fullCoverage && !row.tint && row.hook === material.onBeforeCompile &&
+      row.cacheKey === material.customProgramCacheKey ? row : undefined;
+  }
 
   supportsRowTint(material: THREE.Material): boolean {
     const wrapper = this.wrappers.get(material);

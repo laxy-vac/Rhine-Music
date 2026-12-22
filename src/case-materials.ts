@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { shadingOnly } from "./music-transmission-reuse";
+import { shadingOnly } from "./music-transmission-reuse.ts";
 import type { CaseRect } from "./case-layout";
-import { caseAlbumOcclusionGLSL, caseAlbumOcclusionApplyGLSL } from "./case-album-occlusion";
+import { caseAlbumOcclusionGLSL, caseAlbumOcclusionApplyGLSL } from "./case-album-occlusion.ts";
 import type {
   CaseAppearance,
   CasePart,
@@ -11,7 +11,23 @@ import type {
 
 type Physical = THREE.MeshPhysicalMaterial;
 type Shader = Parameters<Physical["onBeforeCompile"]>[0];
+type CaseLighting = {
+  owner: object;
+  surface: string;
+  hook: Physical["onBeforeCompile"];
+  key: Physical["customProgramCacheKey"];
+};
+const lighting = new WeakMap<Physical, CaseLighting>();
+
+/** Only the authored, non-gold shell shaders can substitute for one another.
+ * A coverage-preserving hook alone says nothing about its lighting. */
+export function registerShellLighting(material: Physical, owner: object, surface: string) {
+  lighting.set(material, { owner, surface, hook: material.onBeforeCompile, key: material.customProgramCacheKey });
+}
+
 type PatternState = {
+  lighting?: CaseLighting;
+  cacheKey: Physical["customProgramCacheKey"];
   features: number;
   kind: { value: number };
   secondary: { value: THREE.Color };
@@ -30,6 +46,25 @@ type PatternState = {
   wrapped: Physical["onBeforeCompile"];
 };
 const patterns = new WeakMap<Physical, PatternState>();
+
+/** Compare the actual per-material bindings, not just the structural program
+ * key. Frost and insert occlusion can change without a material version bump. */
+export function sameCaseOptics(pool: Physical, part: Physical, rows: {
+  originalHook: Physical["onBeforeCompile"];
+  originalCacheKeyMethod: Physical["customProgramCacheKey"];
+}) {
+  const a = patterns.get(pool), b = patterns.get(part);
+  if (!a?.lighting || !b?.lighting || a.lighting.owner !== b.lighting.owner || a.lighting.surface !== b.lighting.surface ||
+      a.wrapped !== rows.originalHook || a.cacheKey !== rows.originalCacheKeyMethod ||
+      b.wrapped !== part.onBeforeCompile || b.cacheKey !== part.customProgramCacheKey) return false;
+  return a.features === b.features && a.kind.value === b.kind.value &&
+    a.secondary.value.equals(b.secondary.value) && a.direction.value.equals(b.direction.value) &&
+    a.frost.value === b.frost.value && a.window.value.equals(b.window.value) && a.album.value.equals(b.album.value) &&
+    a.albumDepth.value === b.albumDepth.value && a.albumPresent.value === b.albumPresent.value &&
+    a.tubeTransmission.value === b.tubeTransmission.value && a.tubeIor.value === b.tubeIor.value &&
+    a.insetWindow.value === b.insetWindow.value && a.insetTransmission.value === b.insetTransmission.value &&
+    a.insetOutsideTransmission.value === b.insetOutsideTransmission.value && a.insetThickness.value === b.insetThickness.value;
+}
 // Specialize only structural choices. Numeric edits, changing album visibility
 // and animating the existing window's frost must not create new programs.
 const PATTERN = 1, WINDOW = 2, INSERT = 4, THIN_TUBE = 8, INSET = 16;
@@ -165,7 +200,9 @@ function patternShader(material: Physical, surface: CaseSurface, window?: CaseRe
   if (!state || state.wrapped !== material.onBeforeCompile) {
     const prior = material.onBeforeCompile;
     const priorKey = material.customProgramCacheKey.bind(material);
+    const source = lighting.get(material);
     const next = {
+      lighting: source?.hook === prior && source.key === material.customProgramCacheKey ? source : undefined,
       features: 0,
       kind: { value: 0 },
       secondary: { value: new THREE.Color() },
@@ -285,7 +322,8 @@ if(caseTubeTransmission>0.0) {
         .replace("material.attenuationColor = attenuationColor;", "material.attenuationColor = attenuationColor;\nif(casePatternKind>2.5&&casePatternKind<3.5)material.attenuationColor=max(caseOpticalTint,vec3(.001));"));
     };
     material.onBeforeCompile = shadingOnly(next.wrapped, prior);
-    material.customProgramCacheKey = () => `${priorKey()}-case-optics-v6-${next.features}`;
+    next.cacheKey = () => `${priorKey()}-case-optics-v6-${next.features}`;
+    material.customProgramCacheKey = next.cacheKey;
     patterns.set(material, next);
     state = next;
   }

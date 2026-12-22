@@ -49,7 +49,7 @@ import { musicSpatialCell, musicSpatialEntry, musicSpatialSelectionCell, musicSh
 import { musicArraySnapCell } from "./music-array-layout";
 import { MusicSceneResources, type MusicSceneResourceUpdate } from "./music-scene-resources";
 import { defaultCaseSettings, normalizeCaseSettings, activeCaseAppearance, type CaseSettings } from "./case-settings";
-import { setCaseAlbumOcclusion, setCaseGlassFrost } from "./case-materials";
+import { registerShellLighting, setCaseAlbumOcclusion, setCaseGlassFrost } from "./case-materials";
 import { createCaseModel, applyCaseAppearance, disposeCaseModel } from "./case-model";
 import { getCaseLayout, minimalCaseLayout } from "./case-layout";
 import { CaseAlbumInfo } from "./rhine-album-info";
@@ -965,6 +965,8 @@ export class ArchiveScene {
         });
         material.customProgramCacheKey = () =>
           `editable-case-${this.selectionLighting?.surfaceProgram(child.userData.surface) ?? "standard"}-array-v3-${gold}`;
+        if (child.userData.caseRhineOptics && !gold && this.selectionLighting)
+          registerShellLighting(material, this.selectionLighting, child.userData.surface);
         inst.castShadow = child.userData.casePart === "back" || child.userData.casePart === "frame";
         inst.receiveShadow = true; inst.frustumCulled = false;
         inst.visible = records.length > 0;
@@ -2986,7 +2988,7 @@ export class ArchiveScene {
     if (cullParts) this.partDrawSlots.beginFrame(meshes, slots, this.drawFrustum);
     const returns = cullParts && this.outgoing.length && this.musicArchiveInteractive && !this.targetDetail &&
       this.detail < .001 && THREE.REVISION === "183" && this.canBatchReturns()
-      ? new MusicReturnDraws(this.instances, this.outgoing, this.drawFrustum) : undefined;
+      ? new MusicReturnDraws(this.instances, this.outgoing, this.drawFrustum, this.arrayAppearance) : undefined;
     const draw = () => this.composer.render();
     const primeDepth = this.shelfView && !this.layoutTransition.active && this.scenePass.samples === 4 &&
       this.instanceDrawList.enabled && THREE.REVISION === "183";
