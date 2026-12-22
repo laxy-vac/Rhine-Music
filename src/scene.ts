@@ -57,7 +57,7 @@ import { paintArchiveLabel } from "./archive-label";
 import { createCaseIllumination } from "./case-illumination";
 import { qualitySelectionWave, qualityIdleGain, qualityWaveLimit, qualityPulseLimit } from "./quality-motion";
 import { MusicArrayMotion, MusicArrayCaseMotion, arrayLaneAppearance, arrayNeighborLift, ARRAY_SELECTED_EXTRA_LIFT, ARRAY_SELECTED_BELL_LIFT } from "./music-array-motion";
-import { FULL_ROW_ALPHA, MusicArrayAppearance } from "./music-array-appearance";
+import { EMPTY_ROW_ALPHA, FULL_ROW_ALPHA, MusicArrayAppearance } from "./music-array-appearance";
 import { MusicArrayFadePass } from "./music-array-fade-pass";
 import { MusicLayoutTransition, shelfEntryFrame, shelfEntryCamera, shelfEntryPose, musicGeometryPose, type LayoutSample, type CanonicalSlot } from "./music-layout-transition";
 import { shelfAssemblySlot, type ShelfSlotFrame } from "./music-shelf-deployment";
@@ -69,7 +69,7 @@ import { MusicInstanceTransforms } from "./music-instance-transforms";
 import { MusicFrameViewport } from "./music-frame-viewport";
 import { MusicInstanceShadows } from "./music-instance-shadows";
 import { MusicShadowReach } from "./music-shadow-reach";
-import { sameBackFaceCoverage } from "./music-transmission-reuse";
+import { shadingOnly } from "./music-transmission-reuse";
 import { MusicSharedDepthBokehPass } from "./music-shared-depth-bokeh";
 import { MusicFrameSubmitQueue } from "./music-frame-submit-queue";
 import { STATIC_TEXTURE_CACHE_PREFIX } from "./render-texture-cache";
@@ -100,6 +100,10 @@ export const MUSIC_PREVIEW_LIFT = 0.9;
 export const MUSIC_INSPECTION_LIFT = MUSIC_MODEL.height + 0.12;
 const MUSIC_DETAIL_ELEVATION = THREE.MathUtils.degToRad(20);
 const MUSIC_ALBUM_SWITCH_RATE = 9;
+// MATRIX samples each row centre and both half-row edges. Opposite offsets
+// have the same radius, so one pulse needs only one quadrant of this lattice.
+const HALF_ROWS = MUSIC_LOOP_ROWS * 2 + 1;
+const PULSE_STRIDE = HALF_ROWS * (LOOP_COLUMNS + 1);
 export class ArchiveScene {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -202,6 +206,7 @@ export class ArchiveScene {
     clarity: number;
   }[] = [];
   private pulses: { row: number; lane: number; time: number }[] = [];
+  private readonly pulseSamples = new Float64Array(PULSE_STRIDE * qualityPulseLimit("full"));
   private pendingPulse: ArchiveCell | null = null;
   private selectedSlot = 76;
   private detail = 0;
@@ -284,7 +289,9 @@ export class ArchiveScene {
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.info.autoReset = false;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // r183 replaces deprecated PCFSoft with PCF on the first shadow draw.
+    // Use the actual filter from the start so precompiled keys still match.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.domElement.setAttribute(
@@ -359,6 +366,7 @@ export class ArchiveScene {
     this.composer.addPass(musicLibrary ? this.playbackGlass = new PlaybackGlassPass() : new OutputPass());
     if (musicLibrary) {
       this.arrayFade = new MusicArrayFadePass(this.scene, this.camera, this.arrayAppearance, this.scenePass.scalarMask);
+      this.scenePass.arrayFade = this.arrayFade;
       this.composer.addPass(this.arrayFade);
     }
     const weakScene = new WeakRef(this);
@@ -950,7 +958,7 @@ export class ArchiveScene {
           child.geometry.setAttribute("hiResAlbum", new THREE.InstancedBufferAttribute(new Float32Array(count), 1).setUsage(THREE.DynamicDrawUsage));
           inst.userData.hiResRail = true;
         }
-        material.onBeforeCompile = sameBackFaceCoverage(shader => {
+        material.onBeforeCompile = shadingOnly(shader => {
           this.selectionLighting?.shade(shader, child.userData.surface, material);
           if (gold) shadeHiResGold(shader);
         });
@@ -1369,18 +1377,19 @@ export class ArchiveScene {
     applyTextureQuality(this.scene, this.renderer, quality);
     this.resize();
   }
-  private cellPosition(cell: ArchiveCell) {
+  private cellPosition(cell: ArchiveCell, target = new THREE.Vector3()) {
     if (musicLibrary) {
       const spacing = this.spatialSpacing;
-      return new THREE.Vector3((cell.lane - MUSIC_ARRAY_VIEW.centerLane) * spacing.column, MUSIC_ARRAY_VIEW.floorY,
+      return target.set((cell.lane - MUSIC_ARRAY_VIEW.centerLane) * spacing.column, MUSIC_ARRAY_VIEW.floorY,
         (cell.row - MUSIC_ARRAY_VIEW.centerRow) * spacing.row);
     }
     const position = musicArrayPosition(cell);
-    return new THREE.Vector3(position.x, position.y, position.z);
+    return target.set(position.x, position.y, position.z);
   }
   private rebaseCoordinates() {
     // Periodically reduce the logical coordinates while preserving every
     // relative position, spring velocity, ripple and idle phase.
+    if (Math.abs(this.selectedCell.lane) <= 2048 && Math.abs(this.selectedCell.row) <= 2048) return;
     const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
     const columnLengths = this.catalogView
       ? getMusicCatalogShelves().map(shelf => shelf.entryKeys.length)
@@ -2066,9 +2075,10 @@ export class ArchiveScene {
         !musicIntro && (cinematic || !this.looping)
           ? poolCell(i, this.poolRows) : visibleCell(i, center, this.poolRows);
       if (this.catalogView) this.cells[i] = musicSpatialCell(this.cells[i], this.shelfView);
-      this.positions[i].copy(this.cellPosition(this.cells[i]));
+      this.cellPosition(this.cells[i], this.positions[i]);
     }
-    const rackCells = this.shelfView ? this.cells.map(cell => ({ ...cell })) : [];
+    // Only the flight binding below replaces the ordinary cell array.
+    const rackCells = this.shelfView ? (this.layoutTransition.active ? this.cells.slice() : this.cells) : [];
     const canonicalCatalog = this.currentCanonicalCatalog();
     this.renderedCanonical = canonicalCatalog;
     // The flight pool retains its original endpoint labels through retargets.
@@ -2087,7 +2097,7 @@ export class ArchiveScene {
         this.positions.length = this.cells.length = this.normalPoolCount;
       } else {
         for (let i = 0; i < cells.length; i++) {
-          this.cells[i] = cells[i]; (this.positions[i] ??= new THREE.Vector3()).copy(this.cellPosition(cells[i]));
+          this.cells[i] = cells[i]; this.cellPosition(cells[i], this.positions[i] ??= new THREE.Vector3());
         }
         this.positions.length = this.cells.length = cells.length;
       }
@@ -2149,6 +2159,9 @@ export class ArchiveScene {
     );
     const localArrayBase = .025 + .04 * Math.max(Math.abs(this.caseLayout.bounds.min[2]), Math.abs(this.caseLayout.bounds.max[2])) +
       .001 * Math.max(Math.abs(this.caseLayout.bounds.min[1]), Math.abs(this.caseLayout.bounds.max[1]));
+    const cachePulses = musicLibrary && !localArray && !cinematic && !this.reduced && !this.deferSelectionPulse;
+    if (cachePulses) this.pulseSamples.fill(NaN, 0, this.pulses.length * PULSE_STRIDE);
+    const rippleLimit = musicLibrary ? qualityWaveLimit(this.quality.wave) : .6;
     const field = (row: number, lane: number) => {
       if (localArray) {
         return localArrayBase + this.arrayCaseMotion.sample(lane, row) * (1 - presentationProgress);
@@ -2169,30 +2182,30 @@ export class ArchiveScene {
           this.shoulder.value,
           this.laneFocus.value,
         );
-      let height =
-        archiveWave(
-          row + this.coordinateOrigin.row,
-          lane + this.coordinateOrigin.lane,
-          this.scanTime,
-        ) *
-          this.scanBlend +
-        idleWave(
-          row + this.coordinateOrigin.row,
-          lane + this.coordinateOrigin.lane,
-          time,
-        ) *
-          this.idleGain;
+      const worldRow = row + this.coordinateOrigin.row, worldLane = lane + this.coordinateOrigin.lane;
+      let height = (this.scanBlend ? archiveWave(worldRow, worldLane, this.scanTime) * this.scanBlend : 0) +
+        (this.idleGain ? idleWave(worldRow, worldLane, time) * this.idleGain : 0);
       if (!cinematic && !this.reduced) {
         let ripple = 0;
-        for (const p of this.pulses) {
-          const distance = Math.hypot(row - p.row, (lane - p.lane) * 2.2);
+        for (let i = 0; i < this.pulses.length; i++) {
+          const p = this.pulses[i], dy = row - p.row, dx = lane - p.lane;
+          const halfRow = Math.abs(dy * 2), column = Math.abs(dx);
+          // Foreign coordinates and long jumps always use the original function.
+          const key = cachePulses && Number.isInteger(halfRow) && halfRow < HALF_ROWS &&
+            Number.isInteger(column) && column <= LOOP_COLUMNS ? i * PULSE_STRIDE + column * HALF_ROWS + halfRow : -1;
+          if (key >= 0 && !Number.isNaN(this.pulseSamples[key])) {
+            ripple += this.pulseSamples[key];
+            continue;
+          }
+          const distance = Math.hypot(dy, dx * 2.2);
           const age = time - p.time;
-          ripple +=
+          const contribution =
             (musicLibrary ? qualitySelectionWave(this.quality.wave, distance, age) * ease(distance / 1.2) : this.selectionPulse(distance, age)) *
             (this.deferSelectionPulse ? rippleEnvelope(distance, age) : 1);
+          if (key >= 0) this.pulseSamples[key] = contribution;
+          ripple += contribution;
         }
-        const limit = musicLibrary ? qualityWaveLimit(this.quality.wave) : .6;
-        height += THREE.MathUtils.clamp(ripple, -limit, limit) * this.pulseGain;
+        height += THREE.MathUtils.clamp(ripple, -rippleLimit, rippleLimit) * this.pulseGain;
       }
       const distance = row - this.shoulder.value;
       const restingHeight = (
@@ -2202,9 +2215,8 @@ export class ArchiveScene {
       );
       // The array can dip below its resting plane; physical trays cannot.
       // Leave clearance for the small ripple tilt, including transformed parts.
-      const shelfClearance = .025 + .04 * Math.max(Math.abs(this.caseLayout.bounds.min[2]), Math.abs(this.caseLayout.bounds.max[2])) +
-        .001 * Math.max(Math.abs(this.caseLayout.bounds.min[1]), Math.abs(this.caseLayout.bounds.max[1]));
-      return this.shelfView ? Math.max(shelfClearance, restingHeight) : restingHeight + (this.matrixHover.get(`${lane}:${row}`) ?? 0);
+      return this.shelfView ? Math.max(localArrayBase, restingHeight) :
+        this.matrixHover.size ? restingHeight + (this.matrixHover.get(`${lane}:${row}`) ?? 0) : restingHeight;
     };
     const selectedBase = chosen.y + field(selectedRow, selectedLane);
     if (!cinematic) {
@@ -2385,8 +2397,12 @@ export class ArchiveScene {
       );
       this.dummy.updateMatrix();
       if (this.dummy.scale.x > 0) {
-        fullCoverage &&= rowAppearance.alpha >= FULL_ROW_ALPHA;
-        this.drawSlots.push(i);
+        // Keep the logical pose for picking and future transitions, even if
+        // this packed row currently passes no sample of the 4x4 Bayer mask.
+        if (!localArray || this.layoutTransition.active || rowAppearance.alpha > EMPTY_ROW_ALPHA) {
+          fullCoverage &&= rowAppearance.alpha >= FULL_ROW_ALPHA;
+          this.drawSlots.push(i);
+        }
         this.layoutTransition.apply(this.dummy.matrix, this.cells[i]);
         const slot = slotFrames.get(cellKey(this.cells[i]));
         if (shelfIntroTime !== undefined && slot) shelfEntryPose(this.dummy.matrix, shelfIntroTime, slot, entryCaseTop);
@@ -2430,7 +2446,7 @@ export class ArchiveScene {
     for (const inst of [ ...this.instances, this.covers?.array, this.covers?.arrayInsert,
       this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge ]) if (inst) {
       inst.instanceMatrix.needsUpdate = true;
-      this.arrayAppearance.finish(inst, fullCoverage);
+      this.arrayAppearance.finish(inst, fullCoverage, this.shelfView || !fullCoverage);
     }
     // Finite shelves submit only their occupied prefix to the GPU. A zero-scale
     // matrix still runs the entire shell's vertex shader, including depth passes.
@@ -2967,10 +2983,10 @@ export class ArchiveScene {
     const cullParts = separateShadows && !this.shelfView && !this.displayLayout.grid;
     if (cullParts) this.partDrawSlots.beginFrame(meshes, slots, this.drawFrustum);
     const draw = () => this.composer.render();
-    const split = this.shelfView && !this.layoutTransition.active && this.scenePass.samples === 4 &&
+    const primeDepth = this.shelfView && !this.layoutTransition.active && this.scenePass.samples === 4 &&
       this.instanceDrawList.enabled && THREE.REVISION === "183";
     const render = () => this.instanceDrawList.render(meshes, cullParts ? this.partDrawSlots.forMesh : slots,
-      split ? () => this.arrayAppearance.renderMixedRows(this.renderer, this.instances, draw) : draw);
+      primeDepth ? () => this.arrayAppearance.renderMixedRows(this.renderer, this.instances, draw) : draw);
     if (separateShadows && this.renderer.shadowMap.enabled)
       this.instanceShadows.render(this.renderer, this.scene, meshes, lights => {
         // The swept volume belongs to the key only. A different or additional
@@ -3040,7 +3056,30 @@ export class ArchiveScene {
       if (object instanceof THREE.InstancedMesh) this.arrayAppearance.prepare(object);
     });
     this.setAuxiliaryCoverage(false);
-    await withFrameLights(() => this.renderer.compileAsync(this.scene, this.camera));
+    const warmTint = musicLibrary && !!this.arrayFade && this.scenePass.samples === 4 && THREE.REVISION === "183";
+    await withFrameLights(() => {
+      // Geometry only ever renders to a linear target. Queue the solid variants
+      // before the first draw asks the driver for linked uniforms, then restore
+      // the mixed variant for compileAsync and the first representative slot.
+      const target = this.renderer.getRenderTarget(), face = this.renderer.getActiveCubeFace(), mip = this.renderer.getActiveMipmapLevel();
+      try {
+        this.renderer.setRenderTarget(this.composer.readBuffer);
+        if (musicLibrary && this.renderer.extensions.has("KHR_parallel_shader_compile")) {
+          try {
+            for (const tint of warmTint ? [true, false] : [false]) {
+              for (const mesh of pools) this.arrayAppearance.prepare(mesh, true, tint);
+              this.renderer.compile(this.scene, this.camera);
+            }
+          } finally {
+            for (const mesh of pools) this.arrayAppearance.prepare(mesh, false);
+          }
+        }
+        return this.renderer.compileAsync(this.scene, this.camera);
+      } finally {
+        // Do not keep a borrowed target bound across the asynchronous wait.
+        this.renderer.setRenderTarget(target, face, mip);
+      }
+    });
 
     const groups: THREE.Object3D[] = [this.model];
     if (this.covers) groups.push(this.covers.selected, this.covers.array,
@@ -3080,16 +3119,23 @@ export class ArchiveScene {
       const draw = () => {
         this.renderer.shadowMap.needsUpdate = true;
         this.light.shadow.needsUpdate = true;
+        const compose = () => this.composer.render();
         withFrameLights(() => this.instanceShadows.render(this.renderer, this.scene, pools, slots, () =>
-          this.instanceDrawList.render(pools, slots, () => this.composer.render())));
+          this.instanceDrawList.render(pools, slots, () => musicLibrary && this.scenePass.samples === 4 && THREE.REVISION === "183"
+            ? this.arrayAppearance.renderMixedRows(this.renderer, this.instances, compose) : compose())));
       };
       draw();
       if (musicLibrary) {
-        // Warm both coverage variants, including the shadow/normal overrides.
+        // Warm solid shelf and MATRIX variants, including shadow/normal overrides.
         // This is still a single representative slot and never touches Canvas.
+        if (warmTint && this.arrayFade) {
+          for (const mesh of pools) this.arrayAppearance.prepare(mesh, true, true);
+          this.arrayFade.setFrontView(true);
+          draw();
+        }
         for (const mesh of pools) this.arrayAppearance.prepare(mesh, true);
         this.setAuxiliaryCoverage(true);
-        if (this.arrayFade) this.arrayFade.setFrontView(true);
+        if (this.arrayFade) this.arrayFade.enabled = false;
         draw();
       }
     } finally {

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { sameBackFaceCoverage } from "./music-transmission-reuse";
+import { shadingOnly } from "./music-transmission-reuse";
 import type { CaseRect } from "./case-layout";
 import { caseAlbumOcclusionGLSL, caseAlbumOcclusionApplyGLSL } from "./case-album-occlusion";
 import type {
@@ -284,7 +284,7 @@ if(caseTubeTransmission>0.0) {
         .replace("material.thickness = thickness;", "material.thickness = mix(thickness,min(thickness,caseInsetThickness),caseInsetWindow*caseWindowMask);")
         .replace("material.attenuationColor = attenuationColor;", "material.attenuationColor = attenuationColor;\nif(casePatternKind>2.5&&casePatternKind<3.5)material.attenuationColor=max(caseOpticalTint,vec3(.001));"));
     };
-    material.onBeforeCompile = sameBackFaceCoverage(next.wrapped, prior);
+    material.onBeforeCompile = shadingOnly(next.wrapped, prior);
     material.customProgramCacheKey = () => `${priorKey()}-case-optics-v6-${next.features}`;
     patterns.set(material, next);
     state = next;

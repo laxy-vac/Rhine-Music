@@ -3,6 +3,7 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
 import { CopyShader } from "three/addons/shaders/CopyShader.js";
 import { renderWithTransmissionReuse } from "./music-transmission-reuse";
+import type { MusicArrayFadePass } from "./music-array-fade-pass";
 
 /** MSAA belongs on geometry, not on the composer's fullscreen ping-pong passes. */
 export class MusicSceneRenderPass extends RenderPass {
@@ -13,6 +14,7 @@ export class MusicSceneRenderPass extends RenderPass {
   private readonly reuseSupported: boolean;
   private readonly defaultSamples: number;
   private reused = false;
+  arrayFade?: MusicArrayFadePass;
   readonly supportedSamples: number;
   readonly scalarMask: boolean;
 
@@ -47,9 +49,15 @@ export class MusicSceneRenderPass extends RenderPass {
     });
     this.target.texture.name = "MusicSceneMSAA";
     this.copyMaterial = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.clone(CopyShader.uniforms),
+      uniforms: { ...THREE.UniformsUtils.clone(CopyShader.uniforms), restoreAlpha: { value: false } },
       vertexShader: CopyShader.vertexShader,
-      fragmentShader: CopyShader.fragmentShader,
+      fragmentShader: `uniform sampler2D tDiffuse;
+        uniform bool restoreAlpha;
+        varying vec2 vUv;
+        void main() {
+          vec4 texel = texture2D(tDiffuse, vUv);
+          gl_FragColor = restoreAlpha ? vec4(texel.rgb, 1.0) : texel;
+        }`,
       blending: THREE.NoBlending,
       depthTest: false,
       depthWrite: false,
@@ -78,6 +86,7 @@ export class MusicSceneRenderPass extends RenderPass {
   override render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget,
     readBuffer: THREE.WebGLRenderTarget, deltaTime = 0, maskActive = false) {
     this.reused = false;
+    this.arrayFade?.resetCapture();
     if (!this.samples || this.renderToScreen) {
       super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
       return;
@@ -85,13 +94,15 @@ export class MusicSceneRenderPass extends RenderPass {
     let source: THREE.WebGLRenderTarget | undefined;
     if (this.reuseSupported && this.samples === 4 && !maskActive && !this.overrideMaterial &&
         this.clear && !this.clearDepth && this.clearColor === null && this.clearAlpha === null) {
-      source = renderWithTransmissionReuse(renderer, this.scene, this.camera, this.target, readBuffer);
+      const draw = () => renderWithTransmissionReuse(renderer, this.scene, this.camera, this.target, readBuffer);
+      source = this.arrayFade?.enabled ? this.arrayFade.capture(renderer, draw) : draw();
     }
     if (!source) {
       source = this.target;
       super.render(renderer, writeBuffer, source, deltaTime, maskActive);
     }
     this.reused = source !== this.target;
+    this.copyMaterial.uniforms.restoreAlpha.value = this.arrayFade?.hasCapturedMask ?? false;
     // Preserve linear HDR values. OutputPass still owns tone/color conversion.
     this.copyMaterial.uniforms.tDiffuse.value = source.texture;
     renderer.setRenderTarget(readBuffer);

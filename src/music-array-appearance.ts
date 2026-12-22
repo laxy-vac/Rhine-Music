@@ -1,17 +1,18 @@
 import * as THREE from "three";
-import { hasKnownCoverage, sameBackFaceCoverage } from "./music-transmission-reuse";
+import { isShadingOnly, sameBackFaceCoverage } from "./music-transmission-reuse";
 
 type AppearanceShader = Parameters<THREE.Material["onBeforeCompile"]>[0];
 
 type MaterialWrapper = {
   fullCoverage: boolean;
+  tint: boolean;
   hook: THREE.Material["onBeforeCompile"];
   cacheKey: THREE.Material["customProgramCacheKey"];
   originalHook: THREE.Material["onBeforeCompile"];
   originalCacheKeyMethod: THREE.Material["customProgramCacheKey"];
 };
 
-const VERSION = "music-array-appearance-v6";
+const VERSION = "music-array-appearance-v8";
 const VERTEX_DECLARATION_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_DECLARATION_V4";
 const VERTEX_VALUE_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_VALUE_V4";
 const VERTEX_COLOR_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_COLOR_V4";
@@ -21,6 +22,25 @@ const FRAGMENT_MARKER = "MUSIC_ARRAY_APPEARANCE_FRAGMENT_V4";
 // The highest 4x4 Bayer threshold is 15.5 / 16. Leave half a step for
 // attribute rounding and interpolation: a settling spring need not reach 1.
 export const FULL_ROW_ALPHA = 63 / 64;
+// Even the lowest threshold (0.5 / 16) rejects these rows. Leave room for
+// Float32 packing, interpolation and devices using reduced varying precision.
+export const EMPTY_ROW_ALPHA = 1 / 32 - 1 / 1024;
+
+// The R8 mask is quantized before MSAA resolve. Multiples of 1/256, and the
+// averages of four of them, are exact in the scene's half-float alpha channel.
+export const PACKED_ROW_ALPHA = "1.0 - roundEven(vMusicArrayAlphaTint.y * 255.0) / 256.0";
+
+/** Prime glass and broad opaque panels, not dense lettering or small fittings.
+ * The area/triangle heuristic affects cost only, never visibility or detail. */
+function benefitsFromDepth(mesh: THREE.InstancedMesh, material: THREE.MeshPhysicalMaterial): boolean {
+  if (material.transmission > 0) return true;
+  const geometry = mesh.geometry, box = geometry.boundingBox;
+  if (!box) return false;
+  const x = box.max.x - box.min.x, y = box.max.y - box.min.y, z = box.max.z - box.min.z;
+  const area = Math.max(x * y, x * z, y * z);
+  const triangles = (geometry.index?.count ?? geometry.getAttribute("position")?.count ?? Infinity) / 3;
+  return area > 0 && triangles <= 96 * area;
+}
 
 /**
  * Carries per-instance row styling and shares ordered alpha discard with depth
@@ -30,7 +50,8 @@ export class MusicArrayAppearance {
   private readonly pageColor = new THREE.Color();
   private readonly submersionEnabledUniform = { value: 0 };
   private readonly submersionGroundYUniform = { value: 0 };
-  private readonly firstInstance = { value: 0 };
+  private readonly packRowTint = { value: false };
+  private readonly coverageMaterials = new Map<THREE.Side, THREE.MeshBasicMaterial>();
   private readonly wrappers = new WeakMap<THREE.Material, MaterialWrapper>();
   private readonly instanceAttributes = new WeakMap<THREE.InstancedMesh, THREE.InstancedBufferAttribute>();
   private readonly dirtyInstanceAttributes = new WeakSet<THREE.InstancedMesh>();
@@ -57,6 +78,15 @@ export class MusicArrayAppearance {
 
   get backgroundColor() { return this.pageColor; }
 
+  setPackingRowTint(enabled: boolean) { this.packRowTint.value = enabled; }
+
+  supportsRowTint(material: THREE.Material): boolean {
+    const wrapper = this.wrappers.get(material);
+    return !!wrapper?.tint && wrapper.hook === material.onBeforeCompile && wrapper.cacheKey === material.customProgramCacheKey &&
+      (material instanceof THREE.MeshStandardMaterial || material instanceof THREE.MeshBasicMaterial ||
+        material instanceof THREE.MeshLambertMaterial);
+  }
+
   /** Parts in one shell pool are created and retired together. Their logical
    * slot alpha, tint and emergence flag are identical, unlike the shelf feet. */
   bindShellRows(meshes: readonly THREE.InstancedMesh[]) {
@@ -72,7 +102,7 @@ export class MusicArrayAppearance {
     return shared;
   }
 
-  prepare(mesh: THREE.InstancedMesh, fullCoverage = false): void {
+  prepare(mesh: THREE.InstancedMesh, fullCoverage = false, tint = !fullCoverage): void {
     this.ensureInstanceAttribute(mesh);
 
     if (mesh.castShadow && !mesh.customDepthMaterial) {
@@ -82,9 +112,9 @@ export class MusicArrayAppearance {
     }
 
     if (Array.isArray(mesh.material)) {
-      for (const material of mesh.material) this.patchAuxiliary(material, fullCoverage);
+      for (const material of mesh.material) this.patchAuxiliary(material, fullCoverage, tint);
     } else {
-      this.patchAuxiliary(mesh.material, fullCoverage);
+      this.patchAuxiliary(mesh.material, fullCoverage, tint);
     }
   }
 
@@ -111,8 +141,8 @@ export class MusicArrayAppearance {
     if (changed) this.dirtyInstanceAttributes.add(mesh);
   }
 
-  finish(mesh: THREE.InstancedMesh, fullCoverage = false): void {
-    this.prepare(mesh, fullCoverage);
+  finish(mesh: THREE.InstancedMesh, fullCoverage = false, tint = !fullCoverage): void {
+    this.prepare(mesh, fullCoverage, tint);
     if (!this.dirtyInstanceAttributes.delete(mesh)) return;
     const instanceColor = this.instanceAttributes.get(mesh);
     if (instanceColor && mesh.instanceColor === instanceColor) {
@@ -137,62 +167,58 @@ export class MusicArrayAppearance {
     if (changed && mesh.instanceColor) mark(mesh.instanceColor);
   }
 
-  /** A full shelf can fade at both edges. Keep original instance order and
-   * reuse the packed attributes: fade prefix, solid run, optional fade tail.
-   * Only the solid run omits discard, allowing early rejection of hidden glass. */
+  private coverageMaterial(side: THREE.Side): THREE.MeshBasicMaterial {
+    let material = this.coverageMaterials.get(side);
+    if (!material) {
+      material = new THREE.MeshBasicMaterial({ side, colorWrite: false, blending: THREE.NoBlending });
+      this.patchAuxiliary(material);
+      this.coverageMaterials.set(side, material);
+    }
+    return material;
+  }
+
+  /** Prime depth per draw, not for the whole scene: Three needs the actual
+   * intermediate colours for refraction. Repeating the same row test in the
+   * colour draw also preserves holes where another surface ties at this depth. */
   renderMixedRows(renderer: THREE.WebGLRenderer, meshes: readonly THREE.InstancedMesh[], render: () => void): void {
-    const splits = new Map<THREE.Object3D, { mesh: THREE.InstancedMesh; wrapper: MaterialWrapper; prefix: number; end: number }>();
+    if (renderer.capabilities.logarithmicDepthBuffer || renderer.capabilities.reversedDepthBuffer) return render();
+    const primed = new Map<THREE.Object3D, THREE.MeshPhysicalMaterial>();
     for (const mesh of meshes) {
       const material = mesh.material, color = mesh.instanceColor;
-      if (!mesh.visible || !color || color.meshPerAttribute !== 1 || mesh.count > color.count ||
+      if (!mesh.visible || !mesh.count || !color || color.meshPerAttribute !== 1 || mesh.count > color.count ||
           !(material instanceof THREE.MeshPhysicalMaterial) || !material.visible || material.transparent ||
-          !material.depthWrite || !material.depthTest || material.alphaTest || material.alphaHash ||
+          !material.depthWrite || !material.depthTest || material.depthFunc !== THREE.LessEqualDepth ||
+          !material.colorWrite || material.alphaTest || material.alphaHash || material.alphaToCoverage ||
+          material.stencilWrite || material.polygonOffset || material.displacementMap || material.wireframe ||
+          material.clippingPlanes?.length || mesh.morphTexture || material.precision != null ||
+          (material.blending !== THREE.NormalBlending && material.blending !== THREE.NoBlending) ||
           mesh.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender ||
-          material.onBeforeRender !== THREE.Material.prototype.onBeforeRender || !hasKnownCoverage(material)) continue;
+          material.onBeforeRender !== THREE.Material.prototype.onBeforeRender) continue;
       const wrapper = this.wrappers.get(material);
       if (!wrapper || wrapper.fullCoverage || wrapper.hook !== material.onBeforeCompile ||
-          wrapper.cacheKey !== material.customProgramCacheKey) continue;
-      let prefix = 0;
-      while (prefix < mesh.count && color.getX(prefix) < 1 + FULL_ROW_ALPHA) prefix++;
-      if (prefix === mesh.count) continue;
-      let end = prefix;
-      while (end < mesh.count && color.getX(end) >= 1 + FULL_ROW_ALPHA) end++;
-      if (end === prefix || end - prefix === mesh.count) continue;
-      // Keep irregular coverage patterns on the unsplit path.
-      let tail = end;
-      while (tail < mesh.count && color.getX(tail) < 1 + FULL_ROW_ALPHA) tail++;
-      if (tail === mesh.count) splits.set(mesh, { mesh, wrapper, prefix, end });
+          wrapper.cacheKey !== material.customProgramCacheKey || !isShadingOnly(wrapper.originalHook) ||
+          !benefitsFromDepth(mesh, material)) continue;
+      primed.set(mesh, material);
     }
-    if (!splits.size) return render();
+    if (!primed.size) return render();
 
-    // Only split the original colour draw, never an override or shadow copy.
     const direct = renderer.renderBufferDirect;
     renderer.renderBufferDirect = (camera, scene, geometry, material, object, group) => {
-      const split = splits.get(object);
-      if (!split || material !== split.mesh.material)
+      // Never prime shadow copies, override passes or a non-MSAA destination.
+      const target = renderer.getRenderTarget();
+      if (primed.get(object) !== material || !target?.depthBuffer || target.samples !== 4)
         return direct.call(renderer, camera, scene, geometry, material, object, group);
-      const { mesh, prefix, end, wrapper } = split, count = mesh.count;
+      // Double-sided glass is first drawn back-only. Match the side at the
+      // actual call site, rather than the one we saw while collecting the pool.
+      direct.call(renderer, camera, scene, geometry, this.coverageMaterial(material.side), object, group);
+      const write = material.depthWrite, func = material.depthFunc;
       try {
-        if (prefix) {
-          mesh.count = prefix;
-          direct.call(renderer, camera, scene, geometry, material, object, group);
-        }
-        mesh.count = end;
-        wrapper.fullCoverage = true;
-        material.needsUpdate = true;
+        material.depthWrite = false;
+        material.depthFunc = THREE.EqualDepth;
         direct.call(renderer, camera, scene, geometry, material, object, group);
-        if (end < count) {
-          mesh.count = count;
-          wrapper.fullCoverage = false;
-          this.firstInstance.value = end;
-          material.needsUpdate = true;
-          direct.call(renderer, camera, scene, geometry, material, object, group);
-        }
       } finally {
-        this.firstInstance.value = 0;
-        mesh.count = count;
-        wrapper.fullCoverage = false;
-        material.needsUpdate = true;
+        material.depthWrite = write;
+        material.depthFunc = func;
       }
     };
     try { render(); }
@@ -208,15 +234,16 @@ export class MusicArrayAppearance {
     this.instanceAttributes.delete(mesh);
   }
 
-  patchAuxiliary(material: THREE.Material, fullCoverage = false): void {
+  patchAuxiliary(material: THREE.Material, fullCoverage = false, tint = !fullCoverage): void {
     const previous = this.wrappers.get(material);
     if (
       previous &&
       material.onBeforeCompile === previous.hook &&
       material.customProgramCacheKey === previous.cacheKey
     ) {
-      if (previous.fullCoverage !== fullCoverage) {
+      if (previous.fullCoverage !== fullCoverage || previous.tint !== tint) {
         previous.fullCoverage = fullCoverage;
+        previous.tint = tint;
         material.needsUpdate = true;
       }
       return;
@@ -227,28 +254,24 @@ export class MusicArrayAppearance {
     const originalCacheKey = originalCacheKeyMethod.bind(material);
     const hook: THREE.Material["onBeforeCompile"] = (shader, renderer) => {
       originalHook.call(material, shader, renderer);
-      this.patchShader(shader, wrapper.fullCoverage);
-      // Three keeps a single uniform table per material, even when switching
-      // between already compiled programs. Both variants must publish the offset.
-      if (material instanceof THREE.MeshPhysicalMaterial) shader.uniforms.musicFirstInstance = this.firstInstance;
-      if (wrapper.fullCoverage && material instanceof THREE.MeshPhysicalMaterial) {
-        shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", `#include <project_vertex>
-          #ifdef USE_INSTANCING_COLOR
-            if (instanceColor.r < ${1 + FULL_ROW_ALPHA}) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-          #endif`);
-      } else if (material instanceof THREE.MeshPhysicalMaterial) {
-        // WebGL2 has no base-instance parameter. Clip the already drawn prefix
-        // before rasterization instead of repacking or renumbering the slots.
-        shader.vertexShader = "uniform int musicFirstInstance;\n" + shader.vertexShader.replace(
-          "#include <project_vertex>", `#include <project_vertex>
-          #ifdef USE_INSTANCING_COLOR
-            if (gl_InstanceID < musicFirstInstance) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-          #endif`);
+      this.patchShader(shader, wrapper.fullCoverage, wrapper.tint);
+      // Three shares the last uniform table among a material's cached variants.
+      // Keep the binding even in MATRIX, but compile out its tint varying/math.
+      shader.uniforms.musicPackRowTint = this.packRowTint;
+      if (material.colorWrite && !material.transparent && this.supportsRowTint(material) &&
+          shader.vertexShader.includes(VERTEX_VALUE_MARKER) && shader.fragmentShader.includes("#include <opaque_fragment>") &&
+          (wrapper.fullCoverage || shader.fragmentShader.includes(FRAGMENT_MARKER))) {
+        shader.fragmentShader = "uniform bool musicPackRowTint;\n" +
+          (wrapper.fullCoverage ? "varying vec2 vMusicArrayAlphaTint;\n" : "") +
+          shader.fragmentShader.replace("#include <opaque_fragment>", `#include <opaque_fragment>
+            #ifdef OPAQUE
+              if (musicPackRowTint) gl_FragColor.a = ${PACKED_ROW_ALPHA};
+            #endif`);
       }
     };
     const cacheKey: THREE.Material["customProgramCacheKey"] = () =>
-      `${originalCacheKey()}-${VERSION}${wrapper.fullCoverage ? "-full" : ""}`;
-    const wrapper: MaterialWrapper = { fullCoverage, hook, cacheKey, originalHook, originalCacheKeyMethod };
+      `${originalCacheKey()}-${VERSION}${wrapper.fullCoverage ? "-full" : ""}${wrapper.tint ? "-tint" : ""}`;
+    const wrapper: MaterialWrapper = { fullCoverage, tint, hook, cacheKey, originalHook, originalCacheKeyMethod };
 
     material.onBeforeCompile = sameBackFaceCoverage(hook, originalHook);
     material.customProgramCacheKey = cacheKey;
@@ -274,6 +297,8 @@ export class MusicArrayAppearance {
   }
 
   dispose(): void {
+    for (const material of this.coverageMaterials.values()) material.dispose();
+    this.coverageMaterials.clear();
     if (this.depthMaterial) {
       for (const mesh of this.assignedDepthMeshes) {
         if (mesh.customDepthMaterial === this.depthMaterial) {
@@ -314,7 +339,7 @@ export class MusicArrayAppearance {
     return this.depthMaterial;
   }
 
-  private patchShader(shader: AppearanceShader, fullCoverage: boolean): void {
+  private patchShader(shader: AppearanceShader, fullCoverage: boolean, tint: boolean): void {
     shader.uniforms.uMusicArraySubmersionEnabled = this.submersionEnabledUniform;
     shader.uniforms.uMusicArrayGroundY = this.submersionGroundYUniform;
 
@@ -352,11 +377,16 @@ export class MusicArrayAppearance {
       );
     }
 
-    // Omit discard at compile time only on fully covered passes. A shared
-    // normal or depth pass needs the same guarantee across all its batches.
-    // The fade mask always keeps the original tests and tint varyings.
-    // Keep the vertex colour correction and the material's own clipping intact.
-    if (fullCoverage) return;
+    // The compact draw list excludes empty rows. If an unsupported attribute
+    // requires the logical pool instead, its empty instances must stay clipped.
+    if (fullCoverage) {
+      if (!tint) return;
+      shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", `#include <project_vertex>
+        #ifdef USE_INSTANCING_COLOR
+          if (instanceColor.r <= ${1 + EMPTY_ROW_ALPHA}) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        #endif`);
+      return;
+    }
     const fragmentShader = shader.fragmentShader;
     if (
       fragmentShader.includes(FRAGMENT_MARKER) ||

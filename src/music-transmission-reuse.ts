@@ -3,6 +3,7 @@ import type { RenderItem } from "three";
 
 type CompileHook = THREE.Material["onBeforeCompile"];
 const coverageHooks = new WeakSet<CompileHook>([THREE.Material.prototype.onBeforeCompile]);
+const shadingHooks = new WeakSet<CompileHook>([THREE.Material.prototype.onBeforeCompile]);
 type DrawHook = THREE.Object3D["onBeforeRender"];
 const repeatableHooks = new WeakSet<DrawHook>([THREE.Object3D.prototype.onBeforeRender]);
 
@@ -15,6 +16,17 @@ export function sameBackFaceCoverage(hook: CompileHook, previous = THREE.Materia
 
 export function hasKnownCoverage(material: THREE.Material): boolean {
   return coverageHooks.has(material.onBeforeCompile);
+}
+
+/** Stronger than back-face equivalence: only lighting/colour may change. A
+ * plain material must produce the same positions, depths and covered samples. */
+export function shadingOnly(hook: CompileHook, previous = THREE.Material.prototype.onBeforeCompile): CompileHook {
+  if (shadingHooks.has(previous)) shadingHooks.add(hook);
+  return sameBackFaceCoverage(hook, previous);
+}
+
+export function isShadingOnly(hook: CompileHook): boolean {
+  return shadingHooks.has(hook);
 }
 
 /** Only opt in callbacks that need not run again for the same camera and pose. */
