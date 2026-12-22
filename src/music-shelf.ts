@@ -152,10 +152,10 @@ export class MusicShelf {
     }
   }
 
-  finish() {
+  finish(activeSlots = this.slotCapacity) {
     for (const part of this.parts) {
-      part.mesh.instanceMatrix.needsUpdate = true;
-      this.appearance.finish(part.mesh);
+      part.mesh.count = part.offsets.length === 1 ? activeSlots : part.mesh.instanceMatrix.count;
+      this.appearance.finishRack(part.mesh);
     }
   }
 

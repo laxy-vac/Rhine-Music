@@ -132,7 +132,7 @@ function copyPackedAttribute(
   slots: readonly number[],
 ): void {
   const itemSize = source.itemSize;
-  let changed = false;
+  let start = Infinity, end = 0;
   for (let drawIndex = 0; drawIndex < slots.length; drawIndex += 1) {
     const sourceOffset = slots[drawIndex] * itemSize;
     const destinationOffset = drawIndex * itemSize;
@@ -141,17 +141,21 @@ function copyPackedAttribute(
       const value = source.array[sourceOffset + component];
       if (!Object.is(packed.array[destination], value)) {
         packed.array[destination] = value;
-        changed = true;
+        start = Math.min(start, destination);
+        end = destination + 1;
       }
     }
   }
-  if (!changed) return;
+  if (!end) return;
 
-  let mergedEnd = slots.length * itemSize;
-  for (const range of packed.updateRanges)
-    mergedEnd = Math.max(mergedEnd, range.start + range.count);
+  // Attribute updates can outlive a culled draw. Preserve both ends of any
+  // pending range, including changes beyond this frame's compact count.
+  for (const range of packed.updateRanges) {
+    start = Math.min(start, range.start);
+    end = Math.max(end, range.start + range.count);
+  }
   packed.clearUpdateRanges();
-  if (mergedEnd > 0) packed.addUpdateRange(0, mergedEnd);
+  packed.addUpdateRange(start, end - start);
   packed.needsUpdate = true;
 }
 
@@ -203,6 +207,10 @@ export class MusicInstanceDrawList {
       return;
     }
     const restore: MeshRestoreState[] = [];
+    // Match by source identity AND ordered slot sequence, never by count alone.
+    // Only borrow another mesh's packed attribute during this synchronous draw;
+    // each geometry retains its own disposal sentinels and fallback buffers.
+    const shared = new Map<InstanceAttribute, { slots: readonly number[]; buffers: MeshBuffers }>();
     this.rendering = true;
     try {
       for (const mesh of uniqueMeshes) {
@@ -229,17 +237,29 @@ export class MusicInstanceDrawList {
         const buffers = this.getBuffers(mesh);
         if (!buffers?.supported || !buffers.drawGeometry || !buffers.packedMatrix) continue;
 
-        copyPackedAttribute(buffers.sourceMatrix, buffers.packedMatrix, meshSlots);
-        if (buffers.sourceColor && buffers.packedColor)
-          copyPackedAttribute(buffers.sourceColor, buffers.packedColor, meshSlots);
+        const common = shared.get(buffers.sourceMatrix);
+        let matrix = buffers.packedMatrix, color = buffers.packedColor;
+        if (common && (meshSlots === common.slots || (meshSlots.length === common.slots.length &&
+            meshSlots.every((slot, index) => slot === common.slots[index])))) {
+          matrix = common.buffers.packedMatrix!;
+          if (buffers.sourceColor === common.buffers.sourceColor) color = common.buffers.packedColor;
+        } else {
+          copyPackedAttribute(buffers.sourceMatrix, matrix, meshSlots);
+          // A callback may return a mutable scratch list for the next mesh.
+          if (!common) shared.set(buffers.sourceMatrix, {
+            slots: typeof slots === "function" ? meshSlots.slice() : meshSlots, buffers,
+          });
+        }
+        if (buffers.sourceColor && color && color === buffers.packedColor)
+          copyPackedAttribute(buffers.sourceColor, color, meshSlots);
         if (buffers.sourcePreviousMatrix && buffers.packedPreviousMatrix)
           copyPackedAttribute(buffers.sourcePreviousMatrix, buffers.packedPreviousMatrix, meshSlots);
         for (const attribute of buffers.geometryAttributes)
           copyPackedAttribute(attribute.source, attribute.packed, meshSlots);
 
         mesh.geometry = buffers.drawGeometry;
-        mesh.instanceMatrix = buffers.packedMatrix;
-        mesh.instanceColor = buffers.packedColor ?? null;
+        mesh.instanceMatrix = matrix;
+        mesh.instanceColor = color ?? null;
         const meshWithPrevious = mesh as MeshWithPreviousMatrix;
         if (buffers.packedPreviousMatrix) meshWithPrevious.previousInstanceMatrix = buffers.packedPreviousMatrix;
         mesh.count = meshSlots.length;

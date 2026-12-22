@@ -11,7 +11,7 @@ type MaterialWrapper = {
   originalCacheKeyMethod: THREE.Material["customProgramCacheKey"];
 };
 
-const VERSION = "music-array-appearance-v5";
+const VERSION = "music-array-appearance-v6";
 const VERTEX_DECLARATION_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_DECLARATION_V4";
 const VERTEX_VALUE_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_VALUE_V4";
 const VERTEX_COLOR_MARKER = "MUSIC_ARRAY_APPEARANCE_VERTEX_COLOR_V4";
@@ -30,6 +30,7 @@ export class MusicArrayAppearance {
   private readonly pageColor = new THREE.Color();
   private readonly submersionEnabledUniform = { value: 0 };
   private readonly submersionGroundYUniform = { value: 0 };
+  private readonly firstInstance = { value: 0 };
   private readonly wrappers = new WeakMap<THREE.Material, MaterialWrapper>();
   private readonly instanceAttributes = new WeakMap<THREE.InstancedMesh, THREE.InstancedBufferAttribute>();
   private readonly dirtyInstanceAttributes = new WeakSet<THREE.InstancedMesh>();
@@ -55,6 +56,21 @@ export class MusicArrayAppearance {
   }
 
   get backgroundColor() { return this.pageColor; }
+
+  /** Parts in one shell pool are created and retired together. Their logical
+   * slot alpha, tint and emergence flag are identical, unlike the shelf feet. */
+  bindShellRows(meshes: readonly THREE.InstancedMesh[]) {
+    const first = meshes[0];
+    if (!first) return;
+    const shared = this.ensureInstanceAttribute(first);
+    for (let i = 1; i < meshes.length; i++) {
+      const mesh = meshes[i];
+      if (mesh.instanceMatrix.count !== shared.count || mesh.instanceColor === shared) continue;
+      mesh.instanceColor = shared;
+      this.instanceAttributes.set(mesh, shared);
+    }
+    return shared;
+  }
 
   prepare(mesh: THREE.InstancedMesh, fullCoverage = false): void {
     this.ensureInstanceAttribute(mesh);
@@ -104,12 +120,28 @@ export class MusicArrayAppearance {
     }
   }
 
-  /** On a moving shelf the nearest row can be fading while every later row is
-   * solid. Preserve draw order and the packed buffers: draw the fading prefix
-   * normally, then clip that prefix in the solid program's vertex stage. The
-   * second draw can reject occluded glass before expensive fragment shading. */
+  /** A lane pool reserves enough room for the largest layout, but only its
+   * active prefix is rewritten. A hidden draw can leave an older range pending. */
+  finishRack(mesh: THREE.InstancedMesh): void {
+    const changed = this.dirtyInstanceAttributes.has(mesh);
+    this.finish(mesh);
+    if (!mesh.count) return;
+    const mark = (attribute: THREE.InstancedBufferAttribute) => {
+      let end = mesh.count * attribute.itemSize;
+      for (const range of attribute.updateRanges) end = Math.max(end, range.start + range.count);
+      attribute.clearUpdateRanges();
+      attribute.addUpdateRange(0, end);
+    };
+    mark(mesh.instanceMatrix);
+    mesh.instanceMatrix.needsUpdate = true;
+    if (changed && mesh.instanceColor) mark(mesh.instanceColor);
+  }
+
+  /** A full shelf can fade at both edges. Keep original instance order and
+   * reuse the packed attributes: fade prefix, solid run, optional fade tail.
+   * Only the solid run omits discard, allowing early rejection of hidden glass. */
   renderMixedRows(renderer: THREE.WebGLRenderer, meshes: readonly THREE.InstancedMesh[], render: () => void): void {
-    const splits = new Map<THREE.Object3D, { mesh: THREE.InstancedMesh; wrapper: MaterialWrapper; prefix: number }>();
+    const splits = new Map<THREE.Object3D, { mesh: THREE.InstancedMesh; wrapper: MaterialWrapper; prefix: number; end: number }>();
     for (const mesh of meshes) {
       const material = mesh.material, color = mesh.instanceColor;
       if (!mesh.visible || !color || color.meshPerAttribute !== 1 || mesh.count > color.count ||
@@ -122,10 +154,14 @@ export class MusicArrayAppearance {
           wrapper.cacheKey !== material.customProgramCacheKey) continue;
       let prefix = 0;
       while (prefix < mesh.count && color.getX(prefix) < 1 + FULL_ROW_ALPHA) prefix++;
-      if (!prefix || prefix === mesh.count) continue;
+      if (prefix === mesh.count) continue;
       let end = prefix;
       while (end < mesh.count && color.getX(end) >= 1 + FULL_ROW_ALPHA) end++;
-      if (end === mesh.count) splits.set(mesh, { mesh, wrapper, prefix });
+      if (end === prefix || end - prefix === mesh.count) continue;
+      // Keep irregular coverage patterns on the unsplit path.
+      let tail = end;
+      while (tail < mesh.count && color.getX(tail) < 1 + FULL_ROW_ALPHA) tail++;
+      if (tail === mesh.count) splits.set(mesh, { mesh, wrapper, prefix, end });
     }
     if (!splits.size) return render();
 
@@ -135,15 +171,25 @@ export class MusicArrayAppearance {
       const split = splits.get(object);
       if (!split || material !== split.mesh.material)
         return direct.call(renderer, camera, scene, geometry, material, object, group);
-      const { mesh, prefix, wrapper } = split, count = mesh.count;
+      const { mesh, prefix, end, wrapper } = split, count = mesh.count;
       try {
-        mesh.count = prefix;
-        direct.call(renderer, camera, scene, geometry, material, object, group);
-        mesh.count = count;
+        if (prefix) {
+          mesh.count = prefix;
+          direct.call(renderer, camera, scene, geometry, material, object, group);
+        }
+        mesh.count = end;
         wrapper.fullCoverage = true;
         material.needsUpdate = true;
         direct.call(renderer, camera, scene, geometry, material, object, group);
+        if (end < count) {
+          mesh.count = count;
+          wrapper.fullCoverage = false;
+          this.firstInstance.value = end;
+          material.needsUpdate = true;
+          direct.call(renderer, camera, scene, geometry, material, object, group);
+        }
       } finally {
+        this.firstInstance.value = 0;
         mesh.count = count;
         wrapper.fullCoverage = false;
         material.needsUpdate = true;
@@ -182,10 +228,21 @@ export class MusicArrayAppearance {
     const hook: THREE.Material["onBeforeCompile"] = (shader, renderer) => {
       originalHook.call(material, shader, renderer);
       this.patchShader(shader, wrapper.fullCoverage);
+      // Three keeps a single uniform table per material, even when switching
+      // between already compiled programs. Both variants must publish the offset.
+      if (material instanceof THREE.MeshPhysicalMaterial) shader.uniforms.musicFirstInstance = this.firstInstance;
       if (wrapper.fullCoverage && material instanceof THREE.MeshPhysicalMaterial) {
         shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", `#include <project_vertex>
           #ifdef USE_INSTANCING_COLOR
             if (instanceColor.r < ${1 + FULL_ROW_ALPHA}) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          #endif`);
+      } else if (material instanceof THREE.MeshPhysicalMaterial) {
+        // WebGL2 has no base-instance parameter. Clip the already drawn prefix
+        // before rasterization instead of repacking or renumbering the slots.
+        shader.vertexShader = "uniform int musicFirstInstance;\n" + shader.vertexShader.replace(
+          "#include <project_vertex>", `#include <project_vertex>
+          #ifdef USE_INSTANCING_COLOR
+            if (gl_InstanceID < musicFirstInstance) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           #endif`);
       }
     };

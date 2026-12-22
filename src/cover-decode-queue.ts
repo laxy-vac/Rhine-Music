@@ -1,0 +1,136 @@
+/** Full-size sources exist only for the duration of the paint callback. */
+export type CoverSource = {
+  source: HTMLImageElement | ImageBitmap | HTMLCanvasElement;
+  width: number;
+  height: number;
+};
+
+type Priority = "tile" | "nearby" | "selected";
+type Job<T> = {
+  url: string;
+  priority: Priority;
+  complete: (image: CoverSource | undefined, full: boolean) => T | undefined;
+  result: Promise<T | undefined>;
+  resolve: (value: T | undefined) => void;
+  controller?: AbortController;
+};
+
+const parallel = 6;
+
+async function openSource(url: string, signal: AbortSignal): Promise<CoverSource> {
+  // Let Chromium decode local library bytes asynchronously. Cross-origin,
+  // data and non-HTTP sources retain the existing anonymous Image semantics.
+  const address = new URL(url, document.baseURI);
+  let fallback: Blob | undefined;
+  if (typeof createImageBitmap === "function" && address.origin === location.origin &&
+      (address.protocol === "http:" || address.protocol === "https:")) {
+    const response = await fetch(address, { signal, mode: "cors" });
+    if (!response.ok) throw new Error(`Artwork HTTP ${response.status}`);
+    const blob = await response.blob();
+    if (!signal.aborted) {
+      try {
+        const source = await createImageBitmap(blob);
+        return { source, width: source.width, height: source.height };
+      } catch {
+        // Some formats (notably SVG) are supported only by the image loader.
+        fallback = blob;
+      }
+    }
+  }
+  signal.throwIfAborted();
+  const source = new Image();
+  source.crossOrigin = "anonymous";
+  const objectUrl = fallback && URL.createObjectURL(fallback);
+  const stop = () => { source.src = ""; };
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    source.src = objectUrl ?? url;
+    await source.decode();
+    return { source, width: source.naturalWidth, height: source.naturalHeight };
+  } finally {
+    signal.removeEventListener("abort", stop);
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/** Coalesce by URL and reserve one decoder for selection/navigation. Never
+ * queue an entire window of full-size artwork in the browser's image cache. */
+export class CoverDecodeQueue<T> {
+  private readonly jobs = new Map<string, Job<T>>();
+  private readonly waiting = { selected: new Set<Job<T>>(), nearby: new Set<Job<T>>(), tile: new Set<Job<T>>() };
+  private active = 0;
+
+  get size() { return this.jobs.size; }
+  has(url: string) { return this.jobs.has(url); }
+
+  request(url: string, priority: Priority, complete: Job<T>["complete"]): Promise<T | undefined> {
+    const previous = this.jobs.get(url);
+    if (previous) {
+      if (previous.priority !== priority && (previous.priority === "tile" || priority === "selected")) {
+        if (!previous.controller) {
+          this.waiting[previous.priority].delete(previous);
+          this.waiting[priority].add(previous);
+        }
+        previous.priority = priority;
+        this.pump();
+      }
+      return previous.result;
+    }
+    let resolve!: Job<T>["resolve"];
+    const result = new Promise<T | undefined>(done => { resolve = done; });
+    const job = { url, priority, complete, result, resolve };
+    this.jobs.set(url, job);
+    this.waiting[priority].add(job);
+    this.pump();
+    return result;
+  }
+
+  cancelTile(url: string): void {
+    const job = this.jobs.get(url);
+    if (!job || job.priority !== "tile" || job.controller) return;
+    this.waiting.tile.delete(job);
+    this.jobs.delete(url);
+    job.resolve(undefined);
+  }
+
+  clear(): void {
+    for (const job of this.jobs.values()) {
+      job.controller?.abort();
+      job.resolve(undefined);
+    }
+    for (const queue of Object.values(this.waiting)) queue.clear();
+    this.jobs.clear();
+  }
+
+  private pump(): void {
+    while (this.active < parallel) {
+      const job = this.waiting.selected.values().next().value ?? this.waiting.nearby.values().next().value ??
+        (this.active < parallel - 1 ? this.waiting.tile.values().next().value : undefined);
+      if (!job) return;
+      this.waiting[job.priority].delete(job);
+      this.active++;
+      void this.run(job);
+    }
+  }
+
+  private async run(job: Job<T>): Promise<void> {
+    const controller = job.controller = new AbortController();
+    const image = await openSource(job.url, controller.signal).catch(() => undefined);
+    let value: T | undefined;
+    try {
+      if (!controller.signal.aborted) value = job.complete(image, job.priority !== "tile");
+    } catch (error) {
+      // Rendering a decoded but unsupported image must not strand a pending
+      // selection or leave the queue with a permanently occupied worker.
+      console.warn("Unable to draw album artwork", error instanceof Error ? error.name : "unknown");
+      if (!controller.signal.aborted) job.complete(undefined, false);
+    } finally {
+      if (image?.source instanceof HTMLImageElement) image.source.src = "";
+      else if (image && "close" in image.source) image.source.close();
+      if (this.jobs.get(job.url) === job) this.jobs.delete(job.url);
+      job.resolve(value);
+      this.active--;
+      this.pump();
+    }
+  }
+}

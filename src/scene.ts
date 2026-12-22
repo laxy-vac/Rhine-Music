@@ -1949,6 +1949,10 @@ export class ArchiveScene {
     this.arrayAppearance.setBackground(this.scene.background as THREE.Color);
     if (this.arrayFade) {
       this.arrayFade.enabled = localArray || this.layoutTransition.active;
+      const transforms = activeCaseAppearance(this.caseSettings).transforms;
+      this.arrayFade.setFrontView(localArray && !this.layoutTransition.active && shelfIntroTime === undefined &&
+        !this.targetDetail && this.detail < .001 && this.rotation === 0 && !this.outgoing.some(o => o.returnY !== null) &&
+        (!transforms || !Object.keys(transforms).length));
       this.arrayFade.setBackground(this.arrayAppearance.backgroundColor);
     }
     const previewLift = musicLibrary ? localArray ? ARRAY_SELECTED_EXTRA_LIFT : MUSIC_PREVIEW_LIFT : 0.4;
@@ -2352,6 +2356,7 @@ export class ArchiveScene {
       this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge,
     ].filter((mesh): mesh is THREE.InstancedMesh => !!mesh)) : undefined;
     this.drawSlots.length = 0;
+    const shellRows = musicLibrary ? this.arrayAppearance.bindShellRows(this.instances) : undefined;
     // Every instance of a material shares its shader. A single fading row or
     // a flight that can cross the floor requires the original coverage test.
     let fullCoverage = musicLibrary && !this.layoutTransition.active;
@@ -2361,7 +2366,8 @@ export class ArchiveScene {
       const rowAppearance = this.layoutTransition.active
         ? this.layoutTransition.appearance(this.cells[i], laneAppearance(lane)) : laneAppearance(lane);
       const emerging = this.layoutTransition.active && this.layoutTransition.isExtra(this.cells[i]);
-      if (this.recordAtCell(this.cells[i]) >= 0) lastRenderable = i;
+      const recordIndex = this.recordAtCell(this.cells[i]);
+      if (recordIndex >= 0) lastRenderable = i;
       const slope = localArray ? 0 : (field(row + 0.5, lane) - field(row - 0.5, lane)) * Math.sign(spacing.row);
       this.dummy.position.set(
         p.x - trackX,
@@ -2372,7 +2378,7 @@ export class ArchiveScene {
       this.dummy.scale.setScalar(
         (!this.layoutTransition.active && rowAppearance.alpha < .0001) ||
           (this.layoutTransition.active ? this.layoutTransition.isSelected(this.cells[i]) : hidden.has(cellKey(this.cells[i]))) ||
-          (this.catalogView && this.recordAtCell(this.cells[i]) < 0) ||
+          (this.catalogView && recordIndex < 0) ||
           (!musicIntro && (cinematic || !this.looping) && i >= (musicLibrary ? 5 * this.poolRows : 160))
           ? 0
           : 1,
@@ -2397,10 +2403,11 @@ export class ArchiveScene {
         this.caseHitProxy.setMatrixAt(i, this.dummy.matrix);
       for (const inst of this.instances) {
         if (inst.instanceMatrix !== sharedInstanceMatrix) inst.setMatrixAt(i, this.dummy.matrix);
-        this.arrayAppearance.write(inst, i, rowAppearance.alpha, rowAppearance.tint, emerging);
+        if (inst === this.instances[0] || inst.instanceColor !== shellRows)
+          this.arrayAppearance.write(inst, i, rowAppearance.alpha, rowAppearance.tint, emerging);
         if (inst.userData.hiResRail) {
           const flags = inst.geometry.getAttribute("hiResAlbum") as THREE.InstancedBufferAttribute;
-          const hiRes = this.hiResAlbums[this.recordAtCell(this.cells[i])] ? 1 : 0;
+          const hiRes = this.hiResAlbums[recordIndex] ? 1 : 0;
           if (flags.getX(i) !== hiRes) { flags.setX(i, hiRes); flags.needsUpdate = true; }
         }
       }
@@ -2409,15 +2416,14 @@ export class ArchiveScene {
         if (this.covers.arrayInsert.instanceMatrix !== sharedInstanceMatrix) this.covers.arrayInsert.setMatrixAt(i, this.dummy.matrix);
         this.arrayAppearance.write(this.covers.array, i, rowAppearance.alpha, rowAppearance.tint, emerging);
         this.arrayAppearance.write(this.covers.arrayInsert, i, rowAppearance.alpha, rowAppearance.tint, emerging);
-        this.covers.setSlot(i, records[this.recordAtCell(this.cells[i])]);
+        this.covers.setSlot(i, records[recordIndex]);
         if (this.rhineInfo) {
-          const index = this.recordAtCell(this.cells[i]);
           if (this.rhineInfo.arrayLabel.instanceMatrix !== sharedInstanceMatrix) this.rhineInfo.arrayLabel.setMatrixAt(i, this.dummy.matrix);
           this.arrayAppearance.write(this.rhineInfo.arrayLabel, i, rowAppearance.alpha, rowAppearance.tint, emerging);
           this.arrayAppearance.write(this.rhineInfo.arrayBadge, i, rowAppearance.alpha, rowAppearance.tint, emerging);
           if (this.rhineInfo.arrayBadge.visible && this.rhineInfo.arrayBadge.instanceMatrix !== sharedInstanceMatrix)
             this.rhineInfo.arrayBadge.setMatrixAt(i, this.dummy.matrix);
-          this.rhineInfo.setSlot(i, records[index], index >= 0 ? index : undefined);
+          this.rhineInfo.setSlot(i, records[recordIndex], recordIndex >= 0 ? recordIndex : undefined);
         }
       }
     }
@@ -2814,14 +2820,16 @@ export class ArchiveScene {
     const shelfBottom = MUSIC_ARRAY_VIEW.floorY + this.caseLayout.bounds.min[1];
     this.floor.position.y = this.shelfView ? shelfBottom - MUSIC_SHELF_VIEW.floorDrop : -4.63;
     if (this.layoutTransition.active) this.floor.position.y = this.layoutTransition.groundY;
+    const shelfCount = this.shelfView ? getMusicCatalogShelves().length : 0;
     const shelfFrame: MusicSceneResourceUpdate = {
       shelf: this.shelfView,
       slots: this.shelfView ? rackCells.map(cell => {
         const position = this.cellPosition(cell);
+        const appearance = laneAppearance(cell.lane);
         return { x: position.x - trackX + this.caseLayout.center.x, y: shelfBottom,
         z: position.z + entryZ + railAt(cell.lane) + this.caseLayout.center.z,
-        ...laneAppearance(cell.lane), visible: cell.lane >= 0 && laneAppearance(cell.lane).alpha >= .0001 &&
-          cell.lane < getMusicCatalogShelves().length && cell.row >= MUSIC_ARRAY_VIEW.firstRow &&
+        ...appearance, visible: cell.lane >= 0 && appearance.alpha >= .0001 &&
+          cell.lane < shelfCount && cell.row >= MUSIC_ARRAY_VIEW.firstRow &&
           cell.row < MUSIC_ARRAY_VIEW.firstRow + MUSIC_SHELF_VIEW.slots,
         row: cell.row - MUSIC_ARRAY_VIEW.firstRow, lane: cell.lane, assembly: slotFrames.get(cellKey(cell)) }; })
         : [],
@@ -3027,6 +3035,7 @@ export class ArchiveScene {
     this.instanceTransforms.bind([...this.instances, this.caseHitProxy,
       this.covers?.array, this.covers?.arrayInsert, this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge]
       .filter((mesh): mesh is THREE.InstancedMesh => !!mesh));
+    if (musicLibrary) this.arrayAppearance.bindShellRows(this.instances);
     this.scene.traverse(object => {
       if (object instanceof THREE.InstancedMesh) this.arrayAppearance.prepare(object);
     });
@@ -3047,6 +3056,7 @@ export class ArchiveScene {
     });
     const target = this.renderer.getRenderTarget(), face = this.renderer.getActiveCubeFace(), mip = this.renderer.getActiveMipmapLevel();
     const output = this.composer.renderToScreen, fade = this.arrayFade?.enabled;
+    const frontView = this.arrayFade?.frontView;
     const shadowAuto = this.renderer.shadowMap.autoUpdate;
     try {
       groups.forEach(object => { object.visible = true; });
@@ -3060,7 +3070,10 @@ export class ArchiveScene {
       for (const mesh of pools) mesh.count = mesh.instanceMatrix.count;
       const slots = pools.every(mesh => mesh.instanceMatrix.count > 1) ? [1] : [0];
       this.composer.renderToScreen = false;
-      if (this.arrayFade) this.arrayFade.enabled = true;
+      if (this.arrayFade) {
+        this.arrayFade.setFrontView(false);
+        this.arrayFade.enabled = true;
+      }
       this.renderer.shadowMap.autoUpdate = false;
       this.covers?.flushUploads(this.renderer);
       if (this.rhineInfo?.arrayLabel.material.visible) this.rhineInfo.flushUploads(this.renderer);
@@ -3076,7 +3089,7 @@ export class ArchiveScene {
         // This is still a single representative slot and never touches Canvas.
         for (const mesh of pools) this.arrayAppearance.prepare(mesh, true);
         this.setAuxiliaryCoverage(true);
-        if (this.arrayFade) this.arrayFade.enabled = false;
+        if (this.arrayFade) this.arrayFade.setFrontView(true);
         draw();
       }
     } finally {
@@ -3084,7 +3097,10 @@ export class ArchiveScene {
       if (musicLibrary) for (const mesh of pools) this.arrayAppearance.prepare(mesh, false);
       this.composer.renderToScreen = output;
       this.renderer.shadowMap.autoUpdate = shadowAuto;
-      if (this.arrayFade && fade !== undefined) this.arrayFade.enabled = fade;
+      if (this.arrayFade && fade !== undefined) {
+        this.arrayFade.setFrontView(frontView ?? false);
+        this.arrayFade.enabled = fade;
+      }
       for (const state of instanceStates) {
         state.mesh.count = state.count; state.mesh.visible = state.visible;
         state.mesh.frustumCulled = state.culled;

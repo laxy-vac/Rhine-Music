@@ -118,6 +118,16 @@ export class MusicArrayFadePass extends Pass {
 
   get outputMaterial() { return this.compositeMaterial; }
   get samples() { return this.maskTarget.samples; }
+  get frontView() { return this.maskMaterial.side === THREE.FrontSide; }
+
+  /** Only the nearest surface contributes row tint in the front-facing rack
+   * view. Keep the two-sided pass for inspection, flight and edited poses. */
+  setFrontView(front: boolean): void {
+    const side = front ? THREE.FrontSide : THREE.DoubleSide;
+    if (side === this.maskMaterial.side) return;
+    this.maskMaterial.side = side;
+    this.maskMaterial.needsUpdate = true;
+  }
 
   override setSize(width: number, height: number): void {
     this.maskTarget.setSize(Math.max(1, Math.floor(width)), Math.max(1, Math.floor(height)));

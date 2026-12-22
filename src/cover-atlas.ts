@@ -5,6 +5,7 @@ import type { CaseRect } from "./case-layout.ts";
 import { MUSIC_COVER, createAlbumPrintMaterial } from "./music-model.ts";
 import { albumInsertGeometry, createAlbumInsert } from "./album-insert.ts";
 import { CoverContentCache } from "./cover-content-cache.ts";
+import { CoverDecodeQueue, type CoverSource } from "./cover-decode-queue.ts";
 import { CoverSnapshotCache, type CoverSnapshotLease } from "./cover-snapshot-cache.ts";
 
 // Default print layout. Rhine/Punk shells retarget it to a card inside the glass.
@@ -15,6 +16,7 @@ type CoverKeys = { url?: string; title: string; image?: string; pending: string;
 type CoverImageFailure = { retryAt: number; attempts: number };
 const COVER_PAINT_SIZE = 1024;
 const COVER_SNAPSHOT_CACHE_CAPACITY = 16;
+const LOADING_TILE = '["loading"]';
 const COVER_IMAGE_RETRY_DELAY_MS = 2_000;
 const COVER_IMAGE_MAX_RETRY_DELAY_MS = 60_000;
 const COVER_IMAGE_FAILURE_CACHE_CAPACITY = 48;
@@ -46,7 +48,8 @@ export function containCover(
 function paintCover(
   canvas: HTMLCanvasElement,
   record: ArchiveRecord | undefined,
-  image?: CoverImage,
+  image?: CoverSource,
+  loading = false,
 ) {
   // These canvases feed WebGL uploads and crop/copy operations. Keeping their
   // pixels on the CPU avoids a GPU readback of the large atlas for every tile.
@@ -82,6 +85,7 @@ function paintCover(
   context.beginPath();
   context.arc(width / 2, height * 0.43, height * 0.04, 0, Math.PI * 2);
   context.stroke();
+  if (loading) return;
   context.fillStyle = "#3f4849";
   context.textAlign = "center";
   context.font = `500 ${Math.max(12, height * 0.045)}px sans-serif`;
@@ -114,10 +118,13 @@ export class CoverAtlas {
   private readonly dirtySlots = new Set<number>();
   private readonly contentTiles: CoverContentCache;
   private readonly snapshotTextures: CoverSnapshotCache<SnapshotCover>;
-  private atlasUploaded = false;
+  private spareSnapshot?: SnapshotCover;
+  private atlasVersion = -1;
   private readonly atlas: THREE.CanvasTexture;
   private readonly selectedTexture: THREE.CanvasTexture;
-  private readonly pendingImages = new Map<string, Promise<CoverImage | undefined>>();
+  private readonly pendingImages = new CoverDecodeQueue<CoverImage>();
+  private readonly waitingSlots = new Map<string, Set<number>>();
+  private readonly waitingUrls: (string | undefined)[] = [];
   private readonly decodedImages = new Map<string, CoverImage>();
   private readonly failedImages = new Map<string, CoverImageFailure>();
   private readonly slotKeys: (string | undefined)[];
@@ -165,7 +172,12 @@ export class CoverAtlas {
     this.contentTiles = new CoverContentCache(count);
     this.snapshotTextures = new CoverSnapshotCache(
       Math.min(count, COVER_SNAPSHOT_CACHE_CAPACITY),
-      value => value.texture.dispose(),
+      (value, reason) => {
+        // Eviction is synchronous with acquire, and only unleased entries are
+        // evicted. Recycle the GPU allocation, never a returning cover's pixels.
+        if (reason === "evicted" && !this.spareSnapshot) this.spareSnapshot = value;
+        else value.texture.dispose();
+      },
     );
     this.slotKeys = Array(count);
     this.atlas = new THREE.CanvasTexture(this.atlasCanvas);
@@ -345,53 +357,35 @@ export class CoverAtlas {
       this.failedImages.delete(this.failedImages.keys().next().value!);
   }
 
-  private loadImage(url?: string) {
-    if (!url) return Promise.resolve(undefined);
+  private loadImage(url?: string, priority: "selected" | "nearby" | "tile" = "selected") {
+    if (this.disposed || !url) return Promise.resolve(undefined);
     if (this.decodedImages.has(url)) return Promise.resolve(this.cachedImage(url));
     if (this.imageFailureCoolingDown(url)) return Promise.resolve(undefined);
-    let pending = this.pendingImages.get(url);
-    if (!pending) {
-      const generation = this.generation;
-      const cacheGeneration = this.cacheGeneration;
-      const image = new Image();
-      image.crossOrigin = "anonymous";
-      image.src = url;
-      pending = image
-        .decode()
-        .then(() => {
-          // Retain bounded thumbnails, not decoded multi-megapixel source art.
-          const width = image.naturalWidth,
-            height = image.naturalHeight;
-          const scale = Math.min(1, 1024 / Math.max(width, height));
-          const source = document.createElement("canvas");
-          source.width = Math.max(1, Math.round(width * scale));
-          source.height = Math.max(1, Math.round(height * scale));
-          source
-            .getContext("2d", { willReadFrequently: true })!
-            .drawImage(image, 0, 0, source.width, source.height);
-          image.src = "";
-          return { source, width, height };
-        })
-        .catch(() => undefined)
-        .then((decoded) => {
-          if (!this.disposed && generation === this.generation) {
-            if (decoded) {
-              this.failedImages.delete(url);
-              if (cacheGeneration === this.cacheGeneration) this.decodedImages.set(url, decoded);
-              if (this.decodedImages.size > COVER_IMAGE_FAILURE_CACHE_CAPACITY)
-                this.decodedImages.delete(this.decodedImages.keys().next().value!);
-              this.upgradeResidentTiles(url, decoded, generation);
-              this.upgradeSelectedCover(url, decoded);
-            } else this.rememberImageFailure(url);
-          }
-          if (this.pendingImages.get(url) === pending) this.pendingImages.delete(url);
-          return decoded;
-        });
-      // Share every in-flight decode across the pool; only completed images
-      // enter the bounded LRU, so cycling slots cannot evict pending requests.
-      this.pendingImages.set(url, pending);
-    }
-    return pending;
+    const generation = this.generation, cacheGeneration = this.cacheGeneration;
+    return this.pendingImages.request(url, priority, (image, full) => {
+      if (this.disposed || generation !== this.generation) return;
+      if (!image || !image.width || !image.height) {
+        this.rememberImageFailure(url);
+        return;
+      }
+      this.failedImages.delete(url);
+      // Paint straight into an atlas-sized tile. Only navigation needs to
+      // retain a separate high-resolution copy once the source is released.
+      this.upgradeResidentTiles(url, image, generation);
+      if (!full && this.selectedRecord?.album?.coverUrl !== url) return;
+      const { width, height } = image;
+      const scale = Math.min(1, COVER_PAINT_SIZE / Math.max(width, height));
+      const source = document.createElement("canvas");
+      source.width = Math.max(1, Math.round(width * scale));
+      source.height = Math.max(1, Math.round(height * scale));
+      source.getContext("2d", { willReadFrequently: true })!.drawImage(image.source, 0, 0, source.width, source.height);
+      const decoded = { source, width, height };
+      if (cacheGeneration === this.cacheGeneration) this.decodedImages.set(url, decoded);
+      if (this.decodedImages.size > COVER_IMAGE_FAILURE_CACHE_CAPACITY)
+        this.decodedImages.delete(this.decodedImages.keys().next().value!);
+      this.upgradeSelectedCover(url, decoded);
+      return decoded;
+    });
   }
 
   private imageKey(url: string) {
@@ -422,13 +416,22 @@ export class CoverAtlas {
     return keys.pending;
   }
 
-  private residentKeyForUrl(key: string, url: string) {
-    try {
-      const value = JSON.parse(key);
-      return Array.isArray(value) && (value[0] === "pending" || value[0] === "fallback") && value[1] === url;
-    } catch {
-      return false;
+  private waitForImage(slot: number, url: string | undefined) {
+    const previous = this.waitingUrls[slot];
+    if (previous === url) return;
+    if (previous) {
+      const slots = this.waitingSlots.get(previous);
+      slots?.delete(slot);
+      if (!slots?.size) {
+        this.waitingSlots.delete(previous);
+        this.pendingImages.cancelTile(previous);
+      }
     }
+    this.waitingUrls[slot] = url;
+    if (!url) return;
+    let slots = this.waitingSlots.get(url);
+    if (!slots) this.waitingSlots.set(url, slots = new Set());
+    slots.add(slot);
   }
 
   private syncSnapshotTexture(texture: THREE.CanvasTexture) {
@@ -454,10 +457,16 @@ export class CoverAtlas {
   }
 
   private createSnapshotCover(decodedImage?: CoverImage): SnapshotCover {
+    const spare = this.spareSnapshot;
+    if (spare) {
+      this.spareSnapshot = undefined;
+      spare.decodedImage = decodedImage;
+      spare.imageReady = this.selectedImageReady;
+      return spare;
+    }
     const canvas = document.createElement("canvas");
     canvas.width = this.selectedCanvas.width;
     canvas.height = this.selectedCanvas.height;
-    canvas.getContext("2d", { willReadFrequently: true })!.drawImage(this.selectedCanvas, 0, 0);
     const texture = new THREE.CanvasTexture(canvas);
     this.syncSnapshotTexture(texture);
     return { canvas, texture, imageReady: this.selectedImageReady, decodedImage };
@@ -512,7 +521,7 @@ export class CoverAtlas {
     const record = this.selectedRecord;
     if (!record || record.album?.coverUrl !== url) return;
     const imageKey = this.imageKey(url);
-    if (this.selectedKey === imageKey && this.selectedImageReady) return;
+    if (this.selectedKey === imageKey && this.selectedSnapshotLease?.value.decodedImage) return;
     if (this.selectedSnapshotLease) {
       this.updateSnapshotCover(this.selectedSnapshotLease.entry, record, image);
       return;
@@ -573,24 +582,22 @@ export class CoverAtlas {
     this.dirtySlots.add(atlasSlot);
   }
 
-  private upgradeResidentTiles(url: string, image: CoverImage, generation: number) {
+  private upgradeResidentTiles(url: string, image: CoverSource, generation: number) {
     if (this.disposed || generation !== this.generation) return;
+    const waiting = this.waitingSlots.get(url);
+    if (!waiting) return;
     const imageKey = this.imageKey(url);
-    const residentKeys = new Set<string>();
-    for (const key of this.slotKeys)
-      if (key && this.residentKeyForUrl(key, url)) residentKeys.add(key);
-
-    for (const residentKey of residentKeys) {
-      if (this.disposed || generation !== this.generation) return;
-      const promoted = this.contentTiles.promote(residentKey, imageKey);
-      if (!promoted) continue;
-      for (const slot of promoted.physicalSlots) this.slotKeys[slot] = imageKey;
-      for (const slot of promoted.remappedSlots) this.writeTileOffset(slot, promoted.atlasSlot);
-      if (promoted.needsPaint) {
-        paintCover(this.tileCanvas, undefined, image);
-        this.paintAtlasTile(promoted.atlasSlot);
-      }
+    for (const slot of waiting) {
+      // Draw before publishing the key. Failed rasterization must leave the
+      // old placeholder bound and eligible for the normal retry policy.
+      if (!this.contentTiles.has(imageKey)) paintCover(this.tileCanvas, undefined, image);
+      const binding = this.contentTiles.bind(slot, imageKey);
+      this.slotKeys[slot] = imageKey;
+      this.waitingUrls[slot] = undefined;
+      if (binding.remapped) this.writeTileOffset(slot, binding.atlasSlot);
+      if (binding.needsPaint) this.paintAtlasTile(binding.atlasSlot);
     }
+    this.waitingSlots.delete(url);
   }
 
   private copyCover(canvas: HTMLCanvasElement, key: string) {
@@ -615,43 +622,53 @@ export class CoverAtlas {
   setSlot(slot: number, record: ArchiveRecord | undefined) {
     if (this.disposed || !Number.isInteger(slot) || slot < 0 || slot >= this.slotKeys.length) return;
     let key = this.contentKey(record);
-    if (this.slotKeys[slot] === key) return;
+    if (this.slotKeys[slot] === key) {
+      // A suspended view may miss the entire failure cooldown, so its logical
+      // key can still be pending when the slot becomes visible again.
+      const url = this.waitingUrls[slot];
+      if (url && !this.pendingImages.has(url) && !this.imageFailureCoolingDown(url)) void this.loadImage(url, "tile");
+      return;
+    }
     const keys = this.keysFor(record), url = keys.url;
     const image = url ? this.cachedImage(url) ?? this.snapshotTextures.get(keys.image!)?.value.decodedImage : undefined;
     // A GPU-resident selected texture may still be waiting for its source image.
     // Keep this atlas allocation pending until its pixels are actually available.
     if (url && key === keys.image && !this.contentTiles.has(key) && !image) key = keys.pending;
     if (this.slotKeys[slot] === key) {
-      if (url && !this.decodedImages.has(url) && !this.imageFailureCoolingDown(url)) void this.loadImage(url);
+      if (url && !this.decodedImages.has(url) && !this.imageFailureCoolingDown(url)) void this.loadImage(url, "tile");
       return;
     }
-    const binding = this.contentTiles.bind(slot, key);
+    // A single neutral loading tile avoids painting and uploading hundreds of
+    // temporary titles. Missing/failed artwork still has its own titled fallback.
+    const loading = !!url && key === keys.pending;
+    const binding = this.contentTiles.bind(slot, loading ? LOADING_TILE : key);
     if (binding.remapped) this.writeTileOffset(slot, binding.atlasSlot);
     this.slotKeys[slot] = key;
+    this.waitForImage(slot, key === keys.image ? undefined : url);
     if (binding.needsPaint) {
-      const selectedCopy = this.selectedKey === key && this.copyCover(this.tileCanvas, key);
-      if (!selectedCopy) paintCover(this.tileCanvas, record, image);
+      const selectedCopy = !loading && this.selectedKey === key && this.copyCover(this.tileCanvas, key);
+      if (!selectedCopy) paintCover(this.tileCanvas, record, image, loading);
       this.paintAtlasTile(binding.atlasSlot);
     }
     if (url && !this.decodedImages.has(url) && !this.contentTiles.has(this.imageKey(url)) &&
       !this.imageFailureCoolingDown(url))
-      void this.loadImage(url);
+      void this.loadImage(url, "tile");
   }
 
   /** Keep the bounded content atlas resident. Adjacent dirty tiles in each
    * row share one rectangular GPU transfer instead of uploading the full map.
    */
   flushUploads(renderer: THREE.WebGLRenderer) {
-    if (!this.dirtySlots.size) return;
-    if (!this.atlasUploaded) {
-      // Warmup can sample and allocate the still-empty texture first.
-      // initTexture alone would then keep that old version on the GPU.
-      this.atlas.needsUpdate = true;
+    if (this.atlasVersion !== this.atlas.version) {
+      // Account for the allocation made by an empty warmup as well. The first
+      // populated frame then needs only its changed tiles, not another full map.
+      if (this.dirtySlots.size) this.atlas.needsUpdate = true;
       renderer.initTexture(this.atlas);
-      this.atlasUploaded = true;
+      this.atlasVersion = this.atlas.version;
       this.dirtySlots.clear();
       return;
     }
+    if (!this.dirtySlots.size) return;
     const slots = [...this.dirtySlots].sort((a, b) => a - b);
     for (let i = 0; i < slots.length;) {
       const start = slots[i++];
@@ -661,9 +678,11 @@ export class CoverAtlas {
       const x = (start % this.columns) * this.tileWidth;
       const y = Math.floor(start / this.columns) * this.tileHeight;
       const width = (end - start + 1) * this.tileWidth;
-      this.uploadCanvas.width = width;
-      this.uploadCanvas.height = this.tileHeight;
-      this.uploadCanvas.getContext("2d", { willReadFrequently: true })!.drawImage(this.atlasCanvas,
+      if (this.uploadCanvas.width !== width) this.uploadCanvas.width = width;
+      if (this.uploadCanvas.height !== this.tileHeight) this.uploadCanvas.height = this.tileHeight;
+      const context = this.uploadCanvas.getContext("2d", { willReadFrequently: true })!;
+      context.clearRect(0, 0, width, this.tileHeight);
+      context.drawImage(this.atlasCanvas,
         x, y, width, this.tileHeight, 0, 0, width, this.tileHeight);
       renderer.copyTextureToTexture(this.uploadTexture, this.atlas, null,
         new THREE.Vector2(x, this.atlasCanvas.height - y - this.tileHeight));
@@ -674,7 +693,8 @@ export class CoverAtlas {
   /** Decode likely next covers through the existing bounded/in-flight cache. */
   async prepareSelection(record: ArchiveRecord | undefined): Promise<void> {
     const url = record?.album?.coverUrl;
-    if (url) await this.loadImage(url);
+    if (url && !this.snapshotTextures.get(this.imageKey(url))?.value.decodedImage)
+      await this.loadImage(url, "nearby");
   }
 
   clearPreparedSelections(): void {
@@ -685,12 +705,18 @@ export class CoverAtlas {
   }
 
   async select(record: ArchiveRecord | undefined) {
+    if (this.disposed) return;
     this.selectedRecord = record;
     const key = this.contentKey(record);
-    if (this.selectedKey === key) return;
+    const url = record?.album?.coverUrl;
+    if (this.selectedKey === key) {
+      // A valid atlas tile can outlive a failed high-resolution decode. Keep
+      // displaying that tile while an explicit selection retries the original.
+      if (url && this.failedImages.has(url) && !this.imageFailureCoolingDown(url)) await this.loadImage(url);
+      return;
+    }
     this.selectedSnapshotLease?.release();
     this.selectedSnapshotLease = undefined;
-    const url = record?.album?.coverUrl;
     const cachedEntry = this.snapshotTextures.get(key);
     const cachedLease = cachedEntry && this.snapshotTextures.retain(cachedEntry);
     if (cachedLease) {
@@ -700,9 +726,9 @@ export class CoverAtlas {
       this.selectedKey = cachedLease.entry.key;
       this.selectedImageReady = cachedLease.value.imageReady;
       const cachedImage = url ? this.cachedImage(url) : undefined;
-      if (cachedImage && !cachedLease.value.imageReady)
+      if (cachedImage && !cachedLease.value.decodedImage)
         this.updateSnapshotCover(cachedLease.entry, record, cachedImage);
-      if (url && !cachedLease.value.imageReady && !this.decodedImages.has(url) &&
+      if (url && !cachedLease.value.decodedImage && !this.decodedImages.has(url) &&
         !this.imageFailureCoolingDown(url)) {
         const generation = this.generation;
         const image = await this.loadImage(url);
@@ -718,16 +744,15 @@ export class CoverAtlas {
 
     const generation = this.generation;
     const image = url ? this.cachedImage(url) : undefined;
-    const copied = !image && this.copyCover(this.selectedCanvas, key);
-    if (image) paintCover(this.selectedCanvas, record, image);
-    else if (!copied) paintCover(this.selectedCanvas, record);
     this.selectedImageReady = !url || !!image || (url ? this.imageFailureCoolingDown(url) : false);
-    this.selectedKey = key;
-
     const lease = this.snapshotTextures.acquire(key, () => this.createSnapshotCover(image));
+    const canvas = lease?.value.canvas ?? this.selectedCanvas;
+    if (image || !this.copyCover(canvas, key)) paintCover(canvas, record, image);
+    this.selectedKey = key;
     if (lease) {
       this.selectedSnapshotLease = lease;
       this.syncSnapshotTexture(lease.value.texture);
+      lease.value.texture.needsUpdate = true;
       this.selected.material.map = lease.value.texture;
       this.selectedImageReady = lease.value.imageReady;
     } else {
@@ -829,7 +854,11 @@ export class CoverAtlas {
     this.selectedSnapshotLease = undefined;
     this.selected.material.map = this.selectedTexture;
     this.snapshotTextures.clear();
+    this.spareSnapshot?.texture.dispose();
+    this.spareSnapshot = undefined;
     this.slotKeys.fill(undefined);
+    this.waitingSlots.clear();
+    this.waitingUrls.length = 0;
     this.contentTiles.clear();
     this.dirtySlots.clear();
     this.selectedRecord = undefined;
@@ -845,7 +874,11 @@ export class CoverAtlas {
     this.selectedSnapshotLease?.release();
     this.selectedSnapshotLease = undefined;
     this.snapshotTextures.clear();
+    this.spareSnapshot?.texture.dispose();
+    this.spareSnapshot = undefined;
     this.contentTiles.clear();
+    this.waitingSlots.clear();
+    this.waitingUrls.length = 0;
     this.pendingImages.clear();
     this.decodedImages.clear();
     this.failedImages.clear();

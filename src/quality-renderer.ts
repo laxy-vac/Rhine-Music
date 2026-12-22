@@ -54,8 +54,11 @@ export function resizeQuality(
   );
   renderer.setPixelRatio(dimensions.ratio);
   renderer.setSize(width, height);
-  composer.setPixelRatio(dimensions.ratio);
-  composer.setSize(width, height);
+  // WebGL truncates fractional backing sizes, but EffectComposer passes the
+  // unrounded CSS×DPR dimensions through to targets and shader uniforms.
+  // Use exactly the same physical pixel grid as the canvas and depth passes.
+  composer.setPixelRatio(1);
+  composer.setSize(dimensions.width, dimensions.height);
   renderer.transmissionResolutionScale = quality.transmission;
   host.dataset.renderQuality = JSON.stringify({
     ...dimensions,

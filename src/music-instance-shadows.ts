@@ -1,4 +1,4 @@
-import { DynamicDrawUsage, InstancedMesh } from "three";
+import { InstancedMesh } from "three";
 import type { Light, Object3D, Scene, WebGLRenderer } from "three";
 import { MusicInstanceDrawList } from "./music-instance-draw-list.ts";
 
@@ -6,32 +6,23 @@ type InstanceAttribute = InstancedMesh["instanceMatrix"];
 type CopyEntry = {
   source: InstancedMesh;
   copy: InstancedMesh;
+  logicalMatrix: InstanceAttribute;
+  logicalColor: InstanceAttribute | null;
+  logicalPrevious: InstanceAttribute | null;
   capacity: number;
-  colorSignature: string | null;
-  previousMatrixSignature: string | null;
 };
 type ShadowState = {
   source: InstancedMesh;
   parent: Object3D;
   wasVisible: boolean;
   copy: InstancedMesh;
+  matrix: InstanceAttribute;
 };
 
 type InstancedMeshWithShadowExtras = InstancedMesh & {
   previousInstanceMatrix?: InstanceAttribute | null;
   morphTexture?: unknown;
 };
-
-function attributeSignature(attribute: InstanceAttribute | null): string | null {
-  if (!attribute) return null;
-  return [attribute.itemSize, attribute.array.constructor, attribute.array.byteLength,
-    attribute.normalized, attribute.meshPerAttribute].join(":");
-}
-
-function copyAttributeValues(source: InstanceAttribute, destination: InstanceAttribute): void {
-  destination.array.set(source.array);
-  destination.needsUpdate = true;
-}
 
 function effectivelyVisible(object: Object3D): boolean {
   for (let current: Object3D | null = object; current; current = current.parent) {
@@ -116,9 +107,14 @@ export class MusicInstanceShadows {
           const source = entry.source;
           const copy = entry.copy;
           const parent = source.parent ?? shadowScene;
-          states.push({ source, copy, parent, wasVisible: source.visible });
+          states.push({ source, copy, parent, wasVisible: source.visible, matrix: copy.instanceMatrix });
           source.visible = false;
           copy.visible = true;
+          // The camera may have packed and reordered every instance attribute.
+          // Borrow the logical pools captured before that swap, never its list.
+          copy.instanceMatrix = entry.logicalMatrix;
+          copy.instanceColor = entry.logicalColor;
+          (copy as InstancedMeshWithShadowExtras).previousInstanceMatrix = entry.logicalPrevious;
           copy.matrixWorld.copy(source.matrixWorld);
           copy.matrixWorldNeedsUpdate = false;
           placeAfter(parent, source, copy);
@@ -130,6 +126,11 @@ export class MusicInstanceShadows {
       } finally {
         for (let index = states.length - 1; index >= 0; index -= 1) {
           const state = states[index];
+          state.copy.instanceMatrix = state.matrix;
+          // Shadow copies own only their constructor matrix. In particular,
+          // disposing one must never free the live pool's GPU attributes.
+          state.copy.instanceColor = null;
+          (state.copy as InstancedMeshWithShadowExtras).previousInstanceMatrix = null;
           state.parent.remove(state.copy);
           state.source.visible = state.wasVisible;
         }
@@ -155,12 +156,8 @@ export class MusicInstanceShadows {
   private ensureCopy(source: InstancedMesh): CopyEntry | null {
     const sourceWithExtras = source as InstancedMeshWithShadowExtras;
     if (sourceWithExtras.morphTexture) return null;
-    const colorSignature = attributeSignature(source.instanceColor);
-    const previousMatrixSignature = attributeSignature(sourceWithExtras.previousInstanceMatrix ?? null);
     let entry = this.entries.get(source);
-    if (entry && (entry.capacity !== source.instanceMatrix.count ||
-      entry.colorSignature !== colorSignature ||
-      entry.previousMatrixSignature !== previousMatrixSignature)) {
+    if (entry && entry.capacity !== source.instanceMatrix.count) {
       this.disposeCopy(entry.copy);
       this.entries.delete(source);
       this.resetDrawList();
@@ -170,15 +167,6 @@ export class MusicInstanceShadows {
 
     const copy = new InstancedMesh(source.geometry, source.material, source.instanceMatrix.count);
     copy.name = `${source.name || "Instance"} [shadow]`;
-    copy.instanceMatrix = source.instanceMatrix.clone() as InstanceAttribute;
-    copy.instanceMatrix.setUsage(DynamicDrawUsage);
-    copy.instanceColor = (source.instanceColor?.clone() as InstanceAttribute | undefined) ?? null;
-    copy.instanceColor?.setUsage(DynamicDrawUsage);
-    const previous = sourceWithExtras.previousInstanceMatrix ?? null;
-    if (previous) {
-      (copy as InstancedMeshWithShadowExtras).previousInstanceMatrix = previous.clone() as InstanceAttribute;
-      (copy as InstancedMeshWithShadowExtras).previousInstanceMatrix?.setUsage(DynamicDrawUsage);
-    }
     copy.matrixAutoUpdate = false;
     copy.matrixWorldAutoUpdate = false;
     copy.castShadow = true;
@@ -186,28 +174,24 @@ export class MusicInstanceShadows {
     entry = {
       source,
       copy,
+      logicalMatrix: source.instanceMatrix,
+      logicalColor: source.instanceColor,
+      logicalPrevious: sourceWithExtras.previousInstanceMatrix ?? null,
       capacity: source.instanceMatrix.count,
-      colorSignature,
-      previousMatrixSignature,
     };
     this.entries.set(source, entry);
-    this.syncCopy(entry);
     return entry;
   }
 
   private syncCopy(entry: CopyEntry): void {
     const { source, copy } = entry;
-    const sourceWithExtras = source as InstancedMeshWithShadowExtras;
-    const copyWithExtras = copy as InstancedMeshWithShadowExtras;
 
     copy.geometry = source.geometry;
     copy.material = source.material;
     copy.count = source.count;
-    copy.instanceMatrix.array.set(source.instanceMatrix.array);
-    copy.instanceMatrix.needsUpdate = true;
-    if (source.instanceColor && copy.instanceColor) copyAttributeValues(source.instanceColor, copy.instanceColor);
-    if (sourceWithExtras.previousInstanceMatrix && copyWithExtras.previousInstanceMatrix)
-      copyAttributeValues(sourceWithExtras.previousInstanceMatrix, copyWithExtras.previousInstanceMatrix);
+    entry.logicalMatrix = source.instanceMatrix;
+    entry.logicalColor = source.instanceColor;
+    entry.logicalPrevious = (source as InstancedMeshWithShadowExtras).previousInstanceMatrix ?? null;
 
     copy.customDepthMaterial = source.customDepthMaterial;
     copy.customDistanceMaterial = source.customDistanceMaterial;

@@ -135,11 +135,16 @@ export class MusicSceneResources {
   private rowLabelColor = "#283b48";
   private rowLabelFontVersion = 0;
   private readonly rowLabelFonts = typeof document === "undefined" ? undefined : document.fonts;
-  private readonly rowLabelFontsLoaded = () => { this.rowLabelFontVersion += 1; };
+  private readonly rowLabelFontsLoaded = () => {
+    this.rowLabelFontVersion++;
+    // A stationary shelf need not rebuild its transforms to refresh the type.
+    for (const label of this.rowLabels) if (label.lane !== null) this.drawRowLabel(label, label.lane, this.rowLabelColor);
+  };
   private silverEnvironmentFactor = 1;
   private plateEnvironmentFactor = 1;
   private visibleDeployment = 0;
   private lastShelfFrame?: Omit<MusicSceneResourceUpdate, "deployment">;
+  private shelfReady = false;
   private readonly flightRig = new THREE.Group();
   private cachedFlightSlots?: readonly MusicSceneSlot[];
   private readonly cachedFlightBounds = new THREE.Box3();
@@ -270,6 +275,7 @@ export class MusicSceneResources {
   }
 
   setStyle(style: MusicStyle, night: boolean, palette: StylePalette): void {
+    this.shelfReady = false;
     this.style = { ...style };
     this.night = night;
     this.labFogEnabled.value = style.floor === "deck" ? 1 : 0;
@@ -368,6 +374,7 @@ export class MusicSceneResources {
     const deployment = requestedDeployment === undefined || !Number.isFinite(requestedDeployment)
       ? 1 : clamp01(requestedDeployment);
     if (!style || !options.shelf) {
+      this.shelfReady = false;
       this.group.visible = false;
       this.trays.group.visible = false;
       this.floorGuide.visible = false;
@@ -375,6 +382,11 @@ export class MusicSceneResources {
       return;
     }
 
+    // Browsing and hovering can animate the cases without moving the rack.
+    // Compare actual immutable inputs rather than inferring rest from a timer.
+    if (this.shelfReady && this.group.visible && deployment === 1 && this.lastShelfFrame &&
+        sameShelfFrame(this.lastShelfFrame, options)) return;
+    this.shelfReady = false;
     this.group.visible = true;
     this.visibleDeployment = deployment;
     // The caller owns a fresh, immutable frame; snapshots copy slots only when requested.
@@ -423,7 +435,8 @@ export class MusicSceneResources {
 
     const lanes = new Map<number, Lane>();
     const slotFrames: SlotFrame[] = [];
-    for (let index = 0; index < this.capacity; index++) {
+    let activeSlots = 0;
+    for (let index = 0; index < Math.min(this.capacity, options.slots.length); index++) {
       const slot = options.slots[index];
       const alpha = Number.isFinite(slot?.alpha) ? clamp01(slot!.alpha!) : 1;
       const tint = Number.isFinite(slot?.tint) ? clamp01(slot!.tint!) : 0;
@@ -431,6 +444,7 @@ export class MusicSceneResources {
       const valid = Boolean(slot?.visible && finite && alpha > 0);
       slotFrames[index] = { slot, alpha, tint, finite, valid };
       if (!valid) continue;
+      activeSlots = index + 1;
       const lane = lanes.get(slot!.lane);
       if (lane) {
         lane.minZ = Math.min(lane.minZ, slot!.z);
@@ -443,7 +457,8 @@ export class MusicSceneResources {
       }
     }
     const laneList = [...lanes.entries()].sort(([a], [b]) => a - b).slice(0, this.capacity);
-    for (let index = 0; index < this.capacity; index++) {
+    this.floorTicks.count = activeSlots;
+    for (let index = 0; index < activeSlots; index++) {
       const frame = slotFrames[index]!;
       const slot = frame.slot;
       const lane = frame.valid && slot ? lanes.get(slot.lane) : undefined;
@@ -585,10 +600,11 @@ export class MusicSceneResources {
       label.mesh.visible = rackVisible && lane.alpha > 0;
     }
 
-    this.trays.finish();
+    this.trays.finish(activeSlots);
     this.markUpdated(this.laneBase, this.laneLeftGuide, this.laneRightGuide, this.laneAccentLines,
       this.laneEndCaps, this.laneHazards, this.laneFeet, this.laneUnderframe, this.laneFootPins, this.laneContactShadows, this.laneEndPlatforms,
       this.lanePlates, this.plateMarks, this.floorPanels, this.floorTicks);
+    this.shelfReady = deployment === 1;
   }
 
   dispose(): void {
@@ -724,11 +740,24 @@ export class MusicSceneResources {
   }
 
   private markUpdated(...meshes: THREE.InstancedMesh[]) {
-    for (const mesh of meshes) {
-      mesh.instanceMatrix.needsUpdate = true;
-      this.appearance.finish(mesh);
-    }
+    for (const mesh of meshes) this.appearance.finishRack(mesh);
   }
+}
+
+function sameShelfFrame(a: MusicSceneResourceUpdate, b: MusicSceneResourceUpdate): boolean {
+  if (a.width !== b.width || a.depth !== b.depth || a.floorY !== b.floorY || a.rowSpacing !== b.rowSpacing ||
+      a.guideOriginX !== b.guideOriginX || a.guideOriginZ !== b.guideOriginZ || a.environment !== b.environment ||
+      a.environmentIntensity !== b.environmentIntensity || a.slots.length !== b.slots.length) return false;
+  for (let i = 0; i < a.slots.length; i++) {
+    const x = a.slots[i], y = b.slots[i];
+    if (x === y) continue;
+    if (!x || !y || x.visible !== y.visible || x.x !== y.x || x.y !== y.y || x.z !== y.z ||
+        x.row !== y.row || x.lane !== y.lane || x.alpha !== y.alpha || x.tint !== y.tint) return false;
+    const p = x.assembly, q = y.assembly;
+    if (p !== q && (!p || !q || p.laneX !== q.laneX || p.frontZ !== q.frontZ ||
+        p.floorY !== q.floorY || p.rowRatio !== q.rowRatio)) return false;
+  }
+  return true;
 }
 
 function finiteSlot(slot: MusicSceneSlot): boolean {
