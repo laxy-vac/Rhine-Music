@@ -105,6 +105,24 @@ const MUSIC_ALBUM_SWITCH_RATE = 9;
 // have the same radius, so one pulse needs only one quadrant of this lattice.
 const HALF_ROWS = MUSIC_LOOP_ROWS * 2 + 1;
 const PULSE_STRIDE = HALF_ROWS * (LOOP_COLUMNS + 1);
+
+/** Three r183 writes vec4(edges, 0, 0) and samples only R/G. Keep half-float
+ * filtering, the four-channel weight target and the final HDR blend unchanged. */
+function configureEdgeBuffer(pass: SMAAPass, renderer: THREE.WebGLRenderer) {
+  if (THREE.REVISION !== "183" || !renderer.extensions.has("EXT_color_buffer_float")) return;
+  const { _edgesRT, _materialEdges, _materialWeights } = pass as SMAAPass & {
+    _edgesRT?: THREE.WebGLRenderTarget;
+    _materialEdges?: THREE.ShaderMaterial;
+    _materialWeights?: THREE.ShaderMaterial;
+  };
+  const texture = _edgesRT?.texture;
+  if (texture?.format === THREE.RGBAFormat && texture.type === THREE.HalfFloatType &&
+      _materialEdges?.fragmentShader.includes("return vec4( edges, 0.0, 0.0 );") &&
+      _materialWeights?.uniforms.tDiffuse?.value === texture &&
+      _materialWeights.fragmentShader.includes("vec2 e = texture2D( edgesTex, texcoord ).rg;"))
+    texture.format = THREE.RGFormat;
+}
+
 export class ArchiveScene {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -150,6 +168,8 @@ export class ArchiveScene {
   private get normalPoolCount() { return LOOP_COLUMNS * this.poolRows; }
   private get instanceCapacity() { return musicLibrary ? 729 : this.normalPoolCount; }
   private cells: ArchiveCell[] = [];
+  private boundShelves?: ReturnType<typeof getMusicCatalogShelves>;
+  private readonly boundRecords: number[] = [];
   private selectedCell: ArchiveCell = { lane: 2, row: 12 };
   private looping = false;
   private coordinateOrigin: ArchiveCell = { lane: 0, row: 0 };
@@ -362,6 +382,7 @@ export class ArchiveScene {
     this.bokeh.setDepthSource(() => ({ target: this.ao.normalRenderTarget,
       eligible: musicLibrary && this.ao.enabled }));
     this.composer.addPass(this.bokeh);
+    if (musicLibrary) configureEdgeBuffer(this.smaa, this.renderer);
     this.smaa.enabled = false;
     this.composer.addPass(this.smaa);
     this.composer.addPass(musicLibrary ? this.playbackGlass = new PlaybackGlassPass() : new OutputPass());
@@ -376,6 +397,7 @@ export class ArchiveScene {
       const scene = weakScene.deref();
       if (!scene) { removeCacheListener(); return; }
       scene.resourcePreparationEpoch++;
+      scene.boundShelves = undefined;
       for (const cancel of scene.resourcePreparationCancels) cancel();
       scene.resourcePreparationCancels = [];
       scene.rhineInfo?.clearPreparedSelections();
@@ -2070,17 +2092,28 @@ export class ArchiveScene {
     if (!this.layoutTransition.active) {
       this.positions.length = this.cells.length = this.normalPoolCount;
     }
+    // A shelf projection has stable identity until the source, catalog revision
+    // or layout changes. Still resolve each physical occurrence every frame:
+    // wrapping can replace just one row. Flight owns its own cell identities.
+    const shelves = this.catalogView && !this.layoutTransition.active
+      ? getMusicCatalogShelves(this.shelfView ? "shelf" : "array") : undefined;
+    const reuseCells = shelves && shelves === this.boundShelves;
+    this.boundShelves = undefined;
     for (let i = 0; i < this.normalPoolCount; i++) {
-      this.cells[i] = this.shelfView
+      const cell = this.shelfView
         ? i < LOOP_COLUMNS * MUSIC_SHELF_VIEW.slots
           ? musicShelfPoolCell(i, Math.round(center.lane), MUSIC_SHELF_VIEW.slots)
           : { lane: -1, row: MUSIC_ARRAY_VIEW.firstRow }
         :
         !musicIntro && (cinematic || !this.looping)
           ? poolCell(i, this.poolRows) : visibleCell(i, center, this.poolRows);
-      if (this.catalogView) this.cells[i] = musicSpatialCell(this.cells[i], this.shelfView);
+      if (!reuseCells || !sameCell(cell, this.cells[i])) {
+        this.cells[i] = this.catalogView ? musicSpatialCell(cell, this.shelfView) : cell;
+        if (shelves) this.boundRecords[i] = this.recordAtCell(this.cells[i]);
+      }
       this.cellPosition(this.cells[i], this.positions[i]);
     }
+    this.boundShelves = shelves;
     // Only the flight binding below replaces the ordinary cell array.
     const rackCells = this.shelfView ? (this.layoutTransition.active ? this.cells.slice() : this.cells) : [];
     const canonicalCatalog = this.currentCanonicalCatalog();
@@ -2373,6 +2406,12 @@ export class ArchiveScene {
     ].filter((mesh): mesh is THREE.InstancedMesh => !!mesh)) : undefined;
     this.drawSlots.length = 0;
     const shellRows = musicLibrary ? this.arrayAppearance.bindShellRows(this.instances) : undefined;
+    // Resolve buffer ownership once after binding. Diagnostic independent
+    // matrices, multiple row pools and Hi-Res rails still get their own writes.
+    const matrixWriters = this.instances.filter((mesh, i) => i === 0 || mesh.instanceMatrix !== sharedInstanceMatrix);
+    const rowWriters = this.instances.filter((mesh, i) => i === 0 || mesh.instanceColor !== shellRows);
+    const rails = this.instances.filter(mesh => mesh.userData.hiResRail)
+      .map(mesh => mesh.geometry.getAttribute("hiResAlbum") as THREE.InstancedBufferAttribute);
     // Every instance of a material shares its shader. A single fading row or
     // a flight that can cross the floor requires the original coverage test.
     let fullCoverage = musicLibrary && !this.layoutTransition.active;
@@ -2382,7 +2421,7 @@ export class ArchiveScene {
       const rowAppearance = this.layoutTransition.active
         ? this.layoutTransition.appearance(this.cells[i], laneAppearance(lane)) : laneAppearance(lane);
       const emerging = this.layoutTransition.active && this.layoutTransition.isExtra(this.cells[i]);
-      const recordIndex = this.recordAtCell(this.cells[i]);
+      const recordIndex = shelves ? this.boundRecords[i] : this.recordAtCell(this.cells[i]);
       if (recordIndex >= 0) lastRenderable = i;
       const slope = localArray ? 0 : (field(row + 0.5, lane) - field(row - 0.5, lane)) * Math.sign(spacing.row);
       this.dummy.position.set(
@@ -2408,7 +2447,7 @@ export class ArchiveScene {
           this.drawSlots.push(i);
         }
         this.layoutTransition.apply(this.dummy.matrix, this.cells[i]);
-        const slot = slotFrames.get(cellKey(this.cells[i]));
+        const slot = shelfIntroTime !== undefined ? slotFrames.get(cellKey(this.cells[i])) : undefined;
         if (shelfIntroTime !== undefined && slot) shelfEntryPose(this.dummy.matrix, shelfIntroTime, slot, entryCaseTop);
         if ((this.layoutTransition.active || shelfIntroTime !== undefined) && this.motionGeometrySamples.length < 8) {
           const { position: p, scale: s } = musicGeometryPose(this.dummy.matrix);
@@ -2418,18 +2457,14 @@ export class ArchiveScene {
               this.caseLayout.center.y, this.caseLayout.center.z).applyMatrix4(this.dummy.matrix).toArray() });
         }
       }
-      if (sharedInstanceMatrix) this.instances[0].setMatrixAt(i, this.dummy.matrix);
+      for (const inst of matrixWriters) inst.setMatrixAt(i, this.dummy.matrix);
       if (this.caseHitProxy && this.caseHitProxy.instanceMatrix !== sharedInstanceMatrix)
         this.caseHitProxy.setMatrixAt(i, this.dummy.matrix);
-      for (const inst of this.instances) {
-        if (inst.instanceMatrix !== sharedInstanceMatrix) inst.setMatrixAt(i, this.dummy.matrix);
-        if (inst === this.instances[0] || inst.instanceColor !== shellRows)
-          this.arrayAppearance.write(inst, i, rowAppearance.alpha, rowAppearance.tint, emerging);
-        if (inst.userData.hiResRail) {
-          const flags = inst.geometry.getAttribute("hiResAlbum") as THREE.InstancedBufferAttribute;
-          const hiRes = this.hiResAlbums[recordIndex] ? 1 : 0;
-          if (flags.getX(i) !== hiRes) { flags.setX(i, hiRes); flags.needsUpdate = true; }
-        }
+      for (const inst of rowWriters)
+        this.arrayAppearance.write(inst, i, rowAppearance.alpha, rowAppearance.tint, emerging);
+      for (const flags of rails) {
+        const hiRes = this.hiResAlbums[recordIndex] ? 1 : 0;
+        if (flags.getX(i) !== hiRes) { flags.setX(i, hiRes); flags.needsUpdate = true; }
       }
       if (musicLibrary && this.covers) {
         if (this.covers.array.instanceMatrix !== sharedInstanceMatrix) this.covers.array.setMatrixAt(i, this.dummy.matrix);
