@@ -63,7 +63,8 @@ export class CardAppearance {
           this.musicLighting?.shade(shader, mesh.userData.surface, mat);
           if (useGold) shadeHiResGold(shader, gold);
         });
-        mat.customProgramCacheKey = () => `editable-case-${mesh.userData.surface}-selected-v2-${useGold}`;
+        mat.customProgramCacheKey = () =>
+          `editable-case-${this.musicLighting?.surfaceProgram(mesh.userData.surface) ?? "standard"}-selected-v3-${useGold}`;
         continue;
       }
       const name = mesh.userData.surface as string;

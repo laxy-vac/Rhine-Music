@@ -1,5 +1,6 @@
 import { DynamicDrawUsage, InstancedBufferAttribute } from "three";
 import type { BufferGeometry, InstancedMesh } from "three";
+import type { MusicReturnDraws } from "./music-return-draws";
 
 type InstanceAttribute = InstancedBufferAttribute & {
   array: { [index: number]: number; readonly length: number; readonly byteLength: number; set(source: ArrayLike<number>, offset?: number): void };
@@ -146,8 +147,10 @@ function copyPackedAttribute(
       }
     }
   }
-  if (!end) return;
+  if (end) markRange(packed, start, end);
+}
 
+function markRange(packed: InstanceAttribute, start: number, end: number) {
   // Attribute updates can outlive a culled draw. Preserve both ends of any
   // pending range, including changes beyond this frame's compact count.
   for (const range of packed.updateRanges) {
@@ -194,6 +197,7 @@ export class MusicInstanceDrawList {
     meshes: readonly InstancedMesh[],
     slots: readonly number[] | ((mesh: InstancedMesh) => readonly number[]),
     render: () => void,
+    returns?: MusicReturnDraws,
   ): void {
     if (this.rendering) {
       render();
@@ -237,7 +241,11 @@ export class MusicInstanceDrawList {
         const buffers = this.getBuffers(mesh);
         if (!buffers?.supported || !buffers.drawGeometry || !buffers.packedMatrix) continue;
 
-        const common = shared.get(buffers.sourceMatrix);
+        // Tail membership can differ even for parts sharing a slot list. Keep
+        // their buffers private and leave unknown per-instance data alone.
+        const extend = returns?.has(mesh) && buffers.packedColor && !buffers.packedPreviousMatrix &&
+          !buffers.geometryAttributes.length ? returns : undefined;
+        const common = extend ? undefined : shared.get(buffers.sourceMatrix);
         let matrix = buffers.packedMatrix, color = buffers.packedColor;
         if (common && (meshSlots === common.slots || (meshSlots.length === common.slots.length &&
             meshSlots.every((slot, index) => slot === common.slots[index])))) {
@@ -246,7 +254,7 @@ export class MusicInstanceDrawList {
         } else {
           copyPackedAttribute(buffers.sourceMatrix, matrix, meshSlots);
           // A callback may return a mutable scratch list for the next mesh.
-          if (!common) shared.set(buffers.sourceMatrix, {
+          if (!common && !extend) shared.set(buffers.sourceMatrix, {
             slots: typeof slots === "function" ? meshSlots.slice() : meshSlots, buffers,
           });
         }
@@ -263,6 +271,14 @@ export class MusicInstanceDrawList {
         const meshWithPrevious = mesh as MeshWithPreviousMatrix;
         if (buffers.packedPreviousMatrix) meshWithPrevious.previousInstanceMatrix = buffers.packedPreviousMatrix;
         mesh.count = meshSlots.length;
+        if (extend && color) {
+          const count = extend.append(mesh, mesh.count, matrix, color);
+          if (count) {
+            for (const attr of [matrix, color])
+              markRange(attr, mesh.count * attr.itemSize, (mesh.count + count) * attr.itemSize);
+            mesh.count += count;
+          }
+        }
       }
 
       render();

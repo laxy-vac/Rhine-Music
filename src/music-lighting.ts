@@ -132,6 +132,15 @@ export class MusicSelectionLighting {
     `);
   }
 
+  /** Only differences in generated code belong in the program key. Three
+   * tracks the physical defines; each part still owns its material/uniforms. */
+  surfaceProgram(surface: string) {
+    if (surface === "Album_Print") return "print";
+    if (surface === "Frosted_Polymer") return "glass";
+    if (surface === "Ivory_Edges") return "spine";
+    return "shell";
+  }
+
   /** Shared by instances, the lifted CD and returning copies; no extra render pass.
    * WebGL transmission cannot propagate light between glass layers. This bounded
    * scattering term approximates that transport from the spine into the panel.
@@ -139,7 +148,8 @@ export class MusicSelectionLighting {
   shade(shader: THREE.WebGLProgramParametersWithUniforms, surface: string, material?: THREE.MeshPhysicalMaterial) {
     // Covers are independent surface prints. Keep this guard even when a
     // caller accidentally registers them with the shell lighting controller.
-    if (surface === "Album_Print") return;
+    const program = this.surfaceProgram(surface);
+    if (program === "print") return;
     // Punctual sources provide the authored diffuse illumination and shadows.
     // Specular/clearcoat/sheen reflection comes from the broad studio emitters
     // already baked into PMREM, not a second, zero-size highlight on the shell.
@@ -240,8 +250,8 @@ export class MusicSelectionLighting {
         sheenSpecularIndirect *= musicWindowLight;
       #endif
     `);
-    const glass = surface === "Frosted_Polymer";
-    const spine = surface === "Ivory_Edges";
+    const glass = program === "glass";
+    const spine = program === "spine";
     shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
       float guidedLight = vMusicWindow.y;
       outgoingLight *= mix(0.96, 1.04, guidedLight);

@@ -63,6 +63,7 @@ import { MusicLayoutTransition, shelfEntryFrame, shelfEntryCamera, shelfEntryPos
 import { shelfAssemblySlot, type ShelfSlotFrame } from "./music-shelf-deployment";
 import { MusicMatrixDrag } from "./music-matrix-drag";
 import { MusicInstanceDrawList } from "./music-instance-draw-list";
+import { MusicReturnDraws } from "./music-return-draws";
 import { MusicPartDrawSlots } from "./music-part-draw-slots";
 import { MusicAffineBox3 } from "./music-affine-box";
 import { MusicInstanceTransforms } from "./music-instance-transforms";
@@ -962,7 +963,8 @@ export class ArchiveScene {
           this.selectionLighting?.shade(shader, child.userData.surface, material);
           if (gold) shadeHiResGold(shader);
         });
-        material.customProgramCacheKey = () => `editable-case-${child.userData.surface}-array-v2-${gold}`;
+        material.customProgramCacheKey = () =>
+          `editable-case-${this.selectionLighting?.surfaceProgram(child.userData.surface) ?? "standard"}-array-v3-${gold}`;
         inst.castShadow = child.userData.casePart === "back" || child.userData.casePart === "frame";
         inst.receiveShadow = true; inst.frustumCulled = false;
         inst.visible = records.length > 0;
@@ -2982,11 +2984,18 @@ export class ArchiveScene {
     // buffers used for these render passes are packed, then restored together.
     const cullParts = separateShadows && !this.shelfView && !this.displayLayout.grid;
     if (cullParts) this.partDrawSlots.beginFrame(meshes, slots, this.drawFrustum);
+    const returns = cullParts && this.outgoing.length && this.musicArchiveInteractive && !this.targetDetail &&
+      this.detail < .001 && THREE.REVISION === "183" && this.canBatchReturns()
+      ? new MusicReturnDraws(this.instances, this.outgoing, this.drawFrustum) : undefined;
     const draw = () => this.composer.render();
     const primeDepth = this.shelfView && !this.layoutTransition.active && this.scenePass.samples === 4 &&
       this.instanceDrawList.enabled && THREE.REVISION === "183";
-    const render = () => this.instanceDrawList.render(meshes, cullParts ? this.partDrawSlots.forMesh : slots,
-      primeDepth ? () => this.arrayAppearance.renderMixedRows(this.renderer, this.instances, draw) : draw);
+    const drawPacked = () => {
+      if (returns) return returns.render(this.renderer, draw);
+      if (primeDepth) return this.arrayAppearance.renderMixedRows(this.renderer, this.instances, draw);
+      draw();
+    };
+    const render = () => this.instanceDrawList.render(meshes, cullParts ? this.partDrawSlots.forMesh : slots, drawPacked, returns);
     if (separateShadows && this.renderer.shadowMap.enabled)
       this.instanceShadows.render(this.renderer, this.scene, meshes, lights => {
         // The swept volume belongs to the key only. A different or additional
@@ -3005,6 +3014,14 @@ export class ArchiveScene {
       const key = `combination:v1:${import.meta.url}:${JSON.stringify(settings)}`;
       scheduleRenderPreparation(`combination:${this.scene.uuid}:${key}`, () => rememberRenderCombination(key, settings));
     }
+  }
+  private canBatchReturns() {
+    const appearance = activeCaseAppearance(this.caseSettings);
+    return (!appearance.transforms || !Object.keys(appearance.transforms).length) &&
+      this.instances.every(mesh => {
+        const surface = appearance.surfaces[mesh.userData.casePart as keyof typeof appearance.surfaces];
+        return surface?.preserveSource && surface.opacityOverride === undefined && surface.transmissionOverride === undefined;
+      });
   }
   projectCard(x: number, y: number) {
     this.model.updateMatrixWorld(true);
