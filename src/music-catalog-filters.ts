@@ -211,6 +211,7 @@ function restrictToDimensions(
   };
 }
 
+const choiceCollator = new Intl.Collator("zh-CN", { sensitivity: "base", numeric: true });
 function compareChoices(dimension: CatalogFilterDimension, left: MusicCatalogFilterChoice, right: MusicCatalogFilterChoice) {
   if (dimension === "decades") {
     if (left.key === unknownKey.decades) return right.key === unknownKey.decades ? 0 : 1;
@@ -220,7 +221,7 @@ function compareChoices(dimension: CatalogFilterDimension, left: MusicCatalogFil
   const unknown = unknownKey[dimension];
   if (left.key === unknown) return right.key === unknown ? 0 : 1;
   if (right.key === unknown) return -1;
-  return left.label.localeCompare(right.label, "zh-CN", { sensitivity: "base", numeric: true }) || left.key.localeCompare(right.key);
+  return choiceCollator.compare(left.label, right.label) || left.key.localeCompare(right.key);
 }
 
 /** Count real display entries after the active dimension's preceding filters. */

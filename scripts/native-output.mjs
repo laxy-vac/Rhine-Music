@@ -177,7 +177,11 @@ export class NativeOutput {
      effectiveSettings:{...job.settings},bypassed:view.bypassed,message:view.message,sampleRate:view.sampleRate,inputSampleRate:view.inputSampleRate,sourceDecoder:view.sourceDecoder,
      streaming:view.streaming===true,bufferedSeconds:view.bufferedSeconds,positionOffset:view.positionOffset,workers:view.workers};
  }
- trackMetadata(id){return this.store?.index?.albums?.flatMap(album=>album.tracks??[]).find(track=>track.id===id)??this.ftp?.track?.(id)??{}}
+ trackMetadata(id){
+   const local = this.store?.findTrack ? this.store.findTrack(id, false)?.track
+     : this.store?.index?.albums?.flatMap(album=>album.tracks??[]).find(track=>track.id===id)
+   return local ?? this.ftp?.track?.(id) ?? {}
+ }
  acceptTransition(value){
    const active=this.active;
    if(active&&value.session===active.session&&value.trackId&&value.trackId!==active.trackId&&this.queueTracks.has(value.trackId)){

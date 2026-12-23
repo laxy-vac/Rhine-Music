@@ -41,8 +41,8 @@ import { albumDetailWidth, archiveFraming, swipeDirection } from "./viewport-lay
 import { assetUrl as publicAsset } from "./asset-url";
 import { ThemeTransition } from "./theme-transition";
 import { defaultMusicStyle, normalizeMusicStyle, stylePalette, type MusicStyle } from "./music-style";
-import { getMusicCatalogOptions, getMusicCatalogVersion, getMusicCatalogGroups, getMusicFocusedEntry, getMusicEntryByKey } from "./music-catalog";
-import { getMusicCatalogShelves } from "./music-catalog-shelves";
+import { getMusicCatalogOptions, getMusicCatalogVersion, getMusicCatalogFingerprint, getMusicFocusedEntry, getMusicEntryByKey } from "./music-catalog";
+import { getMusicCatalogShelves, peekMusicEntryLocation } from "./music-catalog-shelves";
 import { MUSIC_ARRAY_VIEW, MUSIC_SHELF_VIEW, musicArrayPosition, musicPointerDragThreshold, resolveMusicDisplayLayout } from "./music-display-layout";
 import { musicArrayCompositionFrame } from "./music-layout-framing";
 import { musicSpatialCell, musicSpatialEntry, musicSpatialSelectionCell, musicShelfPoolCell } from "./music-spatial-layout";
@@ -922,8 +922,7 @@ export class ArchiveScene {
   }
 
   private catalogMotionFingerprint() {
-    const { show, group, sort } = getMusicCatalogOptions();
-    return JSON.stringify([show, group, sort, getMusicCatalogGroups().map(group => [group.key, group.entryKeys])]);
+    return getMusicCatalogFingerprint();
   }
 
   private clearLayoutTransition() {
@@ -1563,9 +1562,10 @@ export class ArchiveScene {
       if (!valid()) return;
       const focused = getMusicFocusedEntry(index);
       if (!focused) return;
-      const shelves = getMusicCatalogShelves(), lane = shelves.findIndex(shelf => shelf.entryKeys.includes(focused.key));
-      if (lane < 0) return;
-      const keys = new Set<string>(), shelf = shelves[lane], slot = shelf.entryKeys.indexOf(focused.key);
+      const location = peekMusicEntryLocation(focused.key);
+      if (!location) return;
+      const { shelf: lane, slot } = location, shelves = getMusicCatalogShelves();
+      const keys = new Set<string>(), shelf = shelves[lane];
       for (const next of [slot - 1, slot + 1]) if (shelf.entryKeys[next]) keys.add(shelf.entryKeys[next]);
       for (const next of [lane - 1, lane + 1]) {
         const neighbor = shelves[next];

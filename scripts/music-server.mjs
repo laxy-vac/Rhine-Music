@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promises as fs, createReadStream } from 'node:fs'
@@ -203,6 +204,11 @@ export async function createMusicServer({
   const interfaceAudio = new InterfaceAudio({ native, dataDir: store.dataDir ?? dataDir })
   const beforeMusicOutput = native.beforeMusicOutput
   native.beforeMusicOutput = async () => { await interfaceAudio.cancel(); await beforeMusicOutput?.call(native) }
+  // A fresh server must never acknowledge a token from a previous process.
+  // Providers without revision support retain the original full response.
+  const epoch = randomUUID()
+  const catalogToken = () => Number.isSafeInteger(store.catalogRevision) && Number.isSafeInteger(ftp.catalogRevision) && store.statusSnapshot
+    ? `${epoch}:${store.catalogRevision}:${ftp.catalogRevision}` : undefined
   const snapshot = () => {
     const local = store.snapshot(), remote = ftp.snapshot()
     return { ...local, albums: [...local.albums, ...remote], genres: [...local.genres, ...(remote.length ? [{ id: 'ftp-library', name: 'FTP 音乐', albumCount: remote.length }] : [])], ftp: ftp.status() }
@@ -278,7 +284,10 @@ export async function createMusicServer({
       if (route === '/api/library' && get) {
         // A user or Codex can edit genre-rules.json while the player is running.
         await store.reloadRules()
-        return json(response, 200, snapshot())
+        const catalogRevision = catalogToken()
+        if (catalogRevision && url.searchParams.get('ifCatalog') === catalogRevision)
+          return json(response, 200, { ...store.statusSnapshot(), ftp: ftp.status(), catalogRevision, unchanged: true })
+        return json(response, 200, { ...snapshot(), catalogRevision })
       }
       if (route === '/api/library/scan' && request.method === 'POST') {
         const value = await bodyJson(request)
@@ -421,7 +430,10 @@ export async function createMusicServer({
     }
   })
   server.requestTimeout = 30_000
-  server.once('close', () => { sony.close(); ftp.close(); void interfaceAudio.close().finally(() => native.close()).catch(() => {}) })
+  server.once('close', () => {
+    if (!providedStore) store.lookup.close()
+    sony.close(); ftp.close(); void interfaceAudio.close().finally(() => native.close()).catch(() => {})
+  })
   if (autoScan) server.once('listening', () => { void store.scan().catch(() => {}) })
   return { server, store, online, sony, ftp, native, interfaceAudio, lyrics, metadataEditor }
 }

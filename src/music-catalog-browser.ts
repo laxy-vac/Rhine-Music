@@ -532,9 +532,11 @@ export function setupCatalogBrowser(
     const snapshot = callbacks.snapshot();
     const summary = buildSummary(snapshot);
     const tabs = buildTabList();
-    const shelvesPanel = buildShelvesPanel(snapshot);
+    const shelvesPanel = activeTab === "shelves" ? buildShelvesPanel(snapshot) : makeElement("div", "catalog-browser__panel");
+    shelvesPanel.id = `${instanceId}-panel-shelves`;
     shelvesPanel.hidden = activeTab !== "shelves";
-    const filtersPanel = buildFiltersPanel(snapshot);
+    const filtersPanel = activeTab === "filters" ? buildFiltersPanel(snapshot) : makeElement("div", "catalog-browser__panel");
+    filtersPanel.id = `${instanceId}-panel-filters`;
     filtersPanel.hidden = activeTab !== "filters";
     if (searchPanel) searchPanel.hidden = activeTab !== "search";
     root.replaceChildren(summary, tabs, ...(searchPanel ? [searchPanel] : []), shelvesPanel, filtersPanel);

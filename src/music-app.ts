@@ -24,8 +24,9 @@ import "./music-style-page.css";
 import { defaultMusicStyle, normalizeMusicStyle, normalizeDesignProfiles, applyStylePalette, stylePalette, musicStyleMarkup, musicAppearanceControlsMarkup, syncMusicStyleAppearance, isMusicDesign, type MusicStyle, type DesignProfiles } from "./music-style";
 import { appearanceModeLabel, dayPaletteLabel, handleFutureAppearanceKey, syncFutureAppearancePicker } from "./future-appearance-picker";
 import "./header-appearance.css";
-import { getMusicCatalogShelves, getMusicRecordLocation, navigateMusicEntry } from "./music-catalog-shelves";
-import { configureMusicCatalogFilters, getMusicCatalogFilters, getMusicCatalogFilterChoices, getMusicCatalogFilterEntries } from "./music-catalog";
+import { getMusicCatalogShelves, getMusicRecordLocation, getMusicGroupPosition, getMusicRulerItems, navigateMusicEntry } from "./music-catalog-shelves";
+import { pollLocalLibrary } from "./music-library-sync";
+import { configureMusicCatalogFilters, getMusicCatalogFilters, getMusicCatalogFilterChoices, getMusicCatalogFilterEntries, getMusicCatalogSize } from "./music-catalog";
 import { changeCatalogFilter, normalizeCatalogFilters, type MusicCatalogFilterState } from "./music-catalog-filters";
 import { setupCatalogBrowser, type CatalogBrowserSnapshot, type CatalogFilterDimension, type CatalogBrowserTab } from "./music-catalog-browser";
 import { configureMusicCatalog, getMusicCatalogOptions, getMusicCatalogRecords, getMusicCatalogGroups, getMusicEntry, getMusicEntryByKey, getMusicFocusedEntry, focusMusicEntry } from "./music-catalog";
@@ -836,7 +837,8 @@ function genreName(id: string) {
   return genres.find((g) => g.id === id)?.name || trUi("未分类");
 }
 function currentAlbum() {
-  return albums.find((a) => a.id === records[musicApplication.selectedIndex]?.id);
+  const index = musicApplication.selectedIndex;
+  return albums[index]?.id === records[index]?.id ? albums[index] : albums.find(a => a.id === records[index]?.id);
 }
 function formatList(a: MusicAlbum) {
   return (
@@ -1191,11 +1193,11 @@ async function loadLibrary(force = false) {
   refreshing = true;
   const stateVersion = libraryStateVersion;
   try {
-    const next = await request<MusicLibrary>(
-      shelf === "online" ? "/api/online/library" : "/api/library",
-    );
+    const previous = library;
+    const next = shelf === "online" ? await request<MusicLibrary>("/api/online/library")
+      : await pollLocalLibrary(request, force ? undefined : previous);
     apiAvailable = true;
-    if (stateVersion === libraryStateVersion) await receiveLibrary(next, force);
+    if (stateVersion === libraryStateVersion && previous === library) await receiveLibrary(next, force);
   } catch (error) {
     apiAvailable = false;
     updateStatus();
@@ -1226,11 +1228,16 @@ async function receiveLibrary(next: MusicLibrary, force = false) {
   const scanFailed = libraryReceived && previousScan.running && !next.scan.running && !!next.scan.error;
   libraryReceived = true;
   const previousIntroductionRun = library.introductions;
-  const changed =
+  const sameLists = next.albums === library.albums && next.genres === library.genres;
+  const changed = !sameLists && !force && (
     JSON.stringify(next.albums) !== JSON.stringify(library.albums) ||
-    JSON.stringify(next.genres) !== JSON.stringify(library.genres);
+    JSON.stringify(next.genres) !== JSON.stringify(library.genres));
   library = next;
-  if (shelf === "local") rememberLocalLibrarySettings(next);
+  if (shelf === "local") {
+    if (sameLists && localSettingsReady && localSettingsLibrary.catalogRevision === next.catalogRevision)
+      localSettingsLibrary = { ...next, albums: localSettingsLibrary.albums, genres: localSettingsLibrary.genres };
+    else rememberLocalLibrarySettings(next);
+  }
   if (library.introductions?.running) introductionRequestError = "";
   if (changed || force) await applyLibrary();
   updateStatus();
@@ -1423,15 +1430,12 @@ function updateSelection(navigation?: ArchiveNavigation) {
   const sourceAlbum=track?{...a,artist:track.artist||a.artist,tracks:[track]}:a;
   const formatLabel = demo ? "DEMO" : albumFormatSummary(sourceAlbum);
   $("#selection-format").hidden = !formatLabel;
-  const groups = getMusicCatalogGroups();
-  const groupIndex = entry ? groups.findIndex(group => group.entryKeys.includes(entry.key)) : -1;
-  const group = groups[groupIndex];
+  const position = getMusicGroupPosition(entry.key);
+  const group = position?.group;
   const shelves = getMusicCatalogShelves();
   const shelfLocation = getMusicRecordLocation(musicApplication.selectedIndex);
-  const files = group ? group.entryKeys.flatMap(key => {
-    const item = getMusicEntryByKey(key); return item ? [item.index] : [];
-  }) : [];
-  const idx = files.indexOf(entry?.index ?? -1);
+  const files = group ? getMusicRulerItems(group) : [];
+  const idx = position?.slot ?? -1;
   const animated = selectionInitialized && selectionMotionEnabled();
   selectionInitialized = true;
   textMotion.update(
@@ -1471,10 +1475,11 @@ function updateSelection(navigation?: ArchiveNavigation) {
     profile.innerHTML = profileMarkup;
   }
   tickMotion.update(
-    files.map((index) => ({ index, id: getMusicEntry(index)?.key ?? String(index), title: getMusicEntry(index)?.record.title ?? "" })),
-    entry?.index ?? -1,
+    files,
+    entry.index,
     preferences.reduced,
     navigation,
+    idx,
   );
   syncMusicCatalogView();
   $("#detail-card-id").textContent =
@@ -1761,12 +1766,14 @@ function updateIntroductionStatus() {
     if (introductionsStarting && !job?.running)
       progress.removeAttribute("value");
   }
-  const missing = library.albums.filter((album) => !album.description?.trim());
   const coverage = document.querySelector<HTMLElement>(
     "#introduction-coverage",
   );
-  if (coverage)
+  const details = document.querySelector<HTMLDetailsElement>("#introduction-missing");
+  const missing = coverage || details ? library.albums.filter(album => !album.description?.trim()) : [];
+  if (coverage) {
     coverage.textContent = ui`已有介绍 ${library.albums.length - missing.length} / ${library.albums.length} 张 · 尚缺 ${missing.length} 张`;
+  }
   const status = document.querySelector<HTMLElement>("#introduction-status");
   if (status)
     status.textContent = !apiAvailable
@@ -1788,13 +1795,12 @@ function updateIntroductionStatus() {
     for (const progressStatus of document.querySelectorAll<HTMLElement>("[data-album-source-apply-status]"))
       progressStatus.textContent = status?.textContent ?? "";
   }
-  const details = document.querySelector<HTMLDetailsElement>(
-    "#introduction-missing",
-  );
   if (details) {
     details.hidden = !missing.length;
     details.querySelector("summary")!.textContent =
       ui`查看尚缺介绍的 ${missing.length} 张专辑`;
+    details.ontoggle = () => updateIntroductionStatus();
+    if (!details.open) return;
     details.querySelector("ul")!.innerHTML = missing
       .map(
         (album) =>
@@ -2911,19 +2917,21 @@ document.addEventListener("keydown", (event) => {
 
 function renderSearchPanel(host: HTMLElement) {
   searchGenre = "";
+  const usedGenres = new Set(albums.map(album => album.genreId));
   host.innerHTML =
     ui`<div class="panel-search-field">${icons.search}<input class="album-search" id="album-search" type="search" placeholder="专辑、歌曲、歌手、流派…" aria-label="搜索专辑与歌曲"></div><div class="genre-filters" aria-label="流派筛选"><button type="button" data-filter="" class="active" aria-pressed="true">全部</button>${genres
-      .filter((g) => albums.some((a) => a.genreId === g.id))
+      .filter((g) => usedGenres.has(g.id))
       .map((g) => `<button type="button" data-filter="${esc(g.id)}" aria-pressed="false">${esc(g.name)}</button>`)
       .join("")}</div><div class="search-results-heading"><span>匹配结果</span><span id="search-result-count" role="status" aria-live="polite"></span></div><div id="album-results"></div>`;
-  renderSearchResults();
+  // The catalog browser refreshes results after mounting the panel.
 }
 let searchGenre = "";
-function renderSearchResults() {
+function renderSearchResults(limit = 100) {
   const query = ($<HTMLInputElement>("#album-search")?.value || "")
     .trim()
     .toLocaleLowerCase();
   const results: string[] = [];
+  let matches = 0;
   const visible = getMusicCatalogGroups().flatMap(group => group.entryKeys).flatMap(key => { const entry = getMusicEntryByKey(key); return entry ? [entry] : []; });
   const visibleAlbums = new Set(visible.map(entry => entry.albumId));
   const visibleTracks = musicApplication.view.show === "tracks" ? new Set(visible.flatMap(entry => entry.trackId ? [entry.trackId] : [])) : undefined;
@@ -2931,12 +2939,13 @@ function renderSearchResults() {
     if (!visibleAlbums.has(a.id)) continue;
     if (searchGenre && a.genreId !== searchGenre) continue;
     if (!query || `${a.title} ${a.artist} ${genreName(a.genreId)}`.toLocaleLowerCase().includes(query)) {
-      results.push(ui`<button type="button" class="album-result" data-album="${esc(a.id)}"><span class="result-cover">${cover(a)}</span><span class="result-copy"><strong title="${esc(a.title)}">${esc(a.title)}</strong><small title="${esc(a.artist)} · ${esc(genreName(a.genreId))}">${esc(a.artist)} · ${esc(genreName(a.genreId))}</small></span><em>专辑</em><i aria-hidden="true">↗</i></button>`);
+      if (++matches <= limit) results.push(ui`<button type="button" class="album-result" data-album="${esc(a.id)}"><span class="result-cover">${cover(a)}</span><span class="result-copy"><strong title="${esc(a.title)}">${esc(a.title)}</strong><small title="${esc(a.artist)} · ${esc(genreName(a.genreId))}">${esc(a.artist)} · ${esc(genreName(a.genreId))}</small></span><em>专辑</em><i aria-hidden="true">↗</i></button>`);
     }
     if (!query) continue;
     for (const track of a.tracks) {
       if (visibleTracks && !visibleTracks.has(track.id)) continue;
       if (!`${track.title} ${track.artist}`.toLocaleLowerCase().includes(query)) continue;
+      if (++matches > limit) continue;
       // Preserve the exact song identity; selecting a result navigates without playing.
       results.push(ui`<button type="button" class="album-result song-result" data-album="${esc(a.id)}" data-search-track="${esc(track.id)}" aria-label="定位歌曲 ${esc(track.title)}，${esc(a.title)}"><span class="result-cover">${cover(a)}</span><span class="result-copy"><strong title="${esc(track.title)}">${esc(track.title)}</strong><small title="${esc(track.artist)} · ${esc(a.title)}">${esc(track.artist)} · ${esc(a.title)}</small></span><em>歌曲</em><i aria-hidden="true">↗</i></button>`);
     }
@@ -2944,7 +2953,19 @@ function renderSearchResults() {
   $("#album-results").innerHTML = results.length
     ? results.join("")
     : trUi('<div class="no-results">没有找到专辑或歌曲。</div>');
-  $("#search-result-count").textContent = String(results.length).padStart(2, "0");
+  $("#search-result-count").textContent = String(matches).padStart(2, "0");
+  if (matches > limit) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "subtle";
+    more.textContent = `${uiLanguage() === "en" ? "Show more" : "显示更多"} · ${limit} / ${matches}`;
+    more.onclick = event => {
+      event.stopPropagation();
+      renderSearchResults(limit + 100);
+      $("#album-results").querySelectorAll<HTMLButtonElement>(".album-result")[limit]?.focus({ preventScroll: true });
+    };
+    $("#album-results").append(more);
+  }
 }
 function processingPresetMarkup() {
   const activeId = processingPresetStore.activeId || "current";
@@ -4336,11 +4357,10 @@ function syncMusicCatalogView() {
   const hint = stage.querySelector(".music-keyhint");
   if (hint?.childNodes[0]?.nodeType === Node.TEXT_NODE) hint.childNodes[0].textContent = `← → ${uiLanguage() === "en" ? "shelf" : "货架"} `;
   if (hint?.childNodes[2]?.nodeType === Node.TEXT_NODE) hint.childNodes[2].textContent = ` ↑ ↓ ${uiLanguage() === "en" ? view.show === "tracks" ? "track" : "album" : view.show === "tracks" ? "曲目" : "专辑"} `;
-  const groups = getMusicCatalogGroups();
   const entry = getMusicFocusedEntry(musicApplication.selectedIndex);
-  const groupIndex = entry ? groups.findIndex(group => group.entryKeys.includes(entry.key)) : -1;
-  const group = groups[groupIndex];
-  const slot = entry && group ? group.entryKeys.indexOf(entry.key) : -1;
+  const position = entry && getMusicGroupPosition(entry.key);
+  const group = position?.group;
+  const slot = position?.slot ?? -1;
   const shelves = getMusicCatalogShelves();
   const location = getMusicRecordLocation(musicApplication.selectedIndex);
   const loop = view.layout === "array";
@@ -4358,7 +4378,7 @@ function syncMusicCatalogView() {
   ] as const) stage.querySelectorAll<HTMLButtonElement>(`[data-action="${action}"]`).forEach(button => { button.disabled = disabled; });
   stage.dataset.musicLayout = scene?.musicDisplayLayout.effective ?? view.layout;
   catalogGrid?.update(view.layout, musicApplication.selectedIndex, musicApplication.mode === "detail", !albums.length);
-  syncMusicViewControls(stage, view, getMusicGridPage().total);
+  syncMusicViewControls(stage, view, getMusicCatalogSize());
   for (const select of stage.querySelectorAll<HTMLSelectElement>("select[data-library-browse-field]")) {
     const field = select.dataset.libraryBrowseField as "group" | "sort";
     const choices = libraryBrowseChoices(field);
@@ -5003,7 +5023,7 @@ document.addEventListener("keydown", (e) => {
     }
     if (page === "music" && musicApplication.mode === "archive" && (e.key === "Home" || e.key === "End")) {
       const entry = getMusicFocusedEntry(musicApplication.selectedIndex);
-      const files = entry ? getMusicCatalogGroups().find(group => group.entryKeys.includes(entry.key))?.entryKeys : undefined;
+      const files = entry ? getMusicGroupPosition(entry.key)?.group.entryKeys : undefined;
       if (files?.length) { const entry=getMusicEntryByKey(e.key === "Home" ? files[0] : files[files.length-1]);if(entry){e.preventDefault();focusMusicEntry(entry.key);select(entry.recordIndex);}return; }
     }
   }

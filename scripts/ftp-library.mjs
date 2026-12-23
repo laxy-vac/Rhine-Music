@@ -37,6 +37,7 @@ export class FtpLibrary {
     this.dataDir = path.resolve(dataDir, 'ftp-library')
     this.cacheDir = path.join(this.dataDir, 'audio-cache')
     this.config = null; this.index = []; this.clients = new Set(); this.downloads = new Map()
+    this.catalogRevision = 0
     this.scanStatus = { running: false }; this.connected = false
     this.reservedBytes = 0
     this.metadataReads = new Map(); this.indexWrites = Promise.resolve()
@@ -75,7 +76,7 @@ export class FtpLibrary {
     const file = path.join(this.dataDir,'connection.json')
     await fs.writeFile(`${file}.tmp`,JSON.stringify(config),{ mode: 0o600 }); await fs.rename(`${file}.tmp`,file)
     this.config = config; this.connected = true
-    if (changed) this.index = []
+    if (changed) { this.index = []; this.catalogRevision++ }
     void this.scan().catch(() => {})
     return this.status()
   }
@@ -83,6 +84,7 @@ export class FtpLibrary {
     if (this.scanTask || this.downloads.size || this.metadataReads.size) throw bad('FTP 正在读取，请稍后断开。',409)
     await this.indexWrites.catch(() => {})
     this.config = null; this.index = []; this.connected = false; this.scanStatus = { running: false }
+    this.catalogRevision++
     await fs.rm(path.join(this.dataDir,'connection.json'),{ force: true })
     await fs.rm(path.join(this.dataDir,'index.json'),{ force: true })
     return this.status()
@@ -147,6 +149,7 @@ export class FtpLibrary {
     return this.index.map(({_cover,_singleFile,...album}) => ({ ...album, ...(_cover?{coverUrl:`/api/ftp/artwork/${album.id}?v=${_cover.file}`} : {}), tracks: album.tracks.map(({ _remote,_size,_modified,_metadata,...track }) => track) }))
   }
   saveIndex() {
+    this.catalogRevision++
     const bytes=JSON.stringify({source:this.sourceKey(),albums:this.index}),file=path.join(this.dataDir,'index.json')
     const write=this.indexWrites.catch(()=>{}).then(async()=>{await fs.writeFile(`${file}.tmp`,bytes);await fs.rename(`${file}.tmp`,file)})
     this.indexWrites=write;return write

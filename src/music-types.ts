@@ -101,6 +101,8 @@ export interface LibraryRoot {
 
 export interface MusicLibrary {
   version: 1;
+  /** Server-scoped identity of the combined local + FTP album and genre lists. */
+  catalogRevision?: string;
   albums: MusicAlbum[];
   genres: MusicGenre[];
   roots: LibraryRoot[];

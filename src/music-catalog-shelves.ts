@@ -36,7 +36,7 @@ type ShelfCache = {
   groups: MusicCatalogGroup[];
   shelves: MusicCatalogShelf[];
   locations: Map<string, MusicEntryLocation>;
-  groupIndexByEntry: Map<string, number>;
+  groupPositions: Map<string, { group: MusicCatalogGroup; slot: number }>;
 };
 
 let cachedSource: ArchiveRecord[] | undefined;
@@ -66,8 +66,8 @@ function rebuildShelves(source: ArchiveRecord[], catalogVersion: number, layout:
   }
 
   const locations = new Map<string, MusicEntryLocation>();
-  const groupIndexByEntry = new Map<string, number>();
-  groups.forEach((group, groupIndex) => group.entryKeys.forEach(key => groupIndexByEntry.set(key, groupIndex)));
+  const groupPositions: ShelfCache["groupPositions"] = new Map();
+  groups.forEach(group => group.entryKeys.forEach((key, slot) => groupPositions.set(key, { group, slot })));
   const entryKeys = new Set(getMusicDisplayEntries().map(entry => entry.key));
   shelves.forEach((shelf, shelfIndex) => {
     shelf.entryKeys.forEach((key, slot) => {
@@ -75,7 +75,7 @@ function rebuildShelves(source: ArchiveRecord[], catalogVersion: number, layout:
         locations.set(key, { shelf: shelfIndex, slot });
     });
   });
-  return { source, catalogVersion, groups, shelves, locations, groupIndexByEntry };
+  return { source, catalogVersion, groups, shelves, locations, groupPositions };
 }
 
 function ensureShelfCache(layout = getMusicCatalogOptions().layout): ShelfCache {
@@ -94,6 +94,28 @@ function ensureShelfCache(layout = getMusicCatalogOptions().layout): ShelfCache 
 
 export function getMusicCatalogShelves(layout?: MusicLayout): readonly MusicCatalogShelf[] {
   return ensureShelfCache(layout).shelves;
+}
+
+export function getMusicGroupPosition(key: string) {
+  return ensureShelfCache().groupPositions.get(key);
+}
+
+const rulerItems = new WeakMap<MusicCatalogGroup, { index: number; id: string; title: string }[]>();
+export function getMusicRulerItems(group: MusicCatalogGroup) {
+  let items = rulerItems.get(group);
+  if (!items) {
+    items = group.entryKeys.map(id => {
+      const entry = getMusicEntryByKey(id)!;
+      return { index: entry.index, id, title: entry.record.title };
+    });
+    rulerItems.set(group, items);
+  }
+  return items;
+}
+
+/** Unlike navigation, prefetch must not change the remembered row of a shelf. */
+export function peekMusicEntryLocation(key: string) {
+  return ensureShelfCache().locations.get(key);
 }
 
 export function getMusicEntryLocation(key: string, layout?: MusicLayout): MusicEntryLocation | null {
@@ -118,13 +140,10 @@ export function navigateMusicEntry(
   const entry = getMusicFocusedEntry(recordIndex);
   const layout = getMusicCatalogOptions().layout;
   const cache = ensureShelfCache(layout);
-  const groupIndex = entry ? cache.groupIndexByEntry.get(entry.key) : undefined;
+  const position = entry ? cache.groupPositions.get(entry.key) : undefined;
   const step = Math.trunc(direction);
-  if (!entry || groupIndex === undefined || !step) return undefined;
-
-  const currentGroup = cache.groups[groupIndex];
-  const currentSlot = currentGroup?.entryKeys.indexOf(entry.key) ?? -1;
-  if (!currentGroup || currentSlot < 0) return undefined;
+  if (!entry || !position || !step) return undefined;
+  const { group: currentGroup, slot: currentSlot } = position;
   const wraps = layout === "array";
   if (axis === "lane") {
     const location = cache.locations.get(entry.key);

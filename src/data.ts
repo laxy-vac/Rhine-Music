@@ -24,6 +24,7 @@ export let archiveColumns = content.columns;
 export let musicLibrary = false;
 export let slotStride = 32;
 let filesByColumn = archiveColumns.map((name) => records.flatMap((record, index) => record.category === name ? [index] : []));
+let slotByRecord: number[] = [];
 
 /** Replace the view model atomically; audio files and their metadata stay intact. */
 export function setMusicAlbums(albums: MusicAlbum[], genres: MusicGenre[] = [], sortMode: MusicSortMode = "genre") {
@@ -31,7 +32,7 @@ export function setMusicAlbums(albums: MusicAlbum[], genres: MusicGenre[] = [], 
   const ordered = orderMusicAlbums(albums, sortMode);
   const usedGenres = new Set(ordered.map((album) => album.genreId));
   const names = new Map(genres.map((genre) => [genre.id, genre.name]));
-  const genreIds = [...genres.map((genre) => genre.id).filter((id) => usedGenres.has(id)), ...usedGenres].filter((id, index, all) => all.indexOf(id) === index);
+  const genreIds = [...new Set([...genres.map(genre => genre.id).filter(id => usedGenres.has(id)), ...usedGenres])];
   const genreNames = genreIds.map((id) => names.get(id) ?? id ?? "未分类");
   categories = ["全部专辑", ...genreNames];
   records = ordered.map((album) => ({
@@ -66,15 +67,23 @@ export function setMusicAlbums(albums: MusicAlbum[], genres: MusicGenre[] = [], 
   } else {
     archiveColumns = genreNames;
     // Use stable genre IDs even when custom genres share a display name.
-    filesByColumn = genreIds.map((id) => ordered.flatMap((album, index) => album.genreId === id ? [index] : []));
+    const columns = new Map(genreIds.map(id => [id, [] as number[]]));
+    ordered.forEach((album, index) => columns.get(album.genreId)!.push(index));
+    filesByColumn = [...columns.values()];
   }
-  slotStride = Math.max(32, ...filesByColumn.map((files) => files.length + 12));
+  slotStride = filesByColumn.reduce((stride, files) => Math.max(stride, files.length + 12), 32);
+  slotByRecord = new Array(ordered.length);
+  filesByColumn.forEach((files, lane) => files.forEach((index, offset) => {
+    slotByRecord[index] = lane * slotStride + 12 + offset;
+  }));
 }
 
 export function columnFiles(lane: number) {
   return filesByColumn[lane] ?? [];
 }
 export function fileLocation(index: number) {
+  const slot = slotByRecord[index];
+  if (slot !== undefined) return { lane: Math.floor(slot / slotStride), row: slot % slotStride, slot };
   const lane = Math.max(0, filesByColumn.findIndex((files) => files.includes(index)));
   const row = 12 + Math.max(0, columnFiles(lane).indexOf(index));
   return { lane, row, slot: lane * slotStride + row };

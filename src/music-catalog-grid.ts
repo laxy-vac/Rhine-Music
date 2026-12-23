@@ -1,5 +1,5 @@
 import { musicGridMarkup } from "./music-catalog-markup";
-import { getMusicCatalogRecords, getMusicCatalogVersion, getMusicFocusedEntry, getMusicCatalogFilters } from "./music-catalog";
+import { getMusicCatalogSize, getMusicCatalogVersion, getMusicFocusedEntry, getMusicCatalogFilters } from "./music-catalog";
 import { musicApplication } from "./music-application-state";
 import { getMusicGridPage, revealMusicGridEntry } from "./music-grid-page";
 import type { MusicLayout } from "./music-view-settings";
@@ -39,7 +39,7 @@ export function setupMusicCatalogGrid(root: HTMLElement) {
     update(layout: MusicLayout, index: number, open: boolean, emptyLibrary = false) {
       const wasHidden = !visible();
       rememberPosition();
-      host.hidden = open || emptyLibrary || (layout !== "grid" && getMusicCatalogRecords().length > 0);
+      host.hidden = open || emptyLibrary || (layout !== "grid" && getMusicCatalogSize() > 0);
       if (host.hidden) return;
       if (wasHidden) restorePosition();
       const entry = getMusicFocusedEntry(index);

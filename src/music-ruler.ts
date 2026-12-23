@@ -306,15 +306,17 @@ export function setupMusicRuler(host: HTMLElement) {
   measure();
 
   return {
-    update(nextItems: MusicRulerItem[], selected: number, reduceMotion: boolean, navigation?: ArchiveNavigation) {
+    update(nextItems: MusicRulerItem[], selected: number, reduceMotion: boolean, navigation?: ArchiveNavigation, knownRow?: number) {
       if (disposed) return;
       reduced = reduceMotion;
       const now = performance.now();
-      const nextKey = JSON.stringify(nextItems.map((item) => [item.id ?? item.index, item.index]));
+      const nextKey = nextItems === items && knownRow !== undefined ? groupKey
+        : JSON.stringify(nextItems.map((item) => [item.id ?? item.index, item.index]));
       const changedGroup = nextKey !== groupKey;
       const changedSelection = selected !== selectedIndex;
       const first = !populated;
-      const row = Math.max(0, nextItems.findIndex((item) => item.index === selected));
+      const row = knownRow !== undefined && nextItems[knownRow]?.index === selected ? knownRow
+        : Math.max(0, nextItems.findIndex((item) => item.index === selected));
       const rowDirection = navigation && "axis" in navigation && navigation.axis === "row"
         ? navigation.direction : 0;
       items = nextItems;

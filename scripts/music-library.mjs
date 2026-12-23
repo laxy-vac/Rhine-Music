@@ -6,6 +6,7 @@ import { readAudioMetadata as parseFile, AUDIO_METADATA_VERSION } from './read-a
 import { normalizeReplayGainTags } from './replaygain-tags.mjs'
 import { AlbumIntroductionProvider } from './album-introductions.mjs'
 import { readTrackArtworkOverride } from './track-artwork-overrides.mjs'
+import { MusicLibraryLookup } from './music-library-lookup.mjs'
 import { splitMusicMetadataValues } from '../src/music-metadata-values.mjs'
 import { validateGenreRules as validateRules } from '../src/music-genre-rules.mjs'
 export { validateRules }
@@ -67,14 +68,22 @@ async function readJson(file, fallback) {
   catch (error) { if (error.code === 'ENOENT') return structuredClone(fallback); throw new Error(`无法读取 ${file}: ${error.message}`) }
 }
 
-export function resolveGenre(album, rules) {
+function genreAliases(rules) {
+  const aliases = new Map()
+  for (const genre of rules.genres) for (const alias of [genre.name, genre.id, ...(genre.aliases ?? [])]) {
+    const key = normalized(alias)
+    if (!aliases.has(key)) aliases.set(key, genre.id)
+  }
+  return aliases
+}
+
+export function resolveGenre(album, rules, aliases = genreAliases(rules)) {
   const override = Object.hasOwn(rules.albumOverrides, album.id) ? rules.albumOverrides[album.id] : undefined
   if (override && rules.genres.some((genre) => genre.id === override)) return override
   const inputs = unique([...(album._onlineGenres ?? []), ...(album._localGenres ?? album.rawGenres ?? [])])
   for (const input of inputs) {
-    const target = normalized(input)
-    const match = rules.genres.find((genre) => [genre.name, genre.id, ...(genre.aliases ?? [])].some((alias) => normalized(alias) === target))
-    if (match) return match.id
+    const match = aliases.get(normalized(input))
+    if (match !== undefined) return match
   }
   return inputs.length ? `source-${hash(normalized(inputs[0]))}` : 'unclassified'
 }
@@ -217,6 +226,8 @@ function albumFromTracks(root, entry, sourceTracks, previous) {
 export class MusicLibraryStore {
   constructor({ dataDir, defaultRoots = [], metadataParser = parseFile, fetcher = globalThis.fetch, musicBrainzContact = process.env.MUSICBRAINZ_CONTACT, introductionProvider, onChange = () => {} }) {
     this.dataDir = path.resolve(dataDir)
+    this.lookup = new MusicLibraryLookup(this.dataDir)
+    this.catalogRevision = 0
     this.defaultRoots = defaultRoots
     this.parseFile = metadataParser
     this.fetcher = fetcher
@@ -245,10 +256,13 @@ export class MusicLibraryStore {
     this.rules = validateRules(await readJson(path.join(this.dataDir, 'genre-rules.json'), DEFAULT_RULES))
     if (!(await exists(path.join(this.dataDir, 'genre-rules.json')))) await writeJsonAtomic(path.join(this.dataDir, 'genre-rules.json'), this.rules)
     await writeJsonAtomic(path.join(this.dataDir, 'config.json'), this.config)
+    this.lookup.bind(this.index.albums)
     return this
   }
 
   saveIndex() {
+    this.catalogRevision++
+    this.lookup.bind(this.index.albums)
     // Serialize snapshots so an enrichment finishing during a scan cannot leave
     // an older snapshot on disk after a newer one has been written.
     const snapshot = structuredClone(this.index)
@@ -257,7 +271,9 @@ export class MusicLibraryStore {
   }
 
   async reloadRules() {
-    this.rules = validateRules(await readJson(path.join(this.dataDir, 'genre-rules.json'), DEFAULT_RULES))
+    const rules = validateRules(await readJson(path.join(this.dataDir, 'genre-rules.json'), DEFAULT_RULES))
+    if (!sameJson(rules, this.rules)) this.catalogRevision++
+    this.rules = rules
   }
 
   async updateRules(value) {
@@ -266,6 +282,7 @@ export class MusicLibraryStore {
     if (await exists(file)) await fs.copyFile(file, `${file}.backup`)
     await writeJsonAtomic(file, rules)
     this.rules = rules
+    this.catalogRevision++
     this.onChange()
     return rules
   }
@@ -292,6 +309,7 @@ export class MusicLibraryStore {
       }
     }
     await writeJsonAtomic(path.join(this.dataDir, 'config.json'), next)
+    if (!sameJson(this.config.roots, next.roots)) this.catalogRevision++
     this.config = next
     this.musicBrainzContact = next.musicBrainzContact || this.environmentContact
     return next
@@ -300,8 +318,9 @@ export class MusicLibraryStore {
   snapshot() {
     const counts = new Map()
     const generated = new Map()
+    const aliases = genreAliases(this.rules)
     const albums = this.index.albums.filter((album) => this.config.roots.includes(album._root)).map((album) => {
-      const genreId = resolveGenre(album, this.rules)
+      const genreId = resolveGenre(album, this.rules, aliases)
       counts.set(genreId, (counts.get(genreId) ?? 0) + 1)
       if (genreId.startsWith('source-')) generated.set(genreId, { id: genreId, name: album._onlineGenres?.[0] ?? album._localGenres?.[0] ?? album.rawGenres[0] })
       return {
@@ -320,8 +339,12 @@ export class MusicLibraryStore {
       }
     })
     const genres = [...this.rules.genres, ...generated.values()].filter((genre) => counts.has(genre.id)).map((genre) => ({ ...genre, albumCount: counts.get(genre.id) ?? 0 }))
+    return { ...this.statusSnapshot(), albums, genres }
+  }
+
+  statusSnapshot() {
     return {
-      version: 1, albums, genres,
+      version: 1,
       roots: this.config.roots.map((root) => this.index.roots.find((entry) => entry.path === root) ?? { path: root, status: 'unscanned' }),
       scan: { ...this.scanStatus }, onlineEnabled: !!this.config.onlineEnabled, enrich: { ...this.enrichStatus },
       introductions: { ...this.introductionsStatus },
@@ -374,8 +397,10 @@ export class MusicLibraryStore {
           }
         }
         // A concurrent online request may have updated the prior objects.
+        const byId = new Map()
+        for (const entry of this.index.albums) if (!byId.has(entry.id)) byId.set(entry.id, entry)
         for (const album of nextAlbums) {
-          const current = this.index.albums.find((entry) => entry.id === album.id)
+          const current = byId.get(album.id)
           if (current && current.title === album.title && current.artist === album.artist && current.year === album.year && current._userInfo) {
             // Preserve a user edit that completed while this scan was rebuilding its snapshot.
             album._userInfo = structuredClone(current._userInfo)
@@ -506,29 +531,39 @@ export class MusicLibraryStore {
     return tracks
   }
 
-  trackFile(id) {
-    for (const album of this.index.albums) if (this.config.roots.includes(album._root)) {
-      const track = album.tracks.find((entry) => entry.id === id)
-      if (track) return { path: track._path, mime: audioMime(track._path), allowedRoot: album._root }
+  findAlbum(id) {
+    const album = this.lookup.find(this.index.albums, id, false)?.album
+    if (album) return this.config.roots.includes(album._root) ? album : undefined
+    return this.index.albums.find(entry => entry.id === id && this.config.roots.includes(entry._root))
+  }
+
+  findTrack(id, activeOnly = true) {
+    const hit = this.lookup.find(this.index.albums, id, true)
+    if (hit) return !activeOnly || this.config.roots.includes(hit.album._root) ? hit : undefined
+    for (const album of this.index.albums) if (!activeOnly || this.config.roots.includes(album._root)) {
+      const track = album.tracks.find(entry => entry.id === id)
+      if (track) return { album, track }
     }
-    return null
+  }
+
+  trackFile(id) {
+    const hit = this.findTrack(id)
+    return hit ? { path: hit.track._path, mime: audioMime(hit.track._path), allowedRoot: hit.album._root } : null
   }
 
   artworkFile(id) {
-    const album = this.index.albums.find((entry) => entry.id === id && this.config.roots.includes(entry._root))
+    const album = this.findAlbum(id)
     const cover = album?._userInfo?.cover ?? album?._defaultCover ?? album?._cover
     return cover ? { ...cover, allowedRoot: cover.embedded ? this.dataDir : album._root } : null
   }
 
   trackArtworkFile(id) {
-    for (const album of this.index.albums) if (this.config.roots.includes(album._root)) {
-      const track = album.tracks.find(item => item.id === id)
-      if (!track) continue
-      const override = track._coverOverride
-      const cover = override?.mode === 'sidecar' ? override : override?.mode === 'embedded' ? track._embeddedCover : undefined
-      return cover ? { ...cover, allowedRoot: cover.embedded ? this.dataDir : album._root } : this.artworkFile(album.id)
-    }
-    return null
+    const hit = this.findTrack(id)
+    if (!hit) return null
+    const { album, track } = hit
+    const override = track._coverOverride
+    const cover = override?.mode === 'sidecar' ? override : override?.mode === 'embedded' ? track._embeddedCover : undefined
+    return cover ? { ...cover, allowedRoot: cover.embedded ? this.dataDir : album._root } : this.artworkFile(album.id)
   }
 
   /** Refresh and regroup cached entries after one explicit tag edit. No directory scan. */

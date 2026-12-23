@@ -43,6 +43,7 @@ let cachedVersion = -1;
 let displayVersion = 0;
 let clearedCatalogState: { source: ArchiveRecord[]; version: number } | undefined;
 let cachedGroups: MusicCatalogGroup[] = [];
+let catalogFingerprint: string | undefined;
 let cachedEntrySource: ArchiveRecord[] | undefined;
 let cachedEntryShow: MusicViewSettings["show"] | undefined;
 let cachedDisplayEntries: MusicDisplayEntry[] = [];
@@ -60,6 +61,7 @@ registerRenderCacheClear(() => {
   cachedSource = undefined;
   cachedVersion = -1;
   cachedGroups = [];
+  catalogFingerprint = undefined;
   cachedEntrySource = undefined;
   cachedEntryShow = undefined;
   cachedDisplayEntries = [];
@@ -68,8 +70,7 @@ registerRenderCacheClear(() => {
   firstVisibleByRecord = new Map();
 });
 
-const compareText = (a: string, b: string) =>
-  a.localeCompare(b, "zh-CN", { sensitivity: "base", numeric: true });
+const compareText = new Intl.Collator("zh-CN", { sensitivity: "base", numeric: true }).compare;
 
 const albumOf = (entry: MusicDisplayEntry) => entry.album ?? entry.record.album;
 const artistOf = (entry: MusicDisplayEntry) =>
@@ -256,23 +257,26 @@ function recordMatches(entry: MusicDisplayEntry, words: string[]) {
 
 function sortEntryIndexes(indices: number[], entries: MusicDisplayEntry[]) {
   const sort = musicApplication.view.sort;
-  return indices.sort((a, b) => {
-    const left = entries[a];
-    const right = entries[b];
+  if (indices.length < 2) return indices;
+  // Parse joined credits and normalize titles once per entry, not per comparison.
+  return indices.map(index => {
+    const entry = entries[index];
+    return { index, entry, artist: leadArtistOf(entry).trim() || undefined, title: completeTitleOf(entry),
+      album: albumTitleOf(entry) || undefined, genre: genreNameOf(entry) || undefined,
+      year: sort === "decade" ? yearOf(entry) : undefined };
+  }).sort((left, right) => {
     const primaryOrder = sort === "genre"
-      ? compareOptionalText(genreNameOf(left) || undefined, genreNameOf(right) || undefined)
+      ? compareOptionalText(left.genre, right.genre)
       : sort === "artist"
-        ? compareOptionalText(leadArtistOf(left).trim() || undefined, leadArtistOf(right).trim() || undefined)
+        ? compareOptionalText(left.artist, right.artist)
         : sort === "az"
-          ? compareOptionalText(completeTitleOf(left), completeTitleOf(right))
-          : compareOptionalNumber(yearOf(left), yearOf(right));
+          ? compareOptionalText(left.title, right.title)
+          : compareOptionalNumber(left.year, right.year);
     return primaryOrder ||
-      compareOptionalText(completeTitleOf(left), completeTitleOf(right)) ||
-      compareOptionalText(leadArtistOf(left).trim() || undefined, leadArtistOf(right).trim() || undefined) ||
-      compareOptionalText(albumTitleOf(left) || undefined, albumTitleOf(right) || undefined) ||
-      compareTrackPosition(left.track, right.track) ||
-      compareEntryKey(left.key, right.key);
-  });
+      compareOptionalText(left.title, right.title) || compareOptionalText(left.artist, right.artist) ||
+      compareOptionalText(left.album, right.album) || compareTrackPosition(left.entry.track, right.entry.track) ||
+      compareEntryKey(left.entry.key, right.entry.key);
+  }).map(item => item.index);
 }
 
 function azInitialOf(entry: MusicDisplayEntry): string | undefined {
@@ -302,6 +306,7 @@ function groupFor(entry: MusicDisplayEntry): { key: string; name: string } {
 }
 
 function rebuildCatalog(source: ArchiveRecord[]) {
+  catalogFingerprint = undefined;
   const words = musicApplication.query.toLocaleLowerCase("zh-CN").split(/\s+/).filter(Boolean);
   const grouped = new Map<string, { key: string; name: string; entryIndexes: number[] }>();
   const entries = getMusicDisplayEntries();
@@ -396,6 +401,17 @@ export function getMusicCatalogVersion(): number {
 
 export function getMusicCatalogGroups(): MusicCatalogGroup[] {
   return ensureCatalog().map(group => ({ ...group, entryKeys: [...group.entryKeys] }));
+}
+
+export function getMusicCatalogSize() {
+  ensureCatalog();
+  return visibleEntries.size;
+}
+
+export function getMusicCatalogFingerprint() {
+  const groups = ensureCatalog();
+  const { show, group, sort } = musicApplication.view;
+  return catalogFingerprint ??= JSON.stringify([show, group, sort, groups.map(g => [g.key, g.entryKeys])]);
 }
 
 /** Canonical album indexes for existing album-level flows, deduplicated in catalog order. */
