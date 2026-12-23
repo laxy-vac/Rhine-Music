@@ -39,11 +39,11 @@ html
   box-shadow: var(--terminal-receiver-shadow);
 }
 
-/* The selected navigation skin has a stronger base selector. Keep its light
-   response on the same shadow layer instead of silently reverting to a fixed edge. */
+/* Navigation has one moving lens. A second shadow on the underlying button
+   leaves a stationary rectangle behind it during a switch. */
 html .music-app[data-design="rhine"]:is([data-terminal-lighting="local"], [data-terminal-lighting="full"])
   .music-header .music-topnav > button[data-terminal-receiver] {
-  box-shadow: var(--terminal-receiver-shadow);
+  box-shadow: none;
 }
 
 html
@@ -59,12 +59,8 @@ html
     #playback-toggle,
     #play-pause
   ):not(:disabled) {
-  transition:
-    translate 140ms ease,
-    color 140ms ease,
-    background-color 140ms ease,
-    border-color 140ms ease,
-    box-shadow 140ms ease;
+  transition: border-color var(--feedback-duration) var(--motion-ease),
+    box-shadow var(--feedback-duration) var(--motion-ease);
 }
 
 html
@@ -80,7 +76,7 @@ html
     #playback-toggle,
     #play-pause
   ):not(:disabled):hover {
-  translate: 0 -1px;
+  border-color: var(--panel-indicator);
 }
 
 html
@@ -96,7 +92,7 @@ html
     #playback-toggle,
     #play-pause
   ):not(:disabled):active {
-  translate: 0 0.5px;
+  border-color: var(--panel-focus);
 }
 
 html

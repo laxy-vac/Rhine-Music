@@ -1,4 +1,4 @@
-import { trUi, ui } from "./i18n";
+import { trUi, ui, uiLanguage } from "./i18n";
 import { calcEqBandResponseSamples, calcEqResponseSamples, type EqBand, type ProcessingSettings } from "./audio-processing-model.mjs";
 import { escapeHtml as esc } from "./html";
 import { renderLspEqControls, setupLspEqControls } from "./lsp-eq-controls";
@@ -30,8 +30,12 @@ function dialAngle(value: number, minimum: number, maximum: number) {
 function parameterDial(band: EqBand, index: number, field: "frequency" | "q") {
   const frequency = field === "frequency", minimum = frequency ? 10 : 0.001, maximum = frequency ? 96000 : 36;
   const title = frequency ? trUi("频率 · Hz") : trUi("Q 值"), value = band[field], locked = band.locked === true;
+  // Reset Q to unity; frequency has no universal centre. Keep the actual band
+  // frequency the editor was built with, independent of subsequent live redraws.
+  const reset = frequency ? band.frequency : 1;
+  const hint = uiLanguage() === "en" ? "Drag or scroll · Double-click to restore" : "上下拖动或滚轮微调 · 双击还原至";
   return ui`<label class="eq-dial-field"><span>${title}</span>
-    <button type="button" class="eq-parameter-dial" data-eq-dial="${field}" data-band-index="${index}" role="slider" aria-label="第 ${index + 1} 段${title}" aria-valuemin="${minimum}" aria-valuemax="${maximum}" aria-valuenow="${value}" style="--dial-turn:${dialAngle(value, minimum, maximum)}" ${locked ? "disabled" : ""}><span class="eq-dial-indicator" aria-hidden="true"></span></button>
+    <button type="button" class="eq-parameter-dial" data-eq-dial="${field}" data-band-index="${index}" data-dial-reset="${reset}" title="${hint} ${reset}${frequency ? " Hz" : ""}" role="slider" aria-label="第 ${index + 1} 段${title}" aria-valuemin="${minimum}" aria-valuemax="${maximum}" aria-valuenow="${value}" style="--dial-turn:${dialAngle(value, minimum, maximum)}" ${locked ? "disabled" : ""}><span class="eq-dial-indicator" aria-hidden="true"></span></button>
     <input class="eq-dial-number" type="number" min="${frequency || band.enabled ? minimum : 0}" max="${maximum}" step="any" data-processing-field="eq.bands.${index}.${field}" aria-label="第 ${index + 1} 段${title}数值" value="${value}" ${locked ? "disabled" : ""}>
   </label>`;
 }
@@ -159,7 +163,11 @@ export function renderEqControls(settings: ProcessingSettings) {
     <div class="eq-workspace">
       <p class="eq-mode-description">${eq.mode === "graphic" ? trUi("固定频段，调节各段增益；带宽由上方统一调整。曲线上的控制点仅上下移动。") : trUi("横向浏览频段；拖动旋钮调节频率与 Q，点击数值精确输入。曲线仅作预览。")}</p>
       <div class="eq-band-list ${eq.mode === "graphic" ? "eq-graphic-bank" : "eq-parametric-strip"}" data-eq-band-list>${eq.bands.map((band, index) => eq.mode === "graphic" ? graphicBand(band, index) : parametricBand(band, index)).join("")}</div>
-      ${eq.mode === "parametric" ? ui`<div class="eq-strip-navigation"><input type="range" min="0" max="1000" step="any" value="0" data-eq-strip-scroll data-editable-range="false" aria-label="横向浏览 EQ 频段"><button type="button" class="eq-add-band" data-eq-action="add-band" ${eq.bands.length >= 128 ? "disabled" : ""}>添加频段</button></div>` : ""}
+      ${eq.mode === "parametric" ? ui`<div class="eq-strip-navigation">
+        <input type="range" min="0" max="1" step="1" value="0" data-eq-strip-scroll data-editable-range="false" aria-label="横向浏览 EQ 频段">
+        <span class="eq-strip-position" aria-hidden="true"></span>
+        <button type="button" class="eq-add-band" data-eq-action="add-band" ${eq.bands.length >= 128 ? "disabled" : ""}>添加频段</button>
+      </div>` : ""}
     </div>
     ` : ui`${renderLspEqControls(settings)}`}
     </div>
@@ -322,12 +330,29 @@ export function setupEqControls(
     if (!windowRef) { redraw(); return; }
     drawFrame = windowRef.requestAnimationFrame(() => { drawFrame = 0; redraw(); });
   };
-  const syncStrip = () => {
+  // One range step advances a whole band. Use the actual scrollport, not the
+  // window width: a letterboxed stage and the vertical scrollbar both matter.
+  let firstBand = 0;
+  const syncStrip = (layout = false) => {
     const strip = root.querySelector<HTMLElement>(".eq-parametric-strip"), control = root.querySelector<HTMLInputElement>("[data-eq-strip-scroll]");
-    if (!strip || !control) return;
-    const overflow = Math.max(0, strip.scrollWidth - strip.clientWidth);
-    control.disabled = overflow < 1;
-    control.value = String(overflow ? strip.scrollLeft / overflow * 1000 : 0);
+    if (!strip || !control || !strip.clientWidth) return;
+    const width = strip.clientWidth, total = strip.childElementCount;
+    const columns = Math.max(1, Math.min(6, Math.floor(width / 244)));
+    const last = Math.max(0, total - columns);
+    if (layout) {
+      strip.style.setProperty("--eq-columns", String(columns));
+      control.max = String(Math.max(1, last));
+      control.disabled = last === 0;
+      control.style.setProperty("--eq-extent", `${100 * Math.min(1, columns / Math.max(1, total))}%`);
+      strip.scrollLeft = Math.min(last, firstBand) * width / columns;
+    }
+    firstBand = Math.max(0, Math.min(last, Math.round(strip.scrollLeft * columns / width)));
+    control.value = String(firstBand);
+    const position = root.querySelector<HTMLElement>(".eq-strip-position");
+    const index = (value: number) => String(value).padStart(2, "0");
+    const label = total ? `${index(firstBand + 1)}–${index(Math.min(total, firstBand + columns))} / ${index(total)}` : "—";
+    if (position && position.textContent !== label) position.textContent = label;
+    control.setAttribute("aria-valuetext", label);
   };
   const observeWorkspace = () => {
     resizeObserver?.disconnect();
@@ -335,10 +360,9 @@ export function setupEqControls(
       const element = root.querySelector(selector);
       if (element) resizeObserver?.observe(element);
     }
-    syncStrip();
+    syncStrip(true);
   };
   const render = () => {
-    const offset = root.querySelector<HTMLElement>(".eq-parametric-strip")?.scrollLeft ?? 0;
     const scrollContainer = root.closest<HTMLElement>(".settings-page-content");
     const verticalOffset = scrollContainer?.scrollTop ?? 0;
     const settings = getSettings();
@@ -348,8 +372,6 @@ export function setupEqControls(
     root.dataset.eqMode = settings.eq.mode;
     root.dataset.eqEngine = settings.eq.engine ?? "standard";
     dialDrag = undefined; draggedIndex = null; dragPointerId = undefined;
-    const strip = root.querySelector<HTMLElement>(".eq-parametric-strip");
-    if (strip) strip.scrollLeft = offset;
     if (scrollContainer) scrollContainer.scrollTop = verticalOffset;
     lastCurveSignature = "";
     redraw(true);
@@ -457,7 +479,8 @@ export function setupEqControls(
     if (focus && root.contains(focus)) {
       const index = Number(focus.dataset.eqFocusBand);
       root.dataset.eqSelectedBand = String(index);
-      root.querySelector<HTMLElement>(`[data-eq-band-card="${index}"]`)?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+      const reduce = root.closest('[data-reduced-motion="true"]') || windowRef?.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      root.querySelector<HTMLElement>(`[data-eq-band-card="${index}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: reduce ? "instant" : "smooth" });
       syncStrip(); scheduleDraw(); return;
     }
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>("button[data-eq-action]");
@@ -500,6 +523,27 @@ export function setupEqControls(
     const bounded = round(Math.min(maximum, Math.max(minimum, value)), field === "frequency" ? 2 : 6);
     const bands = settings.eq.bands.map((entry, position) => position === index ? { ...entry, [field]: bounded } : entry);
     update({ ...settings, eq: { ...settings.eq, bands } }, false, committed);
+  };
+  const onDialAdjust = (event: WheelEvent | MouseEvent) => {
+    if (dialDrag || engineSwitchPending || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+    const dial = (event.target as Element | null)?.closest<HTMLButtonElement>("button[data-eq-dial]:enabled");
+    if (!dial || !root.contains(dial)) return;
+    const { eq } = getSettings();
+    const index = Number(dial.dataset.bandIndex), field = dial.dataset.eqDial;
+    const band = eq.bands[index];
+    if (eq.mode !== "parametric" || eq.engine === "lsp" || !band || band.locked || (field !== "q" && field !== "frequency")) return;
+    let value = Number(dial.dataset.dialReset);
+    if ("deltaY" in event) {
+      if (!event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      // Same logarithmic increment and Shift fine adjustment as the arrow keys.
+      const step = -Math.sign(event.deltaY) * (event.shiftKey ? 0.1 : 1);
+      value = Math.max(field === "frequency" ? 10 : 0.001, band[field]) * 2 ** (step / 48);
+    }
+    if (!Number.isFinite(value)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    root.dataset.eqSelectedBand = String(index);
+    setDial(index, field, value, true);
   };
   const onPointerDown = (event: PointerEvent) => {
     const dial = (event.target as Element | null)?.closest<HTMLButtonElement>("[data-eq-dial]");
@@ -589,7 +633,10 @@ export function setupEqControls(
     const control = event.target as HTMLInputElement;
     if (!control.matches?.("[data-eq-strip-scroll]")) return;
     const strip = root.querySelector<HTMLElement>(".eq-parametric-strip");
-    if (strip) strip.scrollLeft = Math.max(0, strip.scrollWidth - strip.clientWidth) * Number(control.value) / 1000;
+    if (strip && !control.disabled) {
+      strip.scrollLeft = (strip.scrollWidth - strip.clientWidth) * control.valueAsNumber / Number(control.max);
+      syncStrip();
+    }
   };
   const onScroll = (event: Event) => { if ((event.target as Element).matches?.(".eq-parametric-strip")) syncStrip(); };
   const onFocusIn = (event: Event) => {
@@ -602,6 +649,8 @@ export function setupEqControls(
   root.addEventListener("pointermove", onPointerMove);
   root.addEventListener("pointerup", onPointerUp);
   root.addEventListener("pointercancel", onPointerUp);
+  root.addEventListener("wheel", onDialAdjust, { passive: false });
+  root.addEventListener("dblclick", onDialAdjust);
   root.addEventListener("keydown", onKeyDown);
   root.addEventListener("input", onStripInput);
   root.addEventListener("scroll", onScroll, true);
@@ -611,7 +660,7 @@ export function setupEqControls(
     onSettingsChange,
     render,
   });
-  resizeObserver = new ResizeObserver(() => { syncStrip(); scheduleDraw(); });
+  resizeObserver = new ResizeObserver(() => { syncStrip(true); scheduleDraw(); });
   observeWorkspace();
   redraw(true);
   return {
@@ -626,6 +675,8 @@ export function setupEqControls(
       root.removeEventListener("pointermove", onPointerMove);
       root.removeEventListener("pointerup", onPointerUp);
       root.removeEventListener("pointercancel", onPointerUp);
+      root.removeEventListener("wheel", onDialAdjust);
+      root.removeEventListener("dblclick", onDialAdjust);
       root.removeEventListener("keydown", onKeyDown);
       root.removeEventListener("input", onStripInput);
       root.removeEventListener("scroll", onScroll, true);

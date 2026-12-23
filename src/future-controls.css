@@ -1,20 +1,23 @@
 /* Shared Future material for settings and library dialogs. */
 html .music-app[data-design="rhine"] {
   --future-control-edge: color-mix(in srgb, var(--future-edge) 74%, var(--line));
-  --future-control-face: color-mix(in srgb, var(--surface) 88%, var(--page-bg));
-  --future-control-glass: color-mix(in srgb, var(--surface) 76%, transparent);
+  --future-control-face: var(--elevated);
+  --future-control-glass: var(--glass-face);
   --future-control-well: color-mix(in srgb, var(--surface) 74%, var(--page-bg));
   --future-control-inset: color-mix(in srgb, var(--future-highlight) 62%, transparent);
   --future-range-well: color-mix(in srgb, var(--future-control-well) 58%, var(--future-control-edge));
-  --future-range-fill: color-mix(in srgb, var(--accent) 86%, var(--future-control-face));
+  --future-range-fill: var(--panel-indicator);
+  --future-range-motion: var(--feedback-duration);
+  --action-shadow: inset 0 1px 1px #ffffff59, 0 6px 18px -7px color-mix(in srgb, var(--brand-accent) 56%, transparent);
+  --tool-shadow: var(--inner-highlight), inset -1px -1px 1px var(--turn-edge), 0 4px 9px -6px var(--turn-edge);
   --future-range-hover-face: color-mix(in srgb, var(--accent) 7%, var(--future-control-face));
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page) :is(.settings-category, .panel-section) {
   border: 1px solid var(--future-control-edge);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--future-control-glass) 88%, var(--future-control-face));
-  box-shadow: inset 0 1px 0 var(--future-control-inset);
+  border-radius: var(--panel-radius);
+  background: transparent;
+  box-shadow: none;
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(button, input[type="button"], input[type="submit"]):not(:where(.genre-rule-toggle)) {
@@ -22,42 +25,75 @@ html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .mu
   box-sizing: border-box;
   padding: 6px 10px;
   border: 1px solid var(--future-control-edge);
-  border-radius: 10px;
+  border-radius: var(--control-radius);
   color: var(--ink);
   background: var(--future-control-glass);
-  box-shadow: inset 0 1px 0 var(--future-control-inset);
+  box-shadow: var(--tool-shadow);
   font: inherit;
   line-height: 1.25;
-  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color var(--feedback-duration) var(--motion-ease), box-shadow var(--feedback-duration) var(--motion-ease);
 }
 
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(button, input[type="button"], input[type="submit"]):not(:where(.genre-rule-toggle)):hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--future-control-edge));
-  color: color-mix(in srgb, var(--accent) 72%, var(--ink));
-  background: color-mix(in srgb, var(--accent) 6%, var(--future-control-face));
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(button, input[type="button"], input[type="submit"]):not(:where(.genre-rule-toggle, .optic-rail > button)):where(:hover:enabled) {
+  border-color: var(--panel-indicator);
+  color: var(--panel-ink);
+  background: var(--glass-hover);
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(button, input[type="button"], input[type="submit"]):not(:where(.genre-rule-toggle)):focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 54%, transparent);
+  outline: 2px solid var(--panel-focus);
   outline-offset: 2px;
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(button, input[type="button"], input[type="submit"]):disabled {
-  opacity: .48;
-  cursor: default;
+  opacity: 1;
+  cursor: not-allowed;
+  color: var(--panel-secondary);
+  background: transparent;
+  box-shadow: none;
+  border-style: dashed;
 }
 
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(.primary-button, button[data-action="online-search"]) {
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--future-control-edge));
-  color: color-mix(in srgb, var(--accent) 76%, var(--ink));
-  background: color-mix(in srgb, var(--accent) 10%, var(--future-control-face));
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) button:is(.text-button, .ghost-button):enabled {
+  color: var(--panel-accent-text);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) button:is(.text-button, .ghost-button):enabled:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) button:is(.primary-button, [data-action="online-search"]):enabled {
+  border-color: var(--accent-primary);
+  color: var(--on-accent);
+  background: var(--accent-primary);
+  box-shadow: var(--action-shadow);
+  font-weight: 600;
+}
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) button:is(.primary-button, [data-action="online-search"]):enabled:hover {
+  box-shadow: var(--action-shadow), 0 0 0 1px var(--panel-indicator);
+}
+html .music-app[data-design="rhine"] :is(#music-settings, .music-panel) button:is(.danger-button, [data-action="online-remove"], [data-action="library-remove-folder"], [data-action="ftp-disconnect"], [data-action="subsonic-clear"], [data-action$="-cache-clear"], [data-processing-preset-action="delete"]):enabled {
+  border-color: var(--panel-danger);
+  color: var(--panel-danger);
+  background: var(--glass-face);
+  box-shadow: var(--inner-highlight);
+  &:hover, &:active {
+    background: var(--accent-danger);
+    color: var(--on-accent);
+    text-decoration: none;
+  }
+}
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) button:enabled:active {
+  box-shadow: inset 0 2px 3px var(--turn-edge);
 }
 
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(.settings-page-nav, .settings-subnav, .library-settings-nav, .genre-filters.shelf-switch) > button {
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(.library-settings-nav, .genre-filters.shelf-switch) > button {
   min-height: 34px;
   padding: 6px 10px;
   border-color: transparent;
-  border-radius: 10px;
+  border-radius: var(--control-radius);
   color: var(--future-label);
   background: transparent;
   box-shadow: none;
@@ -77,8 +113,8 @@ html .music-app[data-design="rhine"] .music-panel .genre-filters.shelf-switch {
   gap: 6px;
   padding: 3px;
   border: 1px solid var(--future-control-edge);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--future-control-well) 86%, transparent);
+  border-radius: var(--panel-radius);
+  background: var(--glass-face);
   box-shadow: inset 0 1px 0 var(--future-control-inset);
 }
 
@@ -87,11 +123,11 @@ html .music-app[data-design="rhine"] .music-panel .genre-filters.shelf-switch > 
   padding: 5px 10px;
 }
 
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(.settings-page-nav, .settings-subnav, .library-settings-nav, .genre-filters.shelf-switch) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current]:not([aria-current="false"])) {
-  border-color: color-mix(in srgb, var(--future-control-edge) 72%, transparent);
-  color: var(--ink);
-  background: var(--future-control-face);
-  box-shadow: inset 0 1px 0 var(--future-control-inset);
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(.library-settings-nav, .genre-filters.shelf-switch) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current]:not([aria-current="false"])) {
+  border-color: var(--carrier-edge);
+  color: var(--panel-ink);
+  background: var(--carrier-paint);
+  box-shadow: var(--carrier-shadow);
   font-weight: 600;
 }
 
@@ -100,9 +136,9 @@ html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .mu
   box-sizing: border-box;
   padding: 8px 11px;
   border: 1px solid var(--future-control-edge);
-  border-radius: 10px;
+  border-radius: var(--control-radius);
   color: var(--ink);
-  background-color: var(--future-control-face);
+  background-color: var(--glass-face);
   box-shadow: inset 0 1px 0 var(--future-control-inset);
   font: inherit;
   line-height: 1.3;
@@ -127,13 +163,13 @@ html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .mu
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) :is(input:not([type="range"], [type="checkbox"], [type="radio"], [type="hidden"]), textarea, select:not(.settings-select-native)):focus-visible {
   border-color: color-mix(in srgb, var(--accent) 58%, var(--future-control-edge));
-  outline: 2px solid color-mix(in srgb, var(--accent) 26%, transparent);
-  outline-offset: 1px;
+  outline: 2px solid var(--panel-focus);
+  outline-offset: 2px;
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="checkbox"][role="switch"]:focus-visible,
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 54%, transparent);
+  outline: 2px solid var(--panel-focus);
   outline-offset: 2px;
 }
 
@@ -153,12 +189,12 @@ html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .mu
   min-height: 24px;
   padding: 0;
   box-sizing: border-box;
-  border: 1px solid var(--future-control-edge);
+  border: 1px solid var(--panel-secondary);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--future-control-well) 82%, transparent);
+  background: var(--glass-face);
   box-shadow: inset 0 1px 2px color-mix(in srgb, var(--future-shadow) 8%, transparent);
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color var(--feedback-duration) var(--motion-ease);
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="checkbox"][role="switch"]::after {
@@ -169,19 +205,21 @@ html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .mu
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--future-control-face);
-  box-shadow: inset 0 1px 0 var(--future-control-inset), 0 1px 3px color-mix(in srgb, var(--future-shadow) 12%, transparent);
-  transition: transform 140ms ease, background-color 140ms ease;
+  box-sizing: border-box;
+  border: 1px solid var(--panel-focus);
+  background: var(--lens-face);
+  box-shadow: var(--lens-shadow);
+  transition: transform var(--feedback-duration) var(--motion-ease);
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="checkbox"][role="switch"]:checked {
-  border-color: color-mix(in srgb, var(--accent) 52%, var(--future-control-edge));
-  background: color-mix(in srgb, var(--accent) 18%, var(--future-control-well));
+  border-color: var(--panel-indicator);
+  background: linear-gradient(var(--panel-indicator) 0 0) 6px center / 12px 3px no-repeat, var(--glass-face);
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="checkbox"][role="switch"]:checked::after {
   transform: translateX(16px);
-  background: var(--accent);
+  background: var(--lens-face), var(--elevated);
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"] {
@@ -198,19 +236,15 @@ html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .mu
   box-shadow: none;
   accent-color: var(--accent);
   cursor: grab;
-  transition: background-color var(--future-range-motion, 160ms) ease, box-shadow var(--future-range-motion, 220ms) cubic-bezier(.2, .9, .25, 1.2);
+  transition: box-shadow var(--future-range-motion) var(--motion-ease);
 }
 
 /* The hover controller reserves the short rail's slot and enlarges the same
    native input over its readout. Pointer-down freezes its visible geometry. */
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"][data-future-range-floating] {
-  transition:
-    width var(--future-range-motion, 220ms) cubic-bezier(.2, .8, .2, 1),
-    height var(--future-range-motion, 220ms) cubic-bezier(.2, .8, .2, 1),
-    left var(--future-range-motion, 220ms) cubic-bezier(.2, .8, .2, 1),
-    top var(--future-range-motion, 220ms) cubic-bezier(.2, .8, .2, 1),
-    background-color var(--future-range-motion, 160ms) ease,
-    box-shadow var(--future-range-motion, 160ms) ease;
+  transition-property: width, height, left, top, box-shadow;
+  transition-duration: var(--future-range-motion);
+  transition-timing-function: var(--motion-ease);
 }
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"][data-future-range-expanded],
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:focus-visible:not(:disabled) {
@@ -234,7 +268,7 @@ html .music-app[data-design="rhine"] .future-range-readout {
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;
-  transition: opacity var(--future-range-motion, 120ms) ease;
+  transition: opacity var(--future-range-motion) var(--motion-ease);
 }
 html .music-app[data-design="rhine"] input[data-future-range-expanded] ~ .future-range-readout { opacity: 1; }
 
@@ -259,11 +293,11 @@ html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .mu
   width: 16px;
   height: 16px;
   margin-top: -5.5px;
-  border: 2px solid var(--future-control-face);
+  border: 1px solid var(--panel-focus);
   border-radius: 50%;
-  background: var(--accent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--future-highlight) 42%, transparent), 0 1px 2px color-mix(in srgb, var(--future-shadow) 18%, transparent);
-  transition: background-color var(--future-range-motion, 120ms) ease, box-shadow var(--future-range-motion, 120ms) ease, transform var(--future-range-motion, 120ms) ease;
+  background: var(--lens-face), var(--overlay-tint);
+  box-shadow: 0 0 0 2px var(--elevated), var(--lens-shadow);
+  transition: none;
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]::-moz-range-track {
@@ -283,33 +317,24 @@ html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .mu
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]::-moz-range-thumb {
   width: 16px;
   height: 16px;
-  border: 2px solid var(--future-control-face);
+  border: 1px solid var(--panel-focus);
   border-radius: 50%;
-  background: var(--accent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--future-highlight) 42%, transparent), 0 1px 2px color-mix(in srgb, var(--future-shadow) 18%, transparent);
-  transition: background-color var(--future-range-motion, 120ms) ease, box-shadow var(--future-range-motion, 120ms) ease, transform var(--future-range-motion, 120ms) ease;
-}
-
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb,
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:focus-visible:not(:disabled)::-webkit-slider-thumb {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent), inset 0 1px 0 color-mix(in srgb, var(--future-highlight) 42%, transparent);
+  background: var(--lens-face), var(--overlay-tint);
+  box-shadow: 0 0 0 2px var(--elevated), var(--lens-shadow);
+  transition: none;
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:active:not(:disabled) {
   cursor: grabbing;
+  transition: none;
 }
 
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent), inset 0 1px 0 color-mix(in srgb, var(--future-highlight) 42%, transparent);
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:is(:hover, :focus-visible, :active):enabled::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px var(--elevated), 0 0 0 3px var(--panel-indicator), var(--lens-shadow);
 }
 
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:hover:not(:disabled)::-moz-range-thumb,
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:focus-visible:not(:disabled)::-moz-range-thumb {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent), inset 0 1px 0 color-mix(in srgb, var(--future-highlight) 42%, transparent);
-}
-
-html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:active:not(:disabled)::-moz-range-thumb {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent), inset 0 1px 0 color-mix(in srgb, var(--future-highlight) 42%, transparent);
+html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:is(:hover, :focus-visible, :active):enabled::-moz-range-thumb {
+  box-shadow: 0 0 0 2px var(--elevated), 0 0 0 3px var(--panel-indicator), var(--lens-shadow);
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page, .music-panel) input[type="range"]:disabled {
@@ -340,31 +365,31 @@ html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page) .se
   padding: 8px 12px;
   border-color: var(--future-control-edge);
   color: var(--ink);
-  background: var(--future-control-face);
-  box-shadow: inset 0 1px 0 var(--future-control-inset);
+  background: var(--glass-face);
+  box-shadow: var(--tool-shadow);
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page) .settings-page-content .settings-select-trigger:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--future-control-edge));
-  color: color-mix(in srgb, var(--accent) 72%, var(--ink));
-  background: color-mix(in srgb, var(--accent) 6%, var(--future-control-face));
+  border-color: var(--panel-indicator);
+  color: var(--panel-ink);
+  background: var(--glass-hover);
 }
 
 html .music-app[data-design="rhine"] :is(#music-settings, #music-theme-page) .settings-page-content .settings-select-trigger:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 54%, transparent);
+  outline: 2px solid var(--panel-focus);
   outline-offset: 2px;
 }
 
 html .music-app[data-design="rhine"] .settings-select-menu {
   border-color: var(--future-control-edge);
-  border-radius: 13px;
-  color: var(--ink);
-  background: color-mix(in srgb, var(--future-control-face) 94%, var(--surface));
+  border-radius: var(--panel-radius);
+  color: var(--panel-ink);
+  background: var(--overlay-tint);
   box-shadow:
     inset 0 1px 0 var(--future-control-inset),
     0 12px 28px color-mix(in srgb, var(--future-shadow) 14%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(1.08);
-  backdrop-filter: blur(16px) saturate(1.08);
+  -webkit-backdrop-filter: var(--surface-backdrop);
+  backdrop-filter: var(--surface-backdrop);
   scrollbar-width: auto;
   scrollbar-color: auto;
 }
@@ -402,7 +427,9 @@ html .music-app[data-design="rhine"] .settings-select-option:is(:hover, .is-acti
 }
 
 html .music-app[data-design="rhine"] .settings-select-option[aria-selected="true"] {
-  color: var(--ink);
+  color: var(--panel-ink);
+  background: var(--carrier-bg);
+  box-shadow: inset 3px 0 var(--panel-indicator), var(--carrier-shadow);
   font-weight: 600;
 }
 

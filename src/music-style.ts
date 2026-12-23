@@ -72,6 +72,8 @@ export function normalizeDesignProfiles(active: MusicStyle, mode: "day" | "night
 const LANG = () => (uiLanguage() === "en" ? "en" : "zh-CN");
 const t = (zh: string, en: string) => (LANG() === "en" ? en : zh);
 
+// Renderer inputs only. Changing these would recolour the MATRIX / ARRAY floor,
+// trays, lighting and case materials. The UI and window use Access instead.
 const RHINE_PALETTES: Record<"day" | "night", StylePalette> = {
   day: {
     bg: "#e8e5e1",
@@ -144,8 +146,17 @@ export function stylePalette(style: MusicStyle, mode: "day" | "night"): StylePal
   return { ...RHINE_PALETTES[mode] };
 }
 
+// Native title bar and window letterbox must match the CSS canvas, not the scene.
+export const accessPalette = {
+  day: { bg: "#E8E6E2", fg: "#0D0E0D" },
+  night: { bg: "#0B0C0C", fg: "#F5F5F3" },
+} as const;
+
 export function applyStylePalette(stage: HTMLElement, styleValue: MusicStyle) {
   const style = normalizeMusicStyle(styleValue);
+  const root = stage.ownerDocument.documentElement;
+  root.dataset.theme = "access";
+  root.dataset.mode = stage.dataset.theme === "night" ? "dark" : "light";
   stage.dataset.design = style.design;
   stage.dataset.futureDayPalette = style.dayPalette;
 }
@@ -163,19 +174,6 @@ function escapeHtml(value: string) {
   });
 }
 
-function paletteStyle(palette: StylePalette) {
-  return [
-    `--mini-bg:${palette.bg}`,
-    `--mini-fg:${palette.fg}`,
-    `--mini-muted:${palette.muted}`,
-    `--mini-line:${palette.line}`,
-    `--mini-accent:${palette.accent}`,
-    `--mini-panel:${palette.panel}`,
-    `--mini-surface:${palette.surface}`,
-    `--mini-well:${palette.well}`,
-  ].join(";");
-}
-
 export function musicAppearanceControlsMarkup(style: MusicStyle, mode: "day" | "night") {
   return futureAppearancePickerMarkup(style.dayPalette, mode);
 }
@@ -184,9 +182,8 @@ function designFamilyMarkup(style: MusicStyle, mode: "day" | "night", followSyst
   const choices = musicDesigns.map(design => {
     const selected = style.design === design;
     const label = t("莱茵生命：映像", "Rhine Lab: Reflections");
-    const palette = stylePalette(style, mode);
     return `<button type="button" class="design-family-card${selected ? " is-selected" : ""}" data-style-design="${design}" aria-pressed="${selected}" aria-label="${label}">
-      <span class="theme-choice-preview" data-preview-design="${design}" data-preview-mode="${mode}" style="${escapeHtml(paletteStyle(palette))}" aria-hidden="true"><i class="theme-choice-nav"></i><span class="theme-choice-scene"><i></i><i></i><i></i></span><span class="theme-choice-info"><i></i><i></i><i></i></span><i class="theme-choice-deck"></i></span>
+      <span class="theme-choice-preview" data-preview-design="${design}" data-preview-mode="${mode}" aria-hidden="true"><i class="theme-choice-nav"></i><span class="theme-choice-scene"><i></i><i></i><i></i></span><span class="theme-choice-info"><i></i><i></i><i></i></span><i class="theme-choice-deck"></i></span>
       <span class="theme-choice-copy"><strong>${label}</strong><small>${escapeHtml(t("轻透材质与柔和层次", "TRANSLUCENT · SPATIAL"))}</small></span><i class="theme-choice-check" aria-hidden="true">${selected ? "✓" : ""}</i>
     </button>`;
   }).join("");
@@ -197,7 +194,7 @@ function designFamilyMarkup(style: MusicStyle, mode: "day" | "night", followSyst
     <label class="theme-follow-system"><span>${escapeHtml(t("跟随系统", "Follow system"))}</span><input type="checkbox" role="switch" data-follow-system-theme aria-label="${escapeHtml(t("跟随系统日夜模式", "Follow system light and dark mode"))}"${followSystemTheme ? " checked" : ""}></label>
     <p class="theme-mode-hint">${escapeHtml(t("系统切换时跟随，手动选择仍会保留。", "Follow system changes while keeping manual choices."))}</p>
   </aside>`;
-  return `<section class="design-family-section" aria-label="${escapeHtml(t("完整主题", "Complete themes"))}"><div class="style-section-heading"><div><small>COMPLETE THEMES</small><h2>${escapeHtml(t("选择主题", "Choose a theme"))}</h2></div></div><div class="design-family-layout"><div class="design-family-grid">${choices}</div>${modeControls}</div></section>`;
+  return `<section class="design-family-section" aria-label="${escapeHtml(t("完整主题", "Complete themes"))}"><div class="style-section-heading"><div><small>COMPLETE THEMES</small><h2>${escapeHtml(t("选择主题", "Choose a theme"))}</h2></div><small class="theme-reserved">${t("孤星 · 待接入", "Lone Trail · Coming later")}</small></div><div class="design-family-layout"><div class="design-family-grid">${choices}</div>${modeControls}</div></section>`;
 }
 
 export function musicStyleMarkup(styleValue: MusicStyle, mode: "day" | "night", followSystemTheme = false): string {
@@ -218,19 +215,6 @@ export function syncMusicStyleAppearance(
 ): void {
   const style = normalizeMusicStyle(styleValue);
   for (const preview of root.querySelectorAll<HTMLElement>(".theme-choice-preview")) {
-    const palette = stylePalette(style, mode);
-    const properties: Record<string, string> = {
-      "--mini-bg": palette.bg,
-      "--mini-fg": palette.fg,
-      "--mini-muted": palette.muted,
-      "--mini-line": palette.line,
-      "--mini-accent": palette.accent,
-      "--mini-panel": palette.panel,
-      "--mini-surface": palette.surface,
-      "--mini-well": palette.well,
-    };
-    for (const [property, value] of Object.entries(properties))
-      preview.style.setProperty(property, value);
     preview.dataset.previewMode = mode;
   }
   root.querySelectorAll<HTMLButtonElement>("button[data-theme]").forEach((button) =>

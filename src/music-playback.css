@@ -38,8 +38,8 @@
     box-shadow 650ms linear;
 }
 .music-app[data-theme="night"] .music-playback {
-  --glass-tint: rgb(34 45 58 / 0.74);
-  --glass-edge: rgb(229 240 250 / 0.28);
+  --glass-tint: var(--overlay-tint);
+  --glass-edge: var(--border-rim);
   --glass-shadow: rgb(0 0 0 / 0.38);
 }
 .music-playback:not([hidden]) {
@@ -75,12 +75,7 @@
 .music-app[data-theme="night"]
   .music-playback[data-glass-renderer="gpu"]
   .playback-glass {
-  background: linear-gradient(
-    160deg,
-    rgb(187 212 234 / 0.12),
-    rgb(30 42 56 / 0.32) 45%,
-    rgb(216 231 244 / 0.09)
-  );
+  background: var(--glass-tint);
 }
 .playback-glint {
   position: absolute;

@@ -10,16 +10,26 @@
 .music-app[data-design="rhine"] .music-catalog-grid-host {
   position: absolute; inset: 285px calc(31.366667% + 24px) 130px 36px; z-index: 5;
   overflow: auto; overscroll-behavior: contain; padding: 12px;
-  color: var(--ink); pointer-events: auto;
+  --muted: var(--panel-secondary);
+  color: var(--panel-ink); pointer-events: auto;
+  border-radius: var(--panel-radius); background: var(--overlay-tint); box-shadow: var(--inner-highlight);
 }
 .music-app[data-design="rhine"] .music-catalog-grid-host .foobar-album-grid {
   display: grid; grid-template-columns: repeat(auto-fill,minmax(136px,1fr)); gap: 18px;
 }
 .music-app[data-design="rhine"] .music-catalog-grid-host .foobar-grid-card {
-  padding: 10px; border: 1px solid var(--line); border-radius: 12px;
-  background: var(--surface); color: var(--ink); text-align: left; overflow: hidden;
+  padding: 10px; border: 1px solid transparent; border-radius: var(--control-radius);
+  background: transparent; color: var(--panel-ink); text-align: left; overflow: hidden;
+  transition: box-shadow var(--feedback-duration) var(--motion-ease);
 }
-.music-app[data-design="rhine"] .music-catalog-grid-host .foobar-grid-card[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.music-app[data-design="rhine"] .music-catalog-grid-host .foobar-grid-card:hover { background: var(--glass-face); }
+.music-app[data-design="rhine"] .music-catalog-grid-host .foobar-grid-card[aria-pressed="true"] {
+  background: var(--carrier-bg); border-color: var(--carrier-edge); box-shadow: inset 3px 0 var(--panel-indicator), var(--carrier-shadow);
+}
+.music-app[data-design="rhine"] .music-catalog-grid-host .foobar-grid-card:focus-visible { outline: 2px solid var(--panel-focus); outline-offset: 2px; }
+.music-app[data-design="rhine"] .music-catalog-grid-host .foobar-track-card[aria-current="true"] em::before {
+  content: "▶"; margin-inline-end: 6px; color: var(--panel-indicator);
+}
 .music-app[data-design="rhine"] .music-catalog-grid-host .foobar-cover-image { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; margin-bottom: 8px; }
 .music-app[data-design="rhine"] .music-catalog-grid-host :is(strong,small,em,.foobar-album-copy>span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .music-app[data-design="rhine"] .music-catalog-grid-host :is(small,em) { color: var(--muted); font-style: normal; }

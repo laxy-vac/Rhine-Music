@@ -23,6 +23,7 @@ type FloatingRange = {
   closing: boolean;
 };
 
+const feedbackMs = 120;
 const floatingProperties = ["position", "left", "top", "width", "height", "min-width", "max-width", "margin", "z-index", "transition"];
 const buttonProperties = ["width", "min-width", "max-width", "height", "min-height", "max-height", "overflow", "white-space"];
 const saveStyle = (node: HTMLElement, property: string): SavedStyle => ({
@@ -88,7 +89,7 @@ export function setupFutureRangeInteraction(
   };
   const followMorph = () => {
     if (animationFrame !== undefined) view.cancelAnimationFrame(animationFrame);
-    const until = performance.now() + (active && !reduced(active.range) ? 240 : 0);
+    const until = performance.now() + (active && !reduced(active.range) ? feedbackMs : 0);
     const frame = () => {
       animationFrame = undefined;
       updateReadout();
@@ -124,7 +125,7 @@ export function setupFutureRangeInteraction(
     for (const [property, saved] of current.buttonStyles) restoreStyle(current.access.valueButton, property, saved);
     restoreStyle(current.range, "transition", current.styles.get("transition")!);
     place(current.range, localBox(current.placeholder, current.parent));
-    restoreTimer = view.setTimeout(finish, 240);
+    restoreTimer = view.setTimeout(finish, feedbackMs);
   };
   const expand = (range: HTMLInputElement) => {
     const access = accessRange(range);

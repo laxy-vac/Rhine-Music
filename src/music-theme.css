@@ -1,59 +1,98 @@
-/* Interpolate the shared palette once, so gradients, rules and text stay in sync. */
-@property --ink {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #232722;
+/* Access 1.4: paint a matched foreground/tint pair in the same frame. Do not
+   interpolate between light ink on smoke and dark ink on ceramic. */
+/* applyWindowAspect paints the body. The full-window host must not cover
+   that letterbox with the legacy archive's fixed daytime background. */
+html[data-theme="access"] #viewport { background-color: inherit; }
+
+.music-app[data-design="rhine"] {
+  color-scheme: light;
+  --elevated: #F3F1EE;
+  --underlay: #DBEBE8;
+  --inverse: #0D0E0D;
+  --on-inverse: #F5F4F0;
+  --accent-primary: #C54E00;
+  --accent-danger: #C81020;
+  --on-accent: #FFFFFF;
+  --brand-accent: #FE7400;
+  --brand-signal: #B7E433;
+  --panel-ink: #0D0E0D;
+  --panel-secondary: #303631;
+  --panel-accent-text: #5D2400;
+  --panel-danger: #65111A;
+  --panel-indicator: #7C3400;
+  --panel-focus: #0D0E0D;
+  --overlay-tint: rgba(248, 247, 244, 0.66);
+  --surface-backdrop: blur(16px) saturate(130%);
+  --clear-edge: rgba(255, 253, 248, 0.18);
+  --turn-edge: rgba(128, 101, 76, 0.40);
+  --border-rim: #FFFDF8;
+  --inner-highlight: inset 0 1px 1px rgba(255, 253, 248, 0.88);
+  --panel-shadow: 0 12px 32px rgba(13, 14, 13, 0.07);
+  --edge-width: 5px;
+  --reflection-offset: 8px;
+  --panel-radius: 8px;
+  --control-radius: 6px;
+  --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --feedback-duration: 120ms;
+  --carrier-bg: linear-gradient(155deg, #ffffffbf, #ffffff24 68%), var(--overlay-tint);
+  --carrier-edge: rgb(255 255 255 / 88%);
+  --carrier-shadow: inset 0 1px 0 #fff, inset 0 -1px 1px #24221f12,
+    0 0 0 1px #25221c12, 0 2px 4px #25221c0d, 0 6px 14px -7px #25221c30;
+  --glass-face: rgb(255 254 251 / 42%);
+  --glass-hover: rgb(255 255 255 / 68%);
+  --lens-face: radial-gradient(ellipse at 32% 13%, #fff 0%, #ffffff65 24%, transparent 54%),
+    linear-gradient(152deg, #fff9, #98989730 59%, #ffffffce 94%);
+  --lens-shadow: inset 0 1px 1px #fff, inset 0 -1px 1px #1f252529, 0 2px 4px #1f25252e;
+  --room-light: rgb(255 254 249 / 88%);
+  --room-shadow: rgb(87 83 73 / 12%);
+  --optical-line: rgb(31 32 31 / 18%);
+  --optical-rail: #454849;
+  --access-mono: "Geist Mono", "Archive Mono", Consolas, MiSans, monospace;
+  font-variant-numeric: tabular-nums;
 }
-@property --muted {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #74786f;
+.music-app[data-design="rhine"][data-theme="night"] {
+  color-scheme: dark;
+  --elevated: #161817;
+  --underlay: #162220;
+  --inverse: #F5F5F3;
+  --on-inverse: #0B0C0C;
+  --accent-primary: #FA8201;
+  --accent-danger: #FF686B;
+  --on-accent: #0B0C0C;
+  --brand-accent: #FA8201;
+  --panel-ink: #F5F5F3;
+  --panel-secondary: #D6DBD9;
+  --panel-accent-text: #FFBC6A;
+  --panel-danger: #FFB7B3;
+  --panel-indicator: #FF9A2E;
+  --panel-focus: #F5F5F3;
+  --overlay-tint: rgba(22, 24, 23, 0.78);
+  --surface-backdrop: blur(14px) saturate(120%);
+  --clear-edge: rgba(142, 190, 202, 0.10);
+  --turn-edge: rgba(1, 5, 6, 0.72);
+  --border-rim: rgba(255, 255, 255, 0.22);
+  --inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --panel-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  --carrier-bg: linear-gradient(155deg, #ffffff29, #ffffff12 72%), var(--overlay-tint);
+  --carrier-edge: rgb(255 255 255 / 24%);
+  --carrier-shadow: inset 0 1px 0 #ffffff38, inset 0 -1px 1px #0005,
+    0 0 0 1px #0004, 0 3px 8px #0003, 0 7px 14px -7px #000a;
+  --glass-face: rgb(255 255 255 / 4%);
+  --glass-hover: rgb(255 255 255 / 8%);
+  --lens-face: radial-gradient(ellipse at 32% 13%, #ffffffac, #ffffff21 28%, transparent 52%),
+    linear-gradient(150deg, #ffffff1f, #05050666 65%, #ffffff42);
+  --lens-shadow: inset 0 1px 1px #ffffff80, inset 0 -1px 1px #000b, 0 2px 5px #0009;
+  --room-light: rgb(166 172 177 / 21%);
+  --room-shadow: rgb(0 0 0 / 54%);
+  --optical-line: rgb(255 255 255 / 18%);
+  --optical-rail: #B5B9B8;
 }
-@property --line {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: rgba(42, 49, 42, 0.18);
+.music-app[data-design="rhine"]:is(.reduce-motion, [data-reduced-motion="true"]) { --feedback-duration: 0ms; }
+@media (prefers-reduced-motion: reduce) {
+  .music-app[data-design="rhine"] { --feedback-duration: 0ms; }
 }
-@property --accent {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #b56834;
-}
-@property --surface {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #efede7;
-}
-@property --panel {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: rgba(245, 244, 239, 0.97);
-}
-@property --page-bg {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #e8e5e1;
-}
-@property --veil {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: rgba(236, 233, 225, 0.72);
-}
-@property --future-control-well {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #e3e0da;
-}
-@property --music-status-ink {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #74786f;
-}
-@property --music-night-mix {
-  syntax: "<number>";
-  inherits: true;
-  initial-value: 0;
-}
+
+/* Only the existing composition/viewport veil travels on scene changes. */
 @property --music-side-veil-opacity {
   syntax: "<number>";
   inherits: true;
@@ -76,7 +115,7 @@
 }
 
 .music-app {
-  --music-status-ink: #74786f;
+  --music-status-ink: var(--panel-secondary);
   --music-night-mix: 0;
   --music-side-veil-opacity: 1;
   --music-night-veil-start: 24%;
@@ -88,7 +127,6 @@
   --music-side-veil-opacity: 0;
 }
 .music-app[data-theme="night"] {
-  --music-status-ink: #e9eef2;
   --music-night-mix: 1;
 }
 .music-app[data-theme="dusk"] {
@@ -98,17 +136,6 @@
 /* Enabled after the saved theme has painted; rapid reversals resume in place. */
 .music-app.theme-motion-ready {
   transition-property:
-    --ink,
-    --muted,
-    --line,
-    --accent,
-    --surface,
-    --panel,
-    --page-bg,
-    --veil,
-    --future-control-well,
-    --music-status-ink,
-    --music-night-mix,
     --music-side-veil-opacity,
     --music-night-veil-start,
     --music-night-veil-mid,
@@ -150,16 +177,16 @@
     linear-gradient(
       90deg,
       transparent var(--music-night-veil-start, 24%),
-      rgba(5, 13, 25, calc(0.28 * var(--music-side-veil-opacity))) var(--music-night-veil-mid, 48%),
-      rgba(5, 13, 25, calc(0.78 * var(--music-side-veil-opacity))) var(--music-night-veil-end, 70%),
-      rgba(5, 13, 25, calc(0.84 * var(--music-side-veil-opacity)))
+      rgba(11, 12, 12, calc(0.28 * var(--music-side-veil-opacity))) var(--music-night-veil-mid, 48%),
+      rgba(11, 12, 12, calc(0.78 * var(--music-side-veil-opacity))) var(--music-night-veil-end, 70%),
+      rgba(11, 12, 12, calc(0.84 * var(--music-side-veil-opacity)))
     ),
     linear-gradient(
       180deg,
-      rgba(5, 13, 25, 0.4),
+      rgba(11, 12, 12, 0.4),
       transparent 24%,
       transparent 73%,
-      rgba(5, 13, 25, 0.72)
+      rgba(11, 12, 12, 0.72)
     );
   opacity: var(--music-night-mix);
 }

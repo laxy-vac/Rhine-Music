@@ -1,11 +1,11 @@
-/* Future settings: one indexed workspace, with paper panels and a quiet rail.
+/* Access settings: one indexed glass workspace with local rules, not cards.
    Scope every rule to this page; Style, Punk and dialogs own their surfaces. */
 html .music-app[data-design="rhine"] #music-settings {
   inset: 132px 40px max(110px, calc(var(--playback-height, 80px) + 30px));
   gap: 19px;
   background: transparent;
   --settings-rule: color-mix(in srgb, var(--ink) 12%, transparent);
-  --settings-paper: color-mix(in srgb, var(--surface) 62%, var(--page-bg));
+  --settings-field: color-mix(in srgb, var(--glass-face) 36%, transparent);
   --settings-section-gap: 20px;
   container: future-settings / size;
 }
@@ -19,7 +19,13 @@ html .music-app[data-design="rhine"] #music-settings .settings-page-heading > di
 html .music-app[data-design="rhine"] #music-settings .settings-page-heading small { grid-column: 1; grid-row: 1; font-size: 9px; letter-spacing: .18em; }
 html .music-app[data-design="rhine"] #music-settings .settings-page-heading h1 { grid-column: 1; grid-row: 2; margin: 0; font-size: 32px; line-height: 1.15; font-weight: 600; letter-spacing: -.035em; }
 html .music-app[data-design="rhine"] #music-settings .settings-page-heading p { grid-column: 2; grid-row: 1 / 3; max-width: 650px; margin: 0; padding: 0 0 3px; font-size: 11px; line-height: 1.65; }
-html .music-app[data-design="rhine"] #music-settings .settings-page-layout { grid-template-columns: 190px minmax(0, 1fr); gap: 32px; padding-top: 18px; border-top-color: var(--settings-rule); }
+html .music-app[data-design="rhine"] #music-settings .settings-page-layout {
+  position: relative;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 32px;
+  margin-bottom: calc(var(--reflection-offset) + 6px);
+  padding: 18px 10px 10px 14px;
+}
 html .music-app[data-design="rhine"] #music-settings .settings-page-nav { gap: 5px; padding: 0 18px 18px 0; border-right-color: var(--settings-rule); }
 html .music-app[data-design="rhine"] #music-settings .settings-page-nav > :is(button,.settings-nav-group) { flex-shrink: 0; }
 html .music-app[data-design="rhine"] #music-settings .settings-page-nav::before { content: "INDEX / " attr(data-settings-count); display: block; margin: 0 0 8px 10px; color: var(--muted); font: 9px/1.6 ui-monospace, Consolas, monospace; letter-spacing: .14em; }
@@ -28,28 +34,30 @@ html .music-app[data-design="rhine"] #music-settings .settings-page-nav button {
   min-height: 46px;
   padding: 9px 10px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--control-radius);
   box-shadow: none;
   background: transparent;
   grid-template-columns: 22px minmax(0, 1fr);
   gap: 8px;
   font-weight: 400;
+  transform: none;
 }
-html .music-app[data-design="rhine"] #music-settings .settings-page-nav button > span { font-size: 12px; line-height: 1.5; }
-html .music-app[data-design="rhine"] #music-settings .settings-page-nav button > small { font: 9px/1.5 ui-monospace, Consolas, monospace; }
-html .music-app[data-design="rhine"] #music-settings .settings-page-nav button:hover { background: color-mix(in srgb, var(--surface) 60%, transparent); color: var(--ink); }
-html .music-app[data-design="rhine"] #music-settings .settings-page-nav button[aria-current="page"] {
-  color: var(--ink);
-  border-color: color-mix(in srgb, var(--accent) 22%, var(--settings-rule));
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 9%, var(--surface)), color-mix(in srgb, var(--surface) 60%, transparent));
-  box-shadow: inset 2px 0 0 var(--accent), inset 0 1px 0 var(--future-control-inset);
+html .music-app[data-design="rhine"] #music-settings .settings-page-nav button > span { font-size: 13px; line-height: 1.5; }
+html .music-app[data-design="rhine"] #music-settings .settings-page-nav button > small { font: 11px/1.5 var(--access-mono); font-variant-numeric: tabular-nums; transition: none; }
+html .music-app[data-design="rhine"] #music-settings .settings-page-nav button:hover { background: var(--glass-face); color: var(--ink); }
+html .music-app[data-design="rhine"] #music-settings .settings-page-nav button:is([aria-current="page"], [aria-current="location"]) {
+  color: var(--panel-ink);
+  border-color: var(--carrier-edge);
+  background: var(--carrier-bg);
+  box-shadow: inset 3px 0 var(--panel-indicator), var(--carrier-shadow);
   font-weight: 600;
 }
+html .music-app[data-design="rhine"] #music-settings .settings-page-nav button[aria-current] > small { color: var(--panel-accent-text); }
+html .music-app[data-design="rhine"] #music-settings .settings-page-nav button:focus-visible { outline: 2px solid var(--panel-focus); outline-offset: -4px; }
 html .music-app[data-design="rhine"] #music-settings .settings-page-nav [data-settings-category-target="audio"] { grid-template-columns: 22px minmax(0, 1fr) 12px; }
 html .music-app[data-design="rhine"] #music-settings .settings-subnav { margin: 8px 0 10px 18px; padding-left: 8px; border-left-color: var(--settings-rule); }
 html .music-app[data-design="rhine"] #music-settings .settings-subnav button { min-height: 34px; margin: 1px 0; padding: 6px; grid-template-columns: 18px minmax(0, 1fr); gap: 6px; border-radius: 7px; }
-html .music-app[data-design="rhine"] #music-settings .settings-subnav button > span { font-size: 11px; }
-html .music-app[data-design="rhine"] #music-settings .settings-subnav button[aria-current="location"] { color: var(--ink); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+html .music-app[data-design="rhine"] #music-settings .settings-subnav button > span { font-size: 12px; }
 html .music-app[data-design="rhine"] #music-settings .settings-page-content { padding: 0 12px 32px 0; scroll-padding-top: 8px; }
 
 /* Categories are landmarks, not another enclosing card. */
@@ -73,15 +81,16 @@ html .music-app[data-design="rhine"] #music-settings .settings-category .panel-s
   min-width: 0;
   margin: 0;
   padding: 20px 22px;
-  border: 1px solid var(--settings-rule);
-  border-radius: 12px;
-  background: var(--settings-paper);
-  box-shadow: inset 0 1px 0 var(--future-control-inset);
+  border: 0;
+  border-top: 1px solid var(--settings-rule);
+  border-radius: 0;
+  background: var(--settings-field);
+  box-shadow: none;
 }
 html .music-app[data-design="rhine"] #music-settings .panel-section > h3 { display: flex; align-items: baseline; gap: 11px; margin: 0 0 15px; padding: 0 0 12px; border-bottom: 1px solid var(--settings-rule); color: var(--ink); font-size: 14px; font-weight: 600; line-height: 1.45; letter-spacing: .015em; }
 html .music-app[data-design="rhine"] #music-settings .panel-section > h3::before { content: attr(data-settings-section-index); flex: 0 0 auto; color: var(--accent); font: 9px/1.5 ui-monospace, Consolas, monospace; letter-spacing: .06em; }
 html .music-app[data-design="rhine"] #music-settings .panel-section > h3 > small { margin-left: auto; color: var(--muted); font: 8px/1.5 ui-monospace, Consolas, monospace; letter-spacing: .08em; }
-html .music-app[data-design="rhine"] #music-settings .panel-section p { max-width: 86ch; margin: 9px 0; color: var(--muted); font-size: 11px; line-height: 1.75; overflow-wrap: anywhere; }
+html .music-app[data-design="rhine"] #music-settings .panel-section p { max-width: 86ch; margin: 9px 0; color: var(--panel-secondary); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
 html .music-app[data-design="rhine"] #music-settings .panel-section p:empty { min-height: 0; margin: 0; padding: 0; border: 0; }
 html .music-app[data-design="rhine"] #music-settings :is(.field-label,.lyrics-settings-field > span,.entry-text-field > span) { color: var(--ink); font-size: 12px; line-height: 1.5; }
 html .music-app[data-design="rhine"] #music-settings .panel-section a { color: var(--accent); text-underline-offset: 3px; }
@@ -102,8 +111,9 @@ html .music-app[data-design="rhine"] #music-settings .settings-row {
   background: none;
 }
 html .music-app[data-design="rhine"] #music-settings .settings-row:last-child { border-bottom: 0; padding-bottom: 2px; }
-html .music-app[data-design="rhine"] #music-settings .settings-row > span { min-width: 0; color: var(--ink); font-size: 13px; line-height: 1.5; }
-html .music-app[data-design="rhine"] #music-settings .settings-row > span > small { display: block; margin-top: 4px; max-width: 66ch; color: var(--muted); font-size: 10px; line-height: 1.65; }
+html .music-app[data-design="rhine"] #music-settings .settings-row > span { min-width: 0; color: var(--panel-ink); font-size: 14px; line-height: 1.5; }
+html .music-app[data-design="rhine"] #music-settings .settings-row > span > small { display: block; margin-top: 4px; max-width: 66ch; color: var(--panel-secondary); font-size: 12px; line-height: 1.55; }
+html .music-app[data-design="rhine"] #music-settings .settings-row:focus-within { border-bottom-color: var(--panel-indicator); }
 html .music-app[data-design="rhine"] #music-settings .settings-row:has(> input[type="checkbox"]) { grid-template-columns: minmax(0, 1fr) 40px; }
 html .music-app[data-design="rhine"] #music-settings .settings-row:has(> input[type="range"]) { grid-template-columns: minmax(0, 1fr) minmax(120px, 240px) auto; gap: 14px; }
 html .music-app[data-design="rhine"] #music-settings .settings-row > :is(input[type="number"],input[type="text"]) { justify-self: end; width: min(100%, 160px); min-width: 0; max-width: 100%; }
@@ -114,11 +124,10 @@ html .music-app[data-design="rhine"] #music-settings .settings-row > button:not(
 html .music-app[data-design="rhine"] #music-settings :is(input:not([type="range"],[type="checkbox"],[type="radio"],[type="hidden"]),textarea,.settings-select-trigger,select:not(.settings-select-native)) { min-height: 38px; border-radius: 8px; font-size: 12px; }
 html .music-app[data-design="rhine"] #music-settings .settings-select-trigger { padding: 8px 11px; line-height: 1.5; }
 html .music-app[data-design="rhine"] #music-settings .settings-select-trigger > :first-child { min-width: 0; }
-html .music-app[data-design="rhine"] #music-settings button:not(.settings-page-nav button,.settings-subnav button,.settings-select-option,.genre-rule-toggle) { min-height: 36px; font-size: 11px; border-radius: 8px; }
+html .music-app[data-design="rhine"] #music-settings button:not(.settings-page-nav button,.settings-subnav button,.settings-select-option,.genre-rule-toggle) { min-height: 36px; font-size: 12px; border-radius: var(--control-radius); }
 html .music-app[data-design="rhine"] #music-settings .editable-range-value { min-width: 58px; padding: 5px 8px; font-size: 11px; font-variant-numeric: tabular-nums; }
 html .music-app[data-design="rhine"] #music-settings :is(.text-button,.primary-button) { margin-top: 9px; padding: 8px 13px; line-height: 1.5; }
-html .music-app[data-design="rhine"] #music-settings .primary-button { border-color: color-mix(in srgb, var(--accent) 44%, var(--settings-rule)); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
-html .music-app[data-design="rhine"] #music-settings :is(button,input,select,textarea):focus-visible { outline-width: 2px; outline-offset: 3px; }
+html .music-app[data-design="rhine"] #music-settings :is(button,input,select,textarea):focus-visible { outline: 2px solid var(--panel-focus); outline-offset: 2px; }
 
 /* Interface: short preferences together, then the terminal and audio channels. */
 html .music-app[data-design="rhine"] #music-settings [data-settings-category="interface"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -144,7 +153,7 @@ html .music-app[data-design="rhine"] #music-settings .interface-audio-note { mar
 html .music-app[data-design="rhine"] #music-settings #graphics-display-settings { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 html .music-app[data-design="rhine"] #music-settings #graphics-display-title { display: none; }
 html .music-app[data-design="rhine"] #music-settings .future-display-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px; align-items: start; }
-html .music-app[data-design="rhine"] #music-settings :is(.future-window-settings,.gpu-settings,.quality-settings) { min-width: 0; box-sizing: border-box; margin: 0; padding: 20px 22px; border: 1px solid var(--settings-rule); border-radius: 12px; background: var(--settings-paper); box-shadow: inset 0 1px 0 var(--future-control-inset); }
+html .music-app[data-design="rhine"] #music-settings :is(.future-window-settings,.gpu-settings,.quality-settings,.lyrics-settings-card) { min-width: 0; box-sizing: border-box; margin: 0; padding: 20px 22px; border: 0; border-top: 1px solid var(--settings-rule); border-radius: 0; background: var(--settings-field); box-shadow: none; }
 html .music-app[data-design="rhine"] #music-settings .future-window-settings .window-aspect-settings > h3 { margin: 0 0 15px; padding-bottom: 12px; border-bottom: 1px solid var(--settings-rule); font-size: 14px; font-weight: 600; }
 html .music-app[data-design="rhine"] #music-settings .graphics-window-settings { margin: 0; padding: 0; border: 0; }
 html .music-app[data-design="rhine"] #music-settings :is(.future-window-settings,.gpu-settings,.quality-settings,.lyrics-settings-card) h3[data-settings-section-index]::before { content: attr(data-settings-section-index); display: inline-block; margin-right: 10px; color: var(--accent); font: 9px/1.5 ui-monospace,Consolas,monospace; letter-spacing: .06em; }
@@ -177,7 +186,7 @@ html .music-app[data-design="rhine"] #music-settings .audio-settings-section-hea
 html .music-app[data-design="rhine"] #music-settings .audio-settings-section-heading > small { font: 9px/1.5 ui-monospace,Consolas,monospace; color: var(--accent); }
 html .music-app[data-design="rhine"] #music-settings .audio-settings-section:not(:has(> .panel-section ~ .panel-section)) > .panel-section > h3 { display: none; }
 html .music-app[data-design="rhine"] #music-settings .audio-settings-section > .panel-section + .panel-section { margin-top: 12px; }
-html .music-app[data-design="rhine"] #music-settings .panel-section .audio-live-summary { margin: 0 0 12px; padding: 10px 12px; border: 0; border-left: 2px solid color-mix(in srgb,var(--accent) 45%,transparent); border-radius: 0 6px 6px 0; background: color-mix(in srgb,var(--surface) 58%,var(--page-bg)); color: var(--ink); font-size: 11px; }
+html .music-app[data-design="rhine"] #music-settings .panel-section .audio-live-summary { margin: 0 0 12px; padding: 10px 12px; border: 0; border-left: 2px solid var(--panel-indicator); background: var(--glass-face); color: var(--panel-ink); font-size: 12px; font-variant-numeric: tabular-nums; }
 html .music-app[data-design="rhine"] #music-settings :is(.sony-execution-settings,.resampling-allowed-rates,.processing-rates) { min-width: 0; margin: 15px 0; padding: 14px 16px; border: 1px solid var(--settings-rule); border-radius: 8px; background: transparent; }
 html .music-app[data-design="rhine"] #music-settings fieldset > legend { padding: 0 5px; color: var(--muted); font-size: 10px; }
 html .music-app[data-design="rhine"] #music-settings .precision-metrics { padding: 13px 0; gap: 16px; }
@@ -192,7 +201,7 @@ html .music-app[data-design="rhine"] #music-settings .lyrics-global-settings-hea
 html .music-app[data-design="rhine"] #music-settings .lyrics-global-eyebrow { color: var(--muted); font-size: 9px; letter-spacing: .12em; }
 html .music-app[data-design="rhine"] #music-settings .lyrics-global-settings-heading h2 { margin: 0; font-size: 16px; font-weight: 500; }
 html .music-app[data-design="rhine"] #music-settings .lyrics-global-intro { grid-column: 1 / -1; max-width: 80ch; margin: -11px 0 0; font-size: 11px; line-height: 1.7; }
-html .music-app[data-design="rhine"] #music-settings .lyrics-settings-card { min-width: 0; margin: 0; padding: 20px 22px; gap: 12px; border: 1px solid var(--settings-rule); border-radius: 12px; background: var(--settings-paper); box-shadow: inset 0 1px 0 var(--future-control-inset); }
+html .music-app[data-design="rhine"] #music-settings .lyrics-settings-card { gap: 12px; }
 html .music-app[data-design="rhine"] #music-settings .lyrics-settings-section-heading { padding-bottom: 12px; border-bottom: 1px solid var(--settings-rule); color: var(--ink); font-size: 14px; font-weight: 600; }
 html .music-app[data-design="rhine"] #music-settings .lyrics-settings-field { gap: 7px; font-size: 11px; }
 html .music-app[data-design="rhine"] #music-settings .lyrics-settings-field > :is(input,select,.settings-select-trigger) { width: 100%; min-width: 0; max-width: none; box-sizing: border-box; }
@@ -217,7 +226,9 @@ html .music-app[data-design="rhine"] #music-settings #library-management-setting
 html .music-app[data-design="rhine"] #music-settings .library-folder-section { margin: 0; padding: 0 0 17px; border: 0; background: transparent; }
 html .music-app[data-design="rhine"] #music-settings .library-folder-heading h2 { font-size: 16px; font-weight: 500; }
 html .music-app[data-design="rhine"] #music-settings .library-folder-heading > span { font-size: 10px; }
-html .music-app[data-design="rhine"] #music-settings .library-path-list { min-height: 160px; max-height: 250px; border: 1px solid var(--settings-rule); border-radius: 8px; background: color-mix(in srgb,var(--page-bg) 60%,var(--surface)); }
+html .music-app[data-design="rhine"] #music-settings .library-path-list { min-height: 160px; max-height: 250px; border: 1px solid var(--settings-rule); border-radius: var(--panel-radius); background: var(--glass-face); }
+html .music-app[data-design="rhine"] #music-settings .library-path-list button.library-path-row { border: 0; color: var(--panel-ink); background: transparent; box-shadow: none; }
+html .music-app[data-design="rhine"] #music-settings .library-path-list button.library-path-row[aria-selected="true"] { background: var(--carrier-bg); box-shadow: inset 3px 0 var(--panel-indicator), var(--carrier-shadow); }
 html .music-app[data-design="rhine"] #music-settings .library-path-actions { gap: 7px; }
 html .music-app[data-design="rhine"] #music-settings .library-path-actions button { font-size: 10px; }
 html .music-app[data-design="rhine"] #music-settings #library-page-body > .panel-section { margin-top: 18px; padding: 18px 0 0; border: 0; border-top: 1px solid var(--settings-rule); border-radius: 0; background: transparent; box-shadow: none; }

@@ -7,6 +7,7 @@ import type { MusicAlbum, MusicTrack } from "./music-types";
 
 export interface AlbumQueueOptions {
   albumFor: (id: string) => MusicAlbum | undefined;
+  selectedTrack?: () => string | undefined;
   play: (trackId: string, tracks: MusicTrack[]) => void;
   closeOther?: () => void;
 }
@@ -90,6 +91,7 @@ export function setupAlbumQueue(root: HTMLElement, options: AlbumQueueOptions): 
   root.append(dialog);
 
   let latestState: MusicPlayerState | undefined;
+  let selectedId: string | undefined;
   let opened = false;
   let activeTrigger: HTMLElement | undefined;
   let renderedAlbumId: string | undefined;
@@ -167,10 +169,18 @@ export function setupAlbumQueue(root: HTMLElement, options: AlbumQueueOptions): 
       renderedHasCurrentList = !!currentList;
       renderedScope = scope;
       activeTrackId = undefined;
+      selectedId = undefined;
       const nextList = dialog.querySelector<HTMLElement>(".album-queue-list");
       if (sameContent && nextList) nextList.scrollTop = savedScrollTop;
     }
 
+    const selected = options.selectedTrack?.();
+    if (selectedId !== selected) {
+      if (selectedId) rowFor(selectedId)?.classList.remove("is-selected");
+      selectedId = selected;
+      if (selectedId) rowFor(selectedId)?.classList.add("is-selected");
+    }
+    dialog.toggleAttribute("data-playing", latestState?.playing === true);
     const nextTrackId = currentTrack?.id;
     const changedTrack = activeTrackId !== nextTrackId;
     markCurrent(nextTrackId);

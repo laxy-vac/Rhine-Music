@@ -1,7 +1,7 @@
 /** Shared album interaction surface with independent Future and Punk skins. */
 export function setupAlbumPanel(root: HTMLElement, reduced: () => boolean) {
   const panel = document.createElement("aside");
-  panel.className = "album-panel";
+  panel.className = "album-panel art-panel";
   panel.tabIndex = -1;
   panel.hidden = true;
   panel.inert = true;
@@ -16,7 +16,7 @@ export function setupAlbumPanel(root: HTMLElement, reduced: () => boolean) {
   readingVeil.setAttribute("aria-hidden", "true");
 
   const viewport = document.createElement("div");
-  viewport.className = "album-panel-scroll";
+  viewport.className = "album-panel-scroll art-panel__field";
   const callout = root.querySelector<HTMLElement>(".album-callout")!;
   const article = root.querySelector<HTMLElement>("#album-detail-content")!;
   const content = () => article.querySelector<HTMLElement>("#album-tab-content");

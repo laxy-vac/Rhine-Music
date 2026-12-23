@@ -1,21 +1,20 @@
 /* Contemporary RhineLab: Swiss information hierarchy over Space Age materials.
    The shared album/lyrics layout and the native scene remain the same. */
 .music-app[data-design="rhine"] {
-  /* Inherit the original record archive palette from music.css. Material
-     styling must not introduce a darker, grayer second Future palette. */
-  /* These subtle tints belong to material reflections, never the room backdrop. */
+  /* Legacy component names are aliases, not a second palette. */
   --future-prism-cool: rgb(210 216 216 / .08);
   --future-prism-warm: rgb(245 226 190 / .13);
   --future-prism-pearl: rgb(234 234 231 / .14);
-  --future-panel: color-mix(in srgb, var(--surface) 96%, var(--page-bg));
-  --future-glass: color-mix(in srgb, var(--surface) 56%, transparent);
-  --future-edge: color-mix(in srgb, var(--ink) 9%, transparent);
+  --future-panel: var(--overlay-tint);
+  --future-glass: var(--glass-face);
+  --future-edge: var(--line);
   --future-edge-hi: color-mix(in srgb, var(--ink) 24%, var(--line));
   --future-highlight: color-mix(in srgb, var(--surface) 30%, white);
   --future-shadow: #3d403e;
   --future-instrument: var(--ink);
-  --future-label: color-mix(in srgb, var(--ink) 25%, var(--muted));
-  --future-radius: 14px;
+  --future-label: var(--panel-secondary);
+  --future-radius: var(--panel-radius);
+  --carrier-paint: var(--carrier-bg);
 }
 .music-app[data-design="rhine"][data-theme="night"] {
   --future-prism-cool: rgb(169 189 191 / .08);
@@ -28,14 +27,50 @@
 #stage.music-app[data-design="rhine"] {
   background: var(--page-bg);
 }
+/* A broad studio reflection behind the reading surface, never a painted
+   line across the control plane or the WebGL scene. */
+#stage.music-app[data-design="rhine"]:is([data-page="settings"], [data-page="library"], [data-page="theme"], [data-page="eq"], [data-page="details"], [data-page="signal"]) {
+  background:
+    radial-gradient(ellipse 80% 94% at 20% 3%, var(--room-light), transparent 91%),
+    linear-gradient(117deg, transparent 49%, var(--room-shadow) 64%, transparent 74%),
+    radial-gradient(ellipse 42% 88% at 106% 48%, var(--room-light), transparent 92%), var(--page-bg);
+}
+
+/* One decoration per rail. Offset properties are local to its scrolling box;
+   the buttons never translate and retain their original hit targets. */
+.music-app[data-design="rhine"] .optic-rail {
+  position: relative;
+  isolation: isolate;
+}
+.music-app[data-design="rhine"] .optic-rail[data-carrier]::before,
+.music-app[data-design="rhine"] .album-panel .music-tabs .music-tab-indicator {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  left: 0;
+  top: 0;
+  width: var(--carrier-w);
+  height: var(--carrier-h, calc(100% - 6px));
+  transform: translate(var(--carrier-x, 0px), var(--carrier-y, 0px));
+  box-sizing: border-box;
+  border: 1px solid var(--carrier-edge);
+  border-radius: var(--rail-radius, var(--control-radius));
+  background: var(--carrier-paint);
+  box-shadow: var(--carrier-shadow);
+  transition: transform var(--feedback-duration) var(--motion-ease), width var(--feedback-duration) var(--motion-ease), height var(--feedback-duration) var(--motion-ease);
+}
 .music-app[data-design="rhine"] .music-header {
   align-items: center;
+  container: access-header / inline-size;
 }
 /* Horizontal overflow also clips the cross axis. Reserve a transparent gutter
    for the soft light while negative margins keep the controls in place. */
 .music-app[data-design="rhine"] .music-header .music-topnav {
   --future-nav-top-padding: 7px;
+  --rail-radius: 9px;
   gap: 10px;
+  background: none;
   padding: calc(var(--future-nav-top-padding) + 48px) 48px 48px;
   margin: -48px;
   max-width: calc(100% + 96px);
@@ -56,16 +91,30 @@
   box-sizing: content-box;
   padding-inline: 16px;
   margin-inline: 0;
-  border-radius: var(--future-radius);
-  transition: color 140ms, background-color 140ms, box-shadow 140ms;
+  min-height: 36px;
+  border-radius: var(--rail-radius);
+  color: var(--panel-secondary);
+  background: transparent;
 }
-.music-app[data-design="rhine"] .music-header .music-topnav > button:hover {
-  background: color-mix(in srgb, var(--surface) 64%, transparent);
+.music-app[data-design="rhine"] .music-header .music-topnav > button:focus-visible {
+  outline: 2px solid var(--panel-focus);
+  outline-offset: -3px;
+}
+.music-app[data-design="rhine"] .music-header .music-topnav > button:hover:not([aria-pressed="true"]) {
+  color: var(--panel-ink);
+  background: var(--glass-face);
 }
 .music-app[data-design="rhine"] .music-header .music-topnav > button[aria-pressed="true"] {
-  color: var(--accent);
-  background: var(--future-glass);
-  box-shadow: 0 3px 12px color-mix(in srgb,var(--future-shadow) 8%,transparent), inset 0 1px 0 var(--future-highlight);
+  color: var(--panel-ink);
+  background: transparent;
+  box-shadow: none;
+}
+.music-app[data-design="rhine"] .music-header .music-topnav > button[aria-pressed="true"] > svg { stroke-width: 2; }
+/* Keep the appearance picker inside the same right margin as the Lab.
+   Measure the actual header: a fixed-ratio window may have side gutters. */
+@container access-header (max-width: 1260px) {
+  .music-app[data-design="rhine"] .music-header .music-topnav { gap: 8px; }
+  .music-app[data-design="rhine"] .music-header .music-topnav > button { padding-inline: 11px; }
 }
 .music-app[data-design="rhine"] .music-header .theme-switch {
   padding: 3px;
@@ -108,13 +157,7 @@
   font-family: MiSans, system-ui, sans-serif;
 }
 .music-app[data-design="rhine"] .music-header .foobar-clock::before {
-  left: 5px;
-  top: 6px;
-  width: 2px;
-  height: 15px;
-  border-radius: 0;
-  background: var(--accent);
-  box-shadow: none;
+  content: none;
 }
 .music-app[data-design="rhine"] .music-header .foobar-clock strong {
   font-size: 17px;
@@ -131,9 +174,6 @@
 /* Archive typography floats over the scene; the existing field layout stays shared. */
 @media (min-width: 721px) {
   .music-app[data-design="rhine"] .library-status { top: 116px; left: 42px; }
-}
-.music-app[data-design="rhine"] .album-panel::before {
-  content: none;
 }
 .music-app[data-design="rhine"] .album-panel .music-eyebrow {
   color: var(--future-label);
@@ -164,8 +204,8 @@
 }
 .music-app[data-design="rhine"] .album-panel .selection-profile-heading > span:first-child {
   padding: 2px 5px;
-  color: var(--page-bg);
-  background: var(--ink);
+  color: var(--on-inverse);
+  background: var(--inverse);
   font-size: 9px;
   letter-spacing: .12em;
 }
@@ -197,11 +237,24 @@
   color: var(--ink);
   font: 500 11px/1.4 "Archive Mono", MiSans, sans-serif;
   letter-spacing: .055em;
-  transition: color 160ms;
+  transition: box-shadow var(--feedback-duration) var(--motion-ease);
 }
 .music-app[data-design="rhine"] .album-panel :is(.open-album, .browse-play-album):hover {
-  color: var(--accent);
-  background: transparent;
+  color: var(--panel-accent-text);
+  background: var(--glass-hover);
+}
+.music-app[data-design="rhine"] .album-panel .album-actions > button {
+  padding-inline: 10px;
+  border-radius: var(--control-radius);
+  box-shadow: var(--inner-highlight), inset 0 0 0 1px var(--future-edge-hi);
+}
+.music-app[data-design="rhine"] .album-panel .album-actions > .browse-play-album {
+  background: var(--accent-primary);
+  color: var(--on-accent);
+  box-shadow: var(--action-shadow);
+}
+.music-app[data-design="rhine"] .album-panel .album-actions > .browse-play-album:hover:enabled {
+  box-shadow: var(--action-shadow), 0 0 0 1px var(--panel-indicator);
 }
 .open-album-access-label { display: none; }
 .music-app[data-design="rhine"] .album-panel .open-album-label { display: none; }
@@ -212,6 +265,7 @@
 }
 .music-app[data-design="rhine"] .album-panel .open-album-arrow { font: 400 18px/1 MiSans, sans-serif; }
 .music-app[data-design="rhine"] .album-panel .music-tabs {
+  isolation: isolate;
   border-color: var(--future-edge);
   background: none;
   backdrop-filter: none;
@@ -223,7 +277,11 @@
 /* A thin floating control deck: the existing measured GPU glass surface follows
    this radius, so its refraction/cutout stays aligned with the CSS shell. */
 .music-app[data-design="rhine"] .music-playback {
-  --glass-tint: color-mix(in srgb, var(--surface) 64%, transparent);
+  --glass-tint: var(--overlay-tint);
+  --glass-edge: var(--border-rim);
+  --muted: var(--panel-secondary);
+  --accent: var(--panel-accent-text);
+  transition: none;
   border-radius: 999px;
   border-color: color-mix(in srgb,var(--future-highlight) 70%,var(--line));
   box-shadow: 0 14px 32px color-mix(in srgb, var(--future-shadow) 12%, transparent), inset 0 1px 0 var(--future-highlight);
@@ -242,17 +300,12 @@
   background: color-mix(in srgb, var(--surface) 72%, transparent);
 }
 .music-app[data-design="rhine"] .music-playback .playback-glass {
-  background: linear-gradient(130deg,color-mix(in srgb,var(--future-highlight) 35%,transparent),transparent 42%,var(--future-prism-cool) 72%,var(--future-prism-warm)),var(--glass-tint);
-  backdrop-filter: blur(18px) saturate(1.35);
+  background: var(--glass-tint);
+  backdrop-filter: none;
+  transition: none;
 }
 .music-app[data-design="rhine"] .music-playback[data-glass-renderer="gpu"] .playback-glass {
-  background: linear-gradient(130deg,color-mix(in srgb,var(--future-highlight) 24%,transparent),transparent 42%,color-mix(in srgb,var(--future-prism-cool) 28%,transparent) 72%,color-mix(in srgb,var(--future-prism-warm) 24%,transparent));
-}
-.music-app[data-design="rhine"][data-page="music"] .music-playback[data-glass-renderer="gpu"] .playback-glass {
-  backdrop-filter: none;
-}
-.music-app[data-design="rhine"]:not([data-page="music"]) .music-playback[data-glass-renderer="gpu"] .playback-glass {
-  background: linear-gradient(130deg,color-mix(in srgb,var(--future-highlight) 30%,transparent),transparent 42%,var(--future-prism-cool) 72%,var(--future-prism-warm)),var(--glass-tint);
+  background: var(--glass-tint);
 }
 .music-app[data-design="rhine"] .music-playback .playback-glint {
   animation: none;
@@ -292,13 +345,6 @@
 .music-app[data-design="rhine"] :is(#music-settings,#music-theme-page) .panel-section {
   border-color: var(--future-edge);
   border-radius: var(--future-radius);
-}
-.music-app[data-design="rhine"] :is(.music-panel,.music-audio-info,.album-queue-popover) {
-  box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 15%, transparent), inset 0 1px 0 var(--future-highlight);
-}
-.music-app[data-design="rhine"] .album-queue-popover {
-  border-radius: 18px;
-  border-color: var(--future-edge);
 }
 @media(prefers-reduced-motion:reduce) {
   .music-app[data-design="rhine"] :is(.open-album,.browse-play-album,.music-topnav > button) { transition: none; }

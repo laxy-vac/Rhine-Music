@@ -21,7 +21,7 @@ import "./music-navigation-ruler.css";
 import "./music-theme.css";
 import "./music-theme-switch.css";
 import "./music-style-page.css";
-import { defaultMusicStyle, normalizeMusicStyle, normalizeDesignProfiles, applyStylePalette, stylePalette, musicStyleMarkup, musicAppearanceControlsMarkup, syncMusicStyleAppearance, isMusicDesign, type MusicStyle, type DesignProfiles } from "./music-style";
+import { defaultMusicStyle, normalizeMusicStyle, normalizeDesignProfiles, applyStylePalette, accessPalette, musicStyleMarkup, musicAppearanceControlsMarkup, syncMusicStyleAppearance, isMusicDesign, type MusicStyle, type DesignProfiles } from "./music-style";
 import { appearanceModeLabel, dayPaletteLabel, handleFutureAppearanceKey, syncFutureAppearancePicker } from "./future-appearance-picker";
 import "./header-appearance.css";
 import { getMusicCatalogShelves, getMusicRecordLocation, getMusicGroupPosition, getMusicRulerItems, navigateMusicEntry } from "./music-catalog-shelves";
@@ -31,6 +31,7 @@ import { changeCatalogFilter, normalizeCatalogFilters, type MusicCatalogFilterSt
 import { setupCatalogBrowser, type CatalogBrowserSnapshot, type CatalogFilterDimension, type CatalogBrowserTab } from "./music-catalog-browser";
 import { configureMusicCatalog, getMusicCatalogOptions, getMusicCatalogRecords, getMusicCatalogGroups, getMusicEntry, getMusicEntryByKey, getMusicFocusedEntry, focusMusicEntry } from "./music-catalog";
 import { musicBrowseControlsMarkup, syncMusicViewControls } from "./music-view-controls";
+import { bindAccessCarriers } from "./access-carrier";
 import { setupMusicCatalogGrid } from "./music-catalog-grid";
 import "./music-view-controls.css";
 import "./music-catalog-grid.css";
@@ -636,8 +637,9 @@ stage.dataset.theme = preferences.theme;
 const desktopWindow = setupDesktopWindow();
 function applyApplicationPalette() {
   applyStylePalette(stage, preferences.style);
-  const palette = stylePalette(preferences.style, preferences.theme);
+  const palette = accessPalette[preferences.theme];
   desktopWindow.syncAppearance(palette.bg, palette.fg);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", palette.bg);
 }
 applyApplicationPalette();
 stage.dataset.reducedMotion = String(preferences.reduced);
@@ -687,9 +689,9 @@ stage.innerHTML = ui`
   <div id="music-empty" class="music-empty" hidden><small>YOUR PRIVATE COLLECTION</small><h1>让音乐进入这座档案馆。</h1><p>在设置中选择本地音乐文件夹，专辑封面会出现在每一张卡片上。</p><button data-action="library-settings">打开音乐库设置 ↗</button><button data-action="demo" class="subtle">先查看演示封面</button></div>
   <section id="music-settings" class="music-settings-page" aria-labelledby="settings-page-title" hidden>
     <div class="settings-page-heading"><div><small>SYSTEM / SETTINGS</small><h1 id="settings-page-title" tabindex="-1">设置</h1><p>管理界面与交互、显示与性能、歌词、音频、音乐库、音乐来源与关于设置。</p></div></div>
-    <div class="settings-page-layout"><nav class="settings-page-nav" aria-label="设置分类">${settingsNavigationMarkup()}</nav><div id="settings-page-content" class="settings-page-content" role="region" aria-label="设置内容"></div></div>
+    <div class="settings-page-layout art-panel"><nav class="settings-page-nav" aria-label="设置分类">${settingsNavigationMarkup()}</nav><div id="settings-page-content" class="settings-page-content" role="region" aria-label="设置内容"></div></div>
   </section>
-  <section id="music-eq-page" class="music-settings-page music-eq-page" aria-labelledby="eq-page-title" hidden>
+  <section id="music-eq-page" class="music-settings-page music-eq-page art-panel" aria-labelledby="eq-page-title" hidden>
     <div class="settings-page-heading"><div><small>AUDIO / EQUALIZER</small><h1 id="eq-page-title" tabindex="-1">均衡器</h1><p>调整频段，预览声音的变化</p></div></div>
     <div class="settings-page-layout eq-page-layout"><div id="eq-page-content" class="settings-page-content" role="region" aria-label="均衡器内容"></div></div>
   </section>
@@ -702,7 +704,7 @@ stage.innerHTML = ui`
     <div id="signal-page-content" role="region" aria-label="信号监视"></div>
   </section>
   <div class="music-page-scan" aria-hidden="true" hidden><div class="music-page-scan-head"></div></div>
-  <section id="music-theme-page" class="music-settings-page music-theme-page" aria-labelledby="theme-page-title" hidden>
+  <section id="music-theme-page" class="music-settings-page music-theme-page art-panel" aria-labelledby="theme-page-title" hidden>
     <div class="settings-page-heading"><div><small>STYLE</small><h1 id="theme-page-title" tabindex="-1">主题与外观</h1><p>主题、配色与唱片盒外观在 STYLE 中调整。</p></div></div>
     <div id="theme-page-content" class="settings-page-content" role="region" aria-label="主题与外观"></div>
   </section>
@@ -1064,7 +1066,7 @@ function setTheme(theme: Theme) {
   preferences.theme = theme;
   stage.dataset.theme = theme;
   applyApplicationPalette();
-  applyWindowAspect(stage, preferences.windowAspect, stylePalette(preferences.style, preferences.theme).bg);
+  applyWindowAspect(stage, preferences.windowAspect, accessPalette[theme].bg);
   scene?.setTheme(theme, !preferences.reduced);
   scene?.setMusicStyle(preferences.style, !preferences.reduced);
   viewer?.setTheme(theme);
@@ -1104,9 +1106,6 @@ function syncThemeButtons() {
   document.querySelectorAll<HTMLInputElement>("[data-follow-system-theme]").forEach(control => {
     control.checked = preferences.followSystemTheme;
   });
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", preferences.style.design === "rhine" && theme === "night" ? "#0a1220" : stylePalette(preferences.style, theme).bg);
   if (page === "theme" && preferences.style.design === "rhine")
     syncMusicStyleAppearance($("#theme-page-content"), preferences.style, theme, preferences.followSystemTheme);
 }
@@ -1160,7 +1159,7 @@ async function switchDesign(design: MusicStyle["design"]) {
   if (page === "theme") renderThemePage();
 }
 function fit() {
-  applyWindowAspect(stage, preferences.windowAspect, stylePalette(preferences.style, preferences.theme).bg);
+  applyWindowAspect(stage, preferences.windowAspect, accessPalette[preferences.theme].bg);
   // Use the same stage dimensions and aspect boundary as the scene framing.
   stage.dataset.layout = viewportLayout(stage.clientWidth, stage.clientHeight, false).kind;
   scene?.resize();
@@ -1614,7 +1613,8 @@ function syncTabIndicator(animate = true) {
   const indicator = document.querySelector<HTMLElement>(".music-tab-indicator");
   if (!button || !indicator) return;
   indicator.style.transition = animate && !preferences.reduced ? "" : "none";
-  indicator.style.transform = `translateX(${button.offsetLeft}px) scaleX(${button.offsetWidth})`;
+  indicator.style.width = `${button.offsetWidth}px`;
+  indicator.style.transform = `translateX(${button.offsetLeft}px)`;
 }
 function setTab(tab: "tracks" | "about") {
   if (musicApplication.activeTab === tab) return;
@@ -1674,7 +1674,10 @@ function renderDetail() {
   const a = currentAlbum();
   if (!a) return;
   const key = JSON.stringify([a, musicApplication.activeTab, demo]);
-  if (key === detailContentKey) return;
+  if (key === detailContentKey) {
+    updatePlayingRows();
+    return;
+  }
   detailContentKey = key;
   trackFocus.cancel();
   const article = $("#album-detail-content");
@@ -1813,12 +1816,14 @@ function producerBlock(a: MusicAlbum) {
   return ui`<section class="producer-section"><div><small>ALBUM CREDITS / 制作人员</small>${!demo && shelf === "local" ? trUi('<button data-action="enrich-album">补充在线资料 ↗</button>') : ""}</div>${a.producers.length ? `<dl>${a.producers.map((p) => `<div><dt>${esc(p.role)}${p.trackTitle ? ` · ${esc(p.trackTitle)}` : ""}</dt><dd>${esc(p.name)}</dd></div>`).join("")}</dl>` : trUi("<p>暂无制作资料。本地标签优先，MusicBrainz 资料可查询并缓存在本机。</p>")}${a.online?.status === "uncertain" ? trUi("<p>找到多个可能的发行版本，暂未自动采用资料。</p>") : ""}${a.online?.error ? `<p>${esc(a.online.error)}</p>` : ""}</section>`;
 }
 function updatePlayingRows() {
+  const selected = getMusicFocusedEntry(musicApplication.selectedIndex)?.trackId;
   document
     .querySelectorAll<HTMLButtonElement>("[data-track]")
     .forEach((row) => {
-      const active = row.dataset.track === playerState?.currentTrack?.id;
-      row.classList.toggle("playing", active);
-      row.setAttribute("aria-current", String(active));
+      const current = row.dataset.track === playerState?.currentTrack?.id;
+      row.classList.toggle("is-selected", row.dataset.track === selected);
+      row.classList.toggle("playing", current && playerState?.playing === true);
+      if (row.getAttribute("aria-current") !== String(current)) row.setAttribute("aria-current", String(current));
     });
 }
 let lastPlayerError = "";
@@ -1870,6 +1875,8 @@ const audioInfoPopup = setupAudioInfoPopup(stage, {
     audioSettingsHighlight = setTimeout(() => field.classList.remove("audio-settings-target"), 1800);
   },
 });
+// These rails live for the lifetime of the stage; dialogs bind their own rails.
+bindAccessCarriers(stage);
 let playingAlbumCover: { album: MusicAlbum; cover: string; view: MusicAlbum } | undefined;
 function currentLyricsAlbum(state: MusicPlayerState) {
   const id = state.currentTrack?.albumId;
@@ -1880,6 +1887,7 @@ function currentLyricsAlbum(state: MusicPlayerState) {
   return playingAlbumCover.view;
 }
 const albumQueue = setupAlbumQueue(stage, {
+  selectedTrack: () => getMusicFocusedEntry(musicApplication.selectedIndex)?.trackId,
   albumFor: id => library.albums.find(album => album.id === id) ?? localSettingsLibrary.albums.find(album => album.id === id) ?? onlineSnapshot?.albums.find(album => album.id === id) ?? albums.find(album => album.id === id),
   play: (id, tracks) => {
     // Queue-row navigation keeps the current random round and album plan.
@@ -1892,6 +1900,7 @@ player.subscribe((state) => {
   playerState = state;
   syncInterfaceAudio();
   albumQueue.update(state);
+  catalogGrid?.setPlaying(state.playing ? state.currentTrack?.id : undefined);
   lyricsPage.update(state, currentLyricsAlbum(state));
   signalPage.update(state, currentLyricsAlbum(state));
   if (page === "lyrics" || page === "details") settingsSelectControls?.sync();
@@ -2386,7 +2395,7 @@ function openPanel(next: Panel, catalogTab: CatalogBrowserTab = next === "catalo
     catalog: ["FIND MUSIC", trUi("搜索专辑与歌曲")],
   };
   $("#music-panel-root").innerHTML =
-    ui`<div class="music-panel-scrim" data-action="dismiss-panel"><section class="music-panel" data-panel="${next}" role="dialog" aria-modal="true" aria-labelledby="music-panel-title"><div class="panel-heading"><div><small>${titles[next][0]}</small><h2 id="music-panel-title">${titles[next][1]}</h2></div><button type="button" data-action="close-panel" aria-label="关闭">${svg('<path d="m6 6 12 12M18 6 6 18"/>')}</button></div><div id="panel-body"></div></section></div>`;
+    ui`<div class="music-panel-scrim" data-action="dismiss-panel"><section class="music-panel art-panel" data-panel="${next}" role="dialog" aria-modal="true" aria-labelledby="music-panel-title"><div class="art-panel__field" aria-hidden="true"></div><div class="panel-heading"><div><small>${titles[next][0]}</small><h2 id="music-panel-title">${titles[next][1]}</h2></div><button type="button" data-action="close-panel" aria-label="关闭">${svg('<path d="m6 6 12 12M18 6 6 18"/>')}</button></div><div id="panel-body"></div></section></div>`;
   for (const node of [
     $("#music-browse"),
     $("#music-detail"),

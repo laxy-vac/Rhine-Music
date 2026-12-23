@@ -100,7 +100,7 @@
   color: var(--accent);
   opacity: 0;
   transform: scale(0.78);
-  transition: opacity 140ms linear, transform 140ms linear;
+  transition: opacity var(--feedback-duration) var(--motion-ease), transform var(--feedback-duration) var(--motion-ease);
   pointer-events: none;
 }
 
@@ -310,7 +310,7 @@
   background: transparent;
   color: var(--ink);
   cursor: pointer;
-  transition: background-color 140ms linear, color 140ms linear, transform 120ms linear;
+  transition: box-shadow var(--feedback-duration) var(--motion-ease), transform var(--feedback-duration) var(--motion-ease);
 }
 
 .music-app #music-playback #playback-toggle {
@@ -318,10 +318,14 @@
   width: 46px;
   height: 46px;
   margin: 0 1px;
-  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color: var(--accent-primary);
   border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2), 0 2px 7px rgb(0 0 0 / 0.05);
+  background: var(--accent-primary);
+  color: var(--on-accent);
+  box-shadow: var(--action-shadow);
+}
+.music-app[data-design="rhine"] #music-playback #playback-toggle:hover:enabled {
+  box-shadow: var(--action-shadow), 0 0 0 1px var(--panel-indicator);
 }
 
 .music-app #music-playback #playback-toggle .playback-glyph {
@@ -329,7 +333,7 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  transition: opacity 160ms linear, transform 160ms linear;
+  transition: opacity var(--feedback-duration) var(--motion-ease), transform var(--feedback-duration) var(--motion-ease);
 }
 
 .music-app #music-playback #playback-toggle .playback-glyph svg {
@@ -362,7 +366,7 @@
 .music-app #music-playback .playback-volume-toggle:active,
 .music-app #music-playback .playback-tool:active:not(:disabled),
 .music-app #music-playback .playback-order-trigger:active {
-  transform: scale(0.93);
+  transform: scale(0.98);
 }
 
 .music-app #music-playback button:disabled {
@@ -445,7 +449,7 @@
 .music-app #music-playback .playback-timeline output {
   min-width: 3.1em;
   color: var(--playback-label);
-  font-size: 9px;
+  font: 11px/1.3 var(--access-mono);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -470,12 +474,12 @@
   width: 100%;
   transform-origin: left center;
   transform: scaleX(var(--playback-progress, 0));
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--ink) 55%, var(--accent)),
-    var(--accent)
-  );
-  transition: transform 250ms linear;
+  background: var(--panel-indicator);
+  transition: transform var(--feedback-duration) linear;
+}
+.music-app #music-playback[data-scrubbing="true"] .playback-fill,
+.music-app #music-playback:has(#playback-progress:active) .playback-fill {
+  transition: none;
 }
 
 .music-app #music-playback .playback-buffer {
@@ -520,11 +524,12 @@
   width: 12px;
   height: 12px;
   margin-top: -4.5px;
-  border: 2px solid color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--panel-focus);
   border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
-  opacity: 0;
+  background: var(--lens-face), var(--overlay-tint);
+  box-shadow: 0 0 0 2px var(--elevated), var(--lens-shadow);
+  transition: none;
+  opacity: 1;
 }
 
 .music-app #music-playback #playback-progress::-moz-range-track {
@@ -533,20 +538,13 @@
 }
 
 .music-app #music-playback #playback-progress::-moz-range-thumb {
-  width: 8px;
-  height: 8px;
-  border: 2px solid var(--surface);
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--panel-focus);
   border-radius: 50%;
-  background: var(--accent);
-  opacity: 0;
-}
-
-.music-app #music-playback #playback-progress:hover:not(:disabled)::-webkit-slider-thumb,
-.music-app #music-playback #playback-progress:focus-visible::-webkit-slider-thumb,
-.music-app #music-playback[data-scrubbing="true"] #playback-progress::-webkit-slider-thumb,
-.music-app #music-playback #playback-progress:hover:not(:disabled)::-moz-range-thumb,
-.music-app #music-playback #playback-progress:focus-visible::-moz-range-thumb,
-.music-app #music-playback[data-scrubbing="true"] #playback-progress::-moz-range-thumb {
+  background: var(--lens-face), var(--overlay-tint);
+  box-shadow: 0 0 0 2px var(--elevated), var(--lens-shadow);
+  transition: none;
   opacity: 1;
 }
 
@@ -580,6 +578,14 @@
   background: transparent;
   color: var(--playback-label);
   cursor: pointer;
+}
+.music-app[data-design="rhine"] #music-playback .playback-tool:enabled {
+  background: var(--glass-face);
+  box-shadow: var(--tool-shadow);
+  color: var(--panel-secondary);
+  transition: box-shadow var(--feedback-duration) var(--motion-ease);
+  &:hover, &[aria-expanded="true"] { background: var(--glass-hover); color: var(--panel-ink); border-color: var(--panel-indicator); }
+  &:active { transform: none; box-shadow: inset 0 2px 3px var(--turn-edge); }
 }
 
 .music-app #music-playback .playback-style-trigger {
@@ -650,7 +656,7 @@
 .music-app #music-playback .playback-order select:focus-visible,
 .music-app #music-playback .playback-buttons button:focus-visible,
 .music-app #music-playback .playback-volume-toggle:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline: 2px solid var(--panel-focus);
   outline-offset: 2px;
 }
 
@@ -663,11 +669,12 @@
   margin: 0;
   padding: 14px 15px 12px;
   border: 1px solid color-mix(in srgb, var(--ink) 17%, transparent);
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-  box-shadow: 0 16px 38px rgb(0 0 0 / 0.22), inset 0 1px 0 rgb(255 255 255 / 0.14);
-  color: var(--ink);
-  backdrop-filter: blur(18px) saturate(1.15);
+  border-radius: var(--panel-radius);
+  background: var(--overlay-tint);
+  box-shadow: var(--panel-shadow), var(--inner-highlight), inset -1px -2px var(--turn-edge);
+  --playback-label: var(--panel-secondary);
+  color: var(--panel-ink);
+  backdrop-filter: var(--surface-backdrop);
 }
 
 .music-app #playback-volume-panel[popover]:not(:popover-open) {
@@ -740,7 +747,7 @@
   display: block;
   width: 100%;
   height: var(--playback-volume-percent, 65%);
-  background: linear-gradient(0deg, color-mix(in srgb, var(--ink) 48%, var(--accent)), var(--accent));
+  background: var(--panel-indicator);
   content: "";
 }
 
@@ -768,10 +775,11 @@
   appearance: none;
   width: 13px;
   height: 13px;
-  border: 2px solid color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--panel-focus);
   border-radius: 50%;
-  background: var(--ink);
-  box-shadow: 0 1px 5px rgb(0 0 0 / 0.2);
+  background: var(--lens-face), var(--overlay-tint);
+  box-shadow: 0 0 0 2px var(--elevated), var(--lens-shadow);
+  transition: none;
 }
 
 .music-app #playback-volume-panel #playback-volume::-moz-range-track {
@@ -780,11 +788,13 @@
 }
 
 .music-app #playback-volume-panel #playback-volume::-moz-range-thumb {
-  width: 9px;
-  height: 9px;
-  border: 2px solid var(--surface);
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--panel-focus);
   border-radius: 50%;
-  background: var(--ink);
+  background: var(--lens-face), var(--overlay-tint);
+  box-shadow: 0 0 0 2px var(--elevated), var(--lens-shadow);
+  transition: none;
 }
 
 .music-app #playback-volume-panel #playback-volume:disabled {

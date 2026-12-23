@@ -4,7 +4,7 @@ html .music-app[data-design] #music-panel-root .music-panel:is([data-panel="cata
   width: min(1120px, 100%);
   max-width: 100%;
   max-height: min(960px, calc(100% - 16px));
-  overflow: hidden;
+  overflow: visible;
 }
 
 html .music-app[data-design] #music-panel-root .music-panel:is([data-panel="catalog"], [data-panel="search"]) > .panel-heading { flex: 0 0 auto; }
@@ -18,7 +18,7 @@ html .music-app[data-design] #music-panel-root .music-panel:is([data-panel="cata
   overscroll-behavior: contain;
   padding: 18px;
   color: var(--ink);
-  background: var(--surface);
+  background: transparent;
   font: inherit;
   font-size: 13px;
   line-height: 1.45;
@@ -163,11 +163,26 @@ html .music-app[data-design] #music-panel-root .music-panel:is([data-panel="cata
   cursor: pointer;
 }
 
-.catalog-browser__tab[aria-selected="true"] {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
-  color: var(--ink);
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  box-shadow: inset 0 -2px var(--accent);
+html .music-app[data-design="rhine"] #music-panel-root .catalog-browser {
+  --design-radius-card: var(--panel-radius);
+  --design-radius-control: var(--control-radius);
+}
+html .music-app[data-design="rhine"] #music-panel-root .catalog-browser :is(.catalog-browser__tabs, .catalog-browser__metric, .catalog-browser__facet) {
+  background: var(--glass-face);
+}
+html .music-app[data-design="rhine"] #music-panel-root .catalog-browser button.catalog-browser__tab {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--panel-secondary);
+  &:hover, &[aria-selected="true"] { color: var(--panel-ink); }
+  &:hover:not([aria-selected="true"]) { background: var(--glass-face); }
+}
+html .music-app[data-design="rhine"] #music-panel-root .catalog-browser :is(.catalog-browser__chip, .catalog-browser__choice:has(:checked), .catalog-browser__shelf[aria-current="location"]) {
+  background: var(--carrier-bg);
+  border-color: var(--carrier-edge);
+  box-shadow: inset 3px 0 var(--panel-indicator), var(--carrier-shadow);
+  color: var(--panel-ink);
 }
 
 .catalog-browser__panel {

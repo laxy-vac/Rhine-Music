@@ -15,6 +15,11 @@ export function setupMusicCatalogGrid(root: HTMLElement) {
   let lastEntryKey: string | undefined;
   let lastResultsKey: string | undefined;
   let lastPageKey = "";
+  let playingTrack: string | undefined;
+  const markPlaying = () => {
+    host.querySelector('[data-foobar-track][aria-current="true"]')?.removeAttribute("aria-current");
+    if (playingTrack) host.querySelector(`[data-foobar-track="${CSS.escape(playingTrack)}"]`)?.setAttribute("aria-current", "true");
+  };
   const visible = () => !host.hidden && host.getClientRects().length > 0;
   const rememberPosition = () => { if (visible()) rememberedScroll = host.scrollTop; };
   const revealSelected = () => {
@@ -36,6 +41,11 @@ export function setupMusicCatalogGrid(root: HTMLElement) {
   return {
     rememberPosition,
     restorePosition,
+    setPlaying(id?: string) {
+      if (id === playingTrack) return;
+      playingTrack = id;
+      markPlaying();
+    },
     update(layout: MusicLayout, index: number, open: boolean, emptyLibrary = false) {
       const wasHidden = !visible();
       rememberPosition();
@@ -63,6 +73,7 @@ export function setupMusicCatalogGrid(root: HTMLElement) {
       const focused = focusedElement?.dataset.foobarEntry;
       const pageDirection = focusedElement?.dataset.musicGridDirection;
       host.innerHTML = musicGridMarkup(index, entry?.key);
+      markPlaying();
       host.scrollTop = scroll;
       if (focused) Array.from(host.querySelectorAll<HTMLElement>("[data-foobar-entry]"))
         .find(card => card.dataset.foobarEntry === focused)?.focus({ preventScroll: true });

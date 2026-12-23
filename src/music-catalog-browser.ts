@@ -1,4 +1,5 @@
 import "./music-catalog-browser.css";
+import { bindAccessCarriers } from "./access-carrier";
 import { uiLanguage } from "./i18n";
 
 export type CatalogFilterDimension = "artists" | "genres" | "decades";
@@ -275,9 +276,8 @@ export function setupCatalogBrowser(
       const button = makeButton(tab.label, "catalog-browser__tab");
       button.id = `${instanceId}-tab-${tab.id}`;
       button.setAttribute("role", "tab");
-      button.setAttribute("aria-selected", String(activeTab === tab.id));
+      button.dataset.catalogTab = tab.id;
       button.setAttribute("aria-controls", `${instanceId}-panel-${tab.id}`);
-      button.tabIndex = activeTab === tab.id ? 0 : -1;
       button.dataset.catalogFocus = `tab:${tab.id}`;
       button.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -526,12 +526,20 @@ export function setupCatalogBrowser(
     return panel;
   }
 
+  // Keep the buttons and the search field mounted when the result panes change.
+  const tabs = buildTabList();
+  root.prepend(tabs);
+  let transient: HTMLElement[] = [];
   function render(): void {
     if (destroyed) return;
     const viewState = captureViewState();
     const snapshot = callbacks.snapshot();
     const summary = buildSummary(snapshot);
-    const tabs = buildTabList();
+    for (const tab of tabs.querySelectorAll<HTMLButtonElement>("button")) {
+      const selected = tab.dataset.catalogTab === activeTab;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
     const shelvesPanel = activeTab === "shelves" ? buildShelvesPanel(snapshot) : makeElement("div", "catalog-browser__panel");
     shelvesPanel.id = `${instanceId}-panel-shelves`;
     shelvesPanel.hidden = activeTab !== "shelves";
@@ -539,7 +547,10 @@ export function setupCatalogBrowser(
     filtersPanel.id = `${instanceId}-panel-filters`;
     filtersPanel.hidden = activeTab !== "filters";
     if (searchPanel) searchPanel.hidden = activeTab !== "search";
-    root.replaceChildren(summary, tabs, ...(searchPanel ? [searchPanel] : []), shelvesPanel, filtersPanel);
+    transient.forEach(node => node.remove());
+    transient = [summary, shelvesPanel, filtersPanel];
+    tabs.before(summary);
+    root.append(shelvesPanel, filtersPanel);
     callbacks.refreshSearch?.();
     restoreViewState(viewState);
   }
@@ -555,6 +566,7 @@ export function setupCatalogBrowser(
   });
 
   render();
+  const releaseCarriers = bindAccessCarriers(root);
 
   return {
     refresh(): void {
@@ -563,6 +575,7 @@ export function setupCatalogBrowser(
     destroy(): void {
       if (destroyed) return;
       destroyed = true;
+      releaseCarriers();
       root.remove();
     },
   };

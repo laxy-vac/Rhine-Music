@@ -300,7 +300,7 @@
   inset: 0;
   z-index: 2;
   pointer-events: none;
-  background: linear-gradient(90deg, transparent 42%, var(--veil) 66%, var(--page-bg) 96%);
+  background: linear-gradient(90deg, transparent 49%, color-mix(in srgb, var(--veil) 38%, transparent) 82%, transparent);
   clip-path: var(--playback-glass-cutout, none);
 }
 .music-app[data-design="rhine"][data-album-panel="true"] .music-browse-veil,
@@ -318,6 +318,45 @@
 }
 .music-app[data-design="rhine"] .album-panel {
   --album-panel-theme: future;
+  padding: var(--edge-width);
+}
+.music-app[data-design="rhine"] .album-panel .album-panel-scroll {
+  padding: clamp(8px, 1vw, 16px);
+}
+.music-app[data-design="rhine"] .album-panel .track-row {
+  --search-track-tint: var(--glass-hover);
+  padding-inline: 5px;
+  transition: box-shadow var(--feedback-duration) var(--motion-ease);
+}
+.music-app[data-design="rhine"] .album-panel .track-row:disabled {
+  color: var(--panel-secondary);
+  opacity: 1;
+  cursor: not-allowed;
+  border-bottom-style: dashed;
+}
+.music-app[data-design="rhine"] .album-panel .track-row:is(.is-selected, .search-track-highlight) {
+  background: var(--carrier-bg);
+  box-shadow: inset 3px 0 var(--panel-indicator);
+}
+.music-app[data-design="rhine"] .album-panel .track-row:focus-visible {
+  outline: 2px solid var(--panel-focus);
+  outline-offset: -2px;
+}
+.music-app[data-design="rhine"] .album-panel :is(.track-duration, .track-number) {
+  font: 11px/1.4 var(--access-mono);
+  font-variant-numeric: tabular-nums;
+}
+.music-app[data-design="rhine"] .album-panel .track-number { text-align: center; }
+.music-app[data-design="rhine"] .album-panel .track-name > small { font-size: 11px; }
+.music-app[data-design="rhine"] .album-panel .track-name > strong { font-size: 13px; }
+.music-app[data-design="rhine"] .album-panel .track-row.playing .track-duration::before {
+  display: block;
+  content: "";
+  margin: 0 0 2px auto;
+  width: 9px;
+  height: 8px;
+  background: var(--panel-indicator);
+  clip-path: polygon(0 15%, 100% 50%, 0 85%);
 }
 .music-app[data-design="rhine"] .album-panel .album-actions {
   width: max-content;
@@ -352,7 +391,11 @@
 }
 .music-app[data-design="rhine"] .album-panel .album-actions > button:disabled {
   cursor: not-allowed;
-  opacity: .48;
+  opacity: 1;
+  color: var(--panel-secondary);
+  background: transparent;
+  border: 1px dashed var(--future-edge-hi);
+  box-shadow: none;
 }
 @media (any-pointer: coarse) {
   .music-app[data-design] .album-panel .album-actions > button { min-height: 44px; }
@@ -362,11 +405,10 @@
   justify-content: space-between;
   padding: 5px 2px;
   color: var(--muted);
-  background: color-mix(in srgb, var(--page-bg) 54%, transparent);
+  background: transparent;
   border-block: 1px solid var(--line);
   font: 500 9px "MiSans", var(--design-font), sans-serif;
   letter-spacing: .14em;
-  backdrop-filter: blur(12px);
 }
 .music-app[data-design="rhine"] .album-panel .selection-profile dt,
 .music-app[data-design="rhine"] .album-panel .selection-profile dd,
@@ -374,9 +416,8 @@
   font-family: "MiSans", var(--design-font), sans-serif;
 }
 .music-app[data-design="rhine"] .album-panel .music-tabs {
-  background: color-mix(in srgb, var(--page-bg) 54%, transparent);
+  background: transparent;
   border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(12px);
 }
 .music-app[data-design="rhine"] .album-panel .music-tabs > button {
   color: var(--muted);
