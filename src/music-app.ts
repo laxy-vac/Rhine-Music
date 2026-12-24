@@ -3874,7 +3874,17 @@ function renderEqPage() {
   settingsSelectControls?.destroy();
   void eqControls?.destroy().catch((error: Error) => notify(error.message));
   standardEqPresets?.destroy();
-  content.innerHTML = ui`<details class="eq-preset-disclosure" ${eqPresetsExpanded ? "open" : ""}><summary>预设与保存 <span id="eq-preset-summary">${esc(processingSettings.eq.name)}</span></summary><div data-standard-eq-presets-slot ${processingSettings.eq.engine === "standard" ? "" : "hidden"}>${standardEqPresetMarkup()}</div><div data-processing-presets-slot ${processingSettings.eq.engine === "standard" ? "hidden" : ""}></div></details><p class="processing-support-note" data-processing-apply-status role="status">${esc(processingApplyMessage)}</p><div id="eq-page-editor">${renderEqControls(processingSettings)}</div><section class="eq-tone-section" id="tone-settings" aria-labelledby="eq-tone-title" ${processingSettings.eq.engine === "standard" ? "" : "hidden"}><h3 id="eq-tone-title">低音与高音</h3><p>独立于均衡器开关；低音和高音增益均为 0 dB 时不改变声音。</p>${renderToneControls(processingSettings)}</section>`;
+  const selected = Number(content.querySelector<HTMLElement>("#processing-eq-controls")?.dataset.eqSelectedBand);
+  content.innerHTML = ui`<div class="eq-session">
+    <details class="eq-preset-disclosure" ${eqPresetsExpanded ? "open" : ""}>
+      <summary>预设与保存 <span id="eq-preset-summary">${esc(processingSettings.eq.name)}</span></summary>
+      <div data-standard-eq-presets-slot ${processingSettings.eq.engine === "standard" ? "" : "hidden"}>${standardEqPresetMarkup()}</div>
+      <div data-processing-presets-slot ${processingSettings.eq.engine === "standard" ? "hidden" : ""}></div>
+    </details>
+    <p class="processing-support-note" data-processing-apply-status role="status">${esc(processingApplyMessage)}</p>
+  </div>
+  <div id="eq-page-editor">${renderEqControls(processingSettings, selected)}</div>
+  <section class="eq-tone-section" id="tone-settings" aria-label="低音与高音" ${processingSettings.eq.engine === "standard" ? "" : "hidden"}>${renderToneControls(processingSettings)}</section>`;
   mountProcessingPresets(content);
   standardEqPresets = setupStandardEqPresets($("#standard-eq-presets"), standardEqPresetState, {
     request: window.rhineDesktop?.standardEqPresets,
@@ -3920,6 +3930,7 @@ function renderEqPage() {
       ? { ...cloneEq(processingPresetStore.eqBanks[targetMode]!), engine: current.eq.engine, lsp: structuredClone(current.eq.lsp) }
       : undefined,
     eqResponseSampleRate,
+    () => settingsSelectControls?.sync(),
   );
   syncEqModePanels();
   content.scrollTop = eqPageScrollTop;

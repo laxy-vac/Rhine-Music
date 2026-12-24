@@ -124,9 +124,21 @@ html .music-app #music-lyrics-page.music-player-room:not([hidden]) { grid-templa
   html .music-app #music-eq-page .audio-lab-tabs button { min-width: 85px; padding: 8px 11px; }
 }
 @media (max-width: 760px) {
-  html .music-app #music-eq-page > .audio-lab-heading { align-items: stretch; flex-direction: column; gap: 10px; }
-  .music-app .audio-lab-tabs { width: 100%; }
-  html .music-app #music-eq-page .audio-lab-tabs button { flex: 1; min-width: 0; }
-  html .music-app #music-eq-page .audio-lab-tabs button em { display: none; }
+  html .music-app[data-design="rhine"] #music-eq-page.music-audio-lab { padding: 8px 10px; gap: 5px; }
+  /* Only the single-row header frees this space. Portrait keeps its own nav row. */
+  html .music-app[data-design="rhine"]:not([data-layout="portrait"]) #music-eq-page.music-audio-lab { top: 80px; }
+  html .music-app[data-design="rhine"][data-layout="portrait"] #music-eq-page.music-audio-lab { top: 132px; }
+  html .music-app #music-eq-page > .audio-lab-heading { flex-direction: row; gap: 6px; padding-bottom: 5px; }
+  html .music-app #music-eq-page .audio-lab-tabs { flex: 1; gap: 3px; }
+  html .music-app #music-eq-page .audio-lab-tabs button {
+    flex: 1; display: flex; justify-content: center; align-items: center; gap: 6px;
+    min-width: 0; min-height: 34px; padding: 5px 4px;
+  }
+  html .music-app #music-eq-page .audio-lab-tabs button span { font-size: 11px; }
+  html .music-app #music-eq-page .audio-lab-tabs button em, html .music-app #music-eq-page .audio-lab-heading > div small { display: none; }
   .music-app .player-style-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 555px) {
+  html .music-app #music-eq-page > .audio-lab-heading > div { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  html .music-app #music-eq-page .audio-lab-tabs button small { display: none; }
 }
