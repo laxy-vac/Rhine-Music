@@ -5,8 +5,8 @@ export interface AlbumSelection {
   /** Stable display identity survives layout/theme updates while a transition is pending. */
   entryKey?: string;
   navigation?: ArchiveNavigation;
-  /** Track/search navigation returns to the archive before selecting and reopening. */
-  route?: "archive";
+  /** Search returns via the archive; playback retargets the current view silently. */
+  route?: "archive" | "playback";
 }
 
 export type MusicPresentationPhase =
@@ -37,7 +37,8 @@ export class MusicPresentation {
   private revision = 0;
   private browseHidden = false;
 
-  constructor(private readonly ports: MusicPresentationPorts) {}
+  private readonly ports: MusicPresentationPorts;
+  constructor(ports: MusicPresentationPorts) { this.ports = ports; }
 
   get openingOrDetail() { return this.wantsDetail; }
 

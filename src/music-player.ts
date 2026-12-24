@@ -646,7 +646,9 @@ export class MusicPlayer {
     if (track) await this.play(track.id);
   }
 
-  async next(): Promise<void> {
+  /** Report only a real skip request, after applying the queue's own order.
+   * The playing notification (including native trackchange) confirms it. */
+  async next(onSkip?: (id: string) => void): Promise<void> {
     if (this.disposed) return;
     const track = this.value.queue[this.nextPlaybackIndex(false)];
     if (!track) {
@@ -657,10 +659,11 @@ export class MusicPlayer {
       this.seek(0);
       return;
     }
+    if (track.id !== this.value.currentTrack?.id) onSkip?.(track.id);
     await this.play(track.id);
   }
 
-  async previous(): Promise<void> {
+  async previous(onSkip?: (id: string) => void): Promise<void> {
     if (this.disposed) return;
     if (this.value.currentTime > 3 && this.song) {
       this.seek(0);
@@ -669,6 +672,7 @@ export class MusicPlayer {
     const track = this.value.queue[previousPlaybackTrackIndex(this.value.queue, this.value.currentIndex, normalizeTrackPlaybackOrder(this.value.playbackOrder), this.queueScope(), this.archiveTracks?.length ? this.archiveListIds : undefined)];
     if (track) {
       if (track.id === this.value.currentTrack?.id) this.seek(0);
+      else onSkip?.(track.id);
       await this.play(track.id);
     }
   }

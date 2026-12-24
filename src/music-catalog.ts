@@ -136,6 +136,10 @@ function trackTitle(track: MusicTrack) {
   return filename.replace(/\.[^.]+$/, "") || "UNTITLED";
 }
 
+function trackEntryKey(albumId: string, trackId: string) {
+  return `track|${albumId}|${trackId}`;
+}
+
 function buildDisplayEntries(source: ArchiveRecord[]): MusicDisplayEntry[] {
   if (musicApplication.view.show === "albums") {
     return source.map((record, index) => ({
@@ -157,7 +161,7 @@ function buildDisplayEntries(source: ArchiveRecord[]): MusicDisplayEntry[] {
       .sort((a, b) => trackOrdinal(a.track) - trackOrdinal(b.track) || a.sourceIndex - b.sourceIndex);
 
     for (const { track } of orderedTracks) {
-      const key = `track|${parentRecord.id}|${track.id}`;
+      const key = trackEntryKey(parentRecord.id, track.id);
       const artist = track.artist?.trim() || album.artist;
       const record: ArchiveRecord = {
         ...parentRecord,
@@ -200,6 +204,14 @@ export function getMusicEntry(index: number): MusicDisplayEntry | undefined {
 export function getMusicEntryByKey(key: string): MusicDisplayEntry | undefined {
   getMusicDisplayEntries();
   return entriesByKey.get(key);
+}
+
+/** Playback targets an exact visible entry, never a sibling in the same album. */
+export function getVisiblePlaybackEntry(albumId: string, trackId: string): MusicDisplayEntry | undefined {
+  ensureCatalog();
+  const key = musicApplication.view.show === "tracks" ? trackEntryKey(albumId, trackId) : albumId;
+  const entry = entriesByKey.get(key);
+  return entry && visibleEntries.has(entry.index) ? entry : undefined;
 }
 
 /** Resolve the focused display item for an album, falling back to its first visible entry. */

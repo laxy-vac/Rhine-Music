@@ -29,7 +29,8 @@ import { pollLocalLibrary } from "./music-library-sync";
 import { configureMusicCatalogFilters, getMusicCatalogFilters, getMusicCatalogFilterChoices, getMusicCatalogFilterEntries, getMusicCatalogSize } from "./music-catalog";
 import { changeCatalogFilter, normalizeCatalogFilters, type MusicCatalogFilterState } from "./music-catalog-filters";
 import { setupCatalogBrowser, type CatalogBrowserSnapshot, type CatalogFilterDimension, type CatalogBrowserTab } from "./music-catalog-browser";
-import { configureMusicCatalog, getMusicCatalogOptions, getMusicCatalogRecords, getMusicCatalogGroups, getMusicEntry, getMusicEntryByKey, getMusicFocusedEntry, focusMusicEntry } from "./music-catalog";
+import { configureMusicCatalog, getMusicCatalogOptions, getMusicCatalogRecords, getMusicCatalogGroups, getMusicEntry, getMusicEntryByKey, getMusicFocusedEntry, getVisiblePlaybackEntry, focusMusicEntry } from "./music-catalog";
+import { MusicPlaybackFollow } from "./music-playback-follow";
 import { musicBrowseControlsMarkup, syncMusicViewControls } from "./music-view-controls";
 import { bindAccessCarriers } from "./access-carrier";
 import { setupMusicCatalogGrid } from "./music-catalog-grid";
@@ -579,6 +580,7 @@ document.addEventListener("keydown", () => void effects.unlock(), {
 let toastTimer: ReturnType<typeof setTimeout>,
   pollTimer: ReturnType<typeof setTimeout> | undefined;
 let playerState: MusicPlayerState;
+const playbackFollow = new MusicPlaybackFollow();
 const player = new MusicPlayer({
   volume: preferences.volume,
   songFadeEnabled: preferences.songFade,
@@ -934,8 +936,8 @@ const presentation = new MusicPresentation({
     effects.setScene("archive");
     effects.play("back");
   },
-  select: ({ index, navigation, entryKey }) => commitSelection(index, navigation, false, entryKey),
-  switchDetail: ({ index, navigation, entryKey }) => commitSelection(index, navigation, true, entryKey),
+  select: selection => commitSelection(selection),
+  switchDetail: selection => commitSelection(selection, true),
   mode: (next) => {
     flushArchiveVisual();
     musicApplication.mode = next;
@@ -1490,7 +1492,7 @@ function updateSelection(navigation?: ArchiveNavigation) {
   // Hidden archive content can prepare its static reels before the reveal.
   if (!animated) syncSelectionMotion();
 }
-function commitSelection(index: number, navigation?: ArchiveNavigation, keepDetail = false, entryKey?: string) {
+function commitSelection({ index, navigation, entryKey, route }: AlbumSelection, keepDetail = false) {
   const deferVisual = !keepDetail && !!navigation && "axis" in navigation && ready && page === "music" &&
     !libraryRebuilding && !panel && !viewer?.isOpen && !futureEntry?.active &&
     musicApplication.mode === "archive" && presentation.phase === "archive" && !presentation.openingOrDetail &&
@@ -1516,6 +1518,8 @@ function commitSelection(index: number, navigation?: ArchiveNavigation, keepDeta
     else scene?.select(musicApplication.selectedIndex, navigation);
     updateSelection(navigation);
   }
+  // Playback follows the music silently; only browsing plays a navigation cue.
+  if (route === "playback") return;
   effects.play(
     navigation && "axis" in navigation && navigation.axis === "lane"
       ? "column"
@@ -1548,11 +1552,21 @@ function select(index: number, navigation?: ArchiveNavigation, openAfter = prese
   }
   const request = { index: wrap(index, records.length), navigation, route,
     entryKey: entryKey ?? getMusicFocusedEntry(wrap(index, records.length))?.key };
+  if (route !== "playback") playbackFollow.browse(request.entryKey);
   if (libraryRebuilding) {
     libraryIntent = { ...request, openAfter };
     return;
   }
   presentation.select(request, openAfter);
+}
+/** Run on the existing archive frame only. Never open a page, dismiss an
+ * overlay, interrupt a layout morph or queue a camera trip for every song. */
+function flushPlaybackFollow() {
+  if (!ready || libraryRebuilding || requestedShelf !== shelf || panel || viewer?.isOpen || futureEntry?.active) return;
+  if (presentation.phase !== "detail" && (presentation.phase !== "archive" || !scene?.musicArchiveInteractive)) return;
+  const entry = playbackFollow.takeSelection();
+  if (!entry || demo) return;
+  select(entry.recordIndex, undefined, presentation.openingOrDetail, "playback", entry.key);
 }
 /** Playback can reuse its open album; other targets take the archive route. */
 function revealAlbum(albumId: string, trackId?: string, options: { reuseOpenAlbum?: boolean } = {}) {
@@ -1565,22 +1579,25 @@ function revealAlbum(albumId: string, trackId?: string, options: { reuseOpenAlbu
       notify(trUi("这张专辑或歌曲已不在当前音乐库中，请刷新音乐库后重试。"));
       return;
     }
-    if (!getMusicCatalogRecords().includes(index)) {
-      notify(trUi("这张专辑已被当前筛选隐藏，可在“筛选展示”中调整。"));
+    const focused = getMusicFocusedEntry(index);
+    const entry = trackId ? getVisiblePlaybackEntry(albumId, trackId) : focused;
+    if (!entry) {
+      notify(uiLanguage() === "en" ? "Hidden by the current filters. Adjust them in Filter the view." : "当前筛选隐藏了这张专辑或曲目，可在“筛选展示”中调整。");
       return;
     }
     if (options.reuseOpenAlbum && trackId && !libraryRebuilding &&
       currentAlbum()?.id === albumId && presentation.openingOrDetail &&
       !presentation.pendingSelection &&
       ["detail", "opening", "switching"].includes(presentation.phase)) {
-      // Preserve the camera and current scroll position. If the album is still
-      // entering, the usual detail gate below will wait before revealing it.
+      // TRACKS can change the selected case even within this same album.
+      if (entry.key !== focused?.key) select(index, undefined, true, undefined, entry.key);
+      else playbackFollow.browse(entry.key);
       setTab("tracks");
       pendingTrackReveal = { albumId, trackId };
       return;
     }
     if (trackId) pendingTrackReveal = { albumId, trackId };
-    select(index, undefined, true, "archive");
+    select(index, undefined, true, "archive", entry.key);
   });
 }
 function navigationSelection() {
@@ -1891,13 +1908,14 @@ const albumQueue = setupAlbumQueue(stage, {
   albumFor: id => library.albums.find(album => album.id === id) ?? localSettingsLibrary.albums.find(album => album.id === id) ?? onlineSnapshot?.albums.find(album => album.id === id) ?? albums.find(album => album.id === id),
   play: (id, tracks) => {
     // Queue-row navigation keeps the current random round and album plan.
-    if (player.state.queue.some(track => track.id === id)) void player.play(id);
+    if (player.state.queue.some(track => track.id === id)) void playRequestedTrack(id);
     else void playArchiveTrack(id, tracks);
   },
   closeOther: () => audioInfoPopup.close(false),
 });
 player.subscribe((state) => {
   playerState = state;
+  playbackFollow.update(state);
   syncInterfaceAudio();
   albumQueue.update(state);
   catalogGrid?.setPlaying(state.playing ? state.currentTrack?.id : undefined);
@@ -2652,6 +2670,7 @@ function updateShelfChrome() {
   }
 }
 async function switchShelf(next: Shelf, reveal?: { albumId: string; trackId?: string }) {
+  if (next !== shelf) playbackFollow.browse();
   const revision = ++shelfRequestRevision;
   requestedShelf = next;
   libraryStateVersion++;
@@ -4343,6 +4362,11 @@ function syncArchivePlaybackContext(force = false) {
 function playArchiveTrack(id: string, tracks: readonly MusicTrack[]) {
   const track = tracks.find(item => item.id === id);
   if (track && library.albums.some(album => album.id === track.albumId)) syncArchivePlaybackContext(true);
+  return playRequestedTrack(id, tracks);
+}
+
+function playRequestedTrack(id: string, tracks?: readonly MusicTrack[]) {
+  playbackFollow.request(id);
   return player.play(id, tracks);
 }
 
@@ -4404,6 +4428,7 @@ function applyMusicView(next: Partial<MusicViewSettings>, query?: string) {
   const layoutOnly = next.layout !== undefined && next.show === undefined && next.group === undefined && next.sort === undefined && query === undefined;
   const gridSizeOnly = next.gridPageSize !== undefined && next.layout === undefined && next.show === undefined && next.group === undefined && next.sort === undefined && query === undefined;
   configureMusicCatalog(next, query);
+  if (previous.show !== musicApplication.view.show) playbackFollow.viewChanged();
   if (!layoutOnly && !gridSizeOnly) syncArchivePlaybackContext();
   if (gridSizeOnly) {
     syncMusicCatalogView();
@@ -4424,6 +4449,7 @@ function applyMusicView(next: Partial<MusicViewSettings>, query?: string) {
 function setMusicGridPage(pageIndex: number) {
   if (page !== "music" || musicApplication.mode !== "archive" || musicApplication.view.layout !== "grid") return;
   const next = paginateMusicGridGroups(getMusicCatalogGroups(), getMusicGridPage().pageSize, pageIndex);
+  if (next.pageIndex !== musicApplication.gridPage) playbackFollow.browse();
   musicApplication.setGridPage(next.pageIndex);
   syncMusicCatalogView();
 }
@@ -4726,10 +4752,10 @@ document.addEventListener("click", async (e) => {
       player.stop();
       break;
     case "track-previous":
-      void player.previous();
+      void player.previous(playbackFollow.request);
       break;
     case "track-next":
-      void player.next();
+      void player.next(playbackFollow.request);
       break;
     case "scan":
       void scan(true);
@@ -5109,6 +5135,7 @@ function frame(ms: number) {
   if (!document.hidden && page === "music") scene?.prepareFrameViewport();
   flushArchiveVisual();
   if (!document.hidden && scene && page === "music") {
+    if (playbackFollow.hasPending) flushPlaybackFollow();
     let frameRendered = Boolean(viewer?.isOpen);
     const entryWasActive = !!futureEntry?.active;
     const entryShot = futureEntry?.update(ms);
