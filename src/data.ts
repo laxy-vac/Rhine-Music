@@ -76,6 +76,7 @@ export function setMusicAlbums(albums: MusicAlbum[], genres: MusicGenre[] = [], 
   filesByColumn.forEach((files, lane) => files.forEach((index, offset) => {
     slotByRecord[index] = lane * slotStride + 12 + offset;
   }));
+  return ordered;
 }
 
 export function columnFiles(lane: number) {

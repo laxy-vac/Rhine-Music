@@ -44,7 +44,7 @@ html .music-app[data-design="rhine"] :is(.art-panel, #music-audio-info, .album-q
 }
 /* Give the foremost popup the live pass. The stationary plane underneath
    still transmits the scene through its unmodified contrast-safe tint. */
-.music-app[data-design="rhine"]:has(.music-panel-scrim:not([hidden]), #music-audio-info:not([hidden]), .album-queue-popover:not([hidden]), :popover-open, .settings-select-menu:not([hidden])) :is(.album-panel, .music-settings-page.art-panel, .settings-page-layout.art-panel) {
+.music-app[data-design="rhine"][data-live-popup] :is(.album-panel, .music-settings-page.art-panel, .settings-page-layout.art-panel) {
   --pane-blur: none;
 }
 html .music-app[data-design="rhine"] :is(#music-theme-page, #music-eq-page).art-panel {

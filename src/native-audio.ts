@@ -3,6 +3,7 @@ import type { MusicTrack } from './music-types';
 import type { SonySettings, SonyProcessing } from './sony-audio';
 import { normalizeProcessing, type ProcessingSettings } from './audio-processing-model.mjs';
 const frontendId=crypto.randomUUID();
+let startSequence=0;
 export interface OutputSettings { backend: 'browser'|'wasapi'|'asio'; device: number; channel: number; dsdMode: 'pcm'|'native'|'dop'; wasapiDevice: string; wasapiMode: 'shared'|'exclusive'; wasapiDsdMode: 'pcm'|'dop'; processing: ProcessingSettings }
 export interface NativeStatus { available: boolean; devices: { id: number; name: string }[]; wasapiAvailable?: boolean; wasapiDevices?: {id: string; name: string; isDefault: boolean}[]; wasapiError?: string; error?: string }
 export const outputDefault: OutputSettings = { backend:'browser', device:-1, channel:0, dsdMode:'pcm', wasapiDevice:'default', wasapiMode:'shared', wasapiDsdMode:'pcm', processing: normalizeProcessing(undefined) };
@@ -80,7 +81,7 @@ export interface NativeOutputSnapshot {
  trackId?: string; transitionSerial?: number; queueTrackId?: string; queueError?: string;
  capabilities?: { processing?: boolean; gapless?: boolean; crossfade?: boolean; queue?: boolean; manualAdvance?: boolean; bitPerfect?: boolean; bitPerfectActive?: boolean };
 }
-interface NativeState extends NativeOutputSnapshot { deviceReleased?: boolean; playing?: boolean; paused?: boolean; ended?: boolean; buffering?: boolean; position?: number; duration?: number; sourceStart?: number; error?: string; stale?: boolean; sonyProcessing?: SonyProcessing }
+interface NativeState extends NativeOutputSnapshot { deviceReleased?: boolean; playing?: boolean; paused?: boolean; ended?: boolean; buffering?: boolean; position?: number; duration?: number; sourceStart?: number; error?: string; stale?: boolean; queueCleared?: boolean; queuedTrackId?: string; sonyProcessing?: SonyProcessing }
 export interface NativePlaybackSession {
  session: string; trackId: string; settings: OutputSettings; sonySettings: SonySettings;
  sonyJobId?: string; volume: number; state: NativeState; sonyProcessing: SonyProcessing;
@@ -133,7 +134,8 @@ export class NativeAudio extends EventTarget implements SongAudio {
  private tail: Promise<unknown>=Promise.resolve();private pauseTask?:Promise<void>;private pollTimer?: ReturnType<typeof setTimeout>;private gainTimer?: ReturnType<typeof setTimeout>;private pollInFlight=false;
  private readonly direct: boolean;
  private track: MusicTrack;
- private queuedTracks=new Map<string,MusicTrack>();
+ private queueAbort?: AbortController;
+ private queueRevision=0;
  private knownTracks=new Map<string,MusicTrack>();
  private readonly output: OutputSettings;
  private readonly sonySettings?: SonySettings;
@@ -174,20 +176,44 @@ export class NativeAudio extends EventTarget implements SongAudio {
   if(this.opened&&!this.disposed&&!this.direct){const result=await this.control('processing',{processing,replayGain:this.track.replayGain});this.accept(result);this.event('timeupdate')}
   this.output.processing=processing;
  }
- async queueTrack(track:MusicTrack){
-  if(!this.opened||this.disposed||this.direct||isDsd(track))throw new Error(trUi('当前播放路线不支持预加载这首歌曲。'));
-  this.queuedTracks.set(track.id,track);
-  this.knownTracks.set(track.id,track);
-  const task=this.tail.catch(()=>{}).then(()=>post('/api/native/queue',{session:this.session,trackId:track.id},this.abort.signal));this.tail=task;
-  try{this.accept(await task)}catch(error){this.queuedTracks.delete(track.id);throw error}
+ private invalidateQueue(){
+   this.queueAbort?.abort();this.queueAbort=undefined;
+   return ++this.queueRevision;
  }
- async advance(){this.accept(await this.control('advance'));this.event('timeupdate')}
- async clearQueue(){if(this.opened&&!this.disposed)this.accept(await this.control('clearQueue'));this.queuedTracks.clear()}
+ async queueTrack(track:MusicTrack){
+   if(!this.opened||this.disposed||this.paused||this.ended||this.direct||isDsd(track))throw new Error(trUi('当前播放路线不支持预加载这首歌曲。'));
+   const queueRevision=this.invalidateQueue();
+   const aborter=this.queueAbort=new AbortController();
+   this.knownTracks.set(track.id,track);
+   try{
+     // Wait for preceding controls (especially clearQueue), but don't put a
+     // slow download on the tail needed by status, pause and cancellation.
+     await this.tail.catch(()=>{});
+     aborter.signal.throwIfAborted();
+     const result=await post('/api/native/queue',{session:this.session,trackId:track.id,queueRevision},aborter.signal);
+     aborter.signal.throwIfAborted();
+     if(result.stale||result.error||result.queueCleared)throw new Error(result.error||trUi('此播放请求已取消'));
+     // queuePcmTrack returns the NEXT trackId and duration. Only a subsequent
+     // foreground status/advance may publish those as the current song.
+   }finally{if(this.queueAbort===aborter)this.queueAbort=undefined}
+ }
+ async advance(){
+   const revision=this.queueRevision,state=await this.control('advance');
+   if(revision!==this.queueRevision||this.disposed)return;
+   this.accept(state);this.event('timeupdate');
+ }
+ async clearQueue(){if(this.opened&&!this.disposed)this.accept(await this.control('clearQueue'))}
  get currentTime(){return this.position}
  set currentTime(value: number){if(!Number.isFinite(value)||value<0)return;this.position=value;if(this.opened&&!this.disposed){this.event('seeking');if(!this.paused)this.event('waiting');void this.control('seek',{position:value}).then(state=>{this.accept(state);this.event('seeked')}).catch(error=>this.failure(error))}}
  private event(name: string){this.dispatchEvent(new Event(name))}
  private control(action: string,extra: object={}): Promise<NativeState> {
-  const task=this.tail.catch(()=>{}).then(()=>post('/api/native/control',{session:this.session,action,...(action==='status'?{spectrum:this.spectrumDemand}:{}),...extra},this.abort.signal));this.tail=task;return task;
+  const invalidate=action==='clearQueue'||action==='pause'||action==='seek';
+  const queueRevision=invalidate?this.invalidateQueue():this.queueRevision;
+  const task=this.tail.catch(()=>{}).then(()=>{
+    this.abort.signal.throwIfAborted();
+    if(action==='advance'&&queueRevision!==this.queueRevision)throw new DOMException('Cancelled','AbortError');
+    return post('/api/native/control',{session:this.session,action,...(invalidate?{queueRevision}:{}),...(action==='status'?{spectrum:this.spectrumDemand}:{}),...extra},this.abort.signal);
+  });this.tail=task;return task;
  }
  private accept(value: NativeState){if(this.disposed)return;if(value.stale)throw new Error(trUi('音频输出会话已结束，请重新播放。'));if(value.error)throw new Error(value.error);if(Number.isFinite(value.duration))this.duration=value.duration!;if(Number.isFinite(value.position))this.position=value.position!;if(Number.isFinite(value.sourceStart))this.sourceStartTime=value.sourceStart!;if(value.sonyProcessing)this.sonyProcessing=value.sonyProcessing;
   if(value.backend||value.mode||Number.isFinite(value.sampleRate)||Number.isFinite(value.channels)||typeof value.volumeLocked==='boolean'||
@@ -244,20 +270,20 @@ export class NativeAudio extends EventTarget implements SongAudio {
    reconfigureMs:Number.isFinite(value.reconfigureMs)?value.reconfigureMs:undefined,
    trackId:typeof value.trackId==='string'?value.trackId:undefined,
    transitionSerial:Number.isInteger(value.transitionSerial)?value.transitionSerial:undefined,
-   queueTrackId:typeof value.queueTrackId==='string'?value.queueTrackId:undefined,
+    queueTrackId:typeof value.queuedTrackId==='string'?value.queuedTrackId:typeof value.queueTrackId==='string'?value.queueTrackId:undefined,
    queueError:typeof value.queueError==='string'?value.queueError:undefined,
    capabilities:value.capabilities&&typeof value.capabilities==='object'?{...value.capabilities}:undefined,
    bitPerfectCheckedSamples:Number.isSafeInteger(value.bitPerfectCheckedSamples)&&value.bitPerfectCheckedSamples!>=0?value.bitPerfectCheckedSamples:undefined,
    bitPerfectMismatchSamples:Number.isSafeInteger(value.bitPerfectMismatchSamples)&&value.bitPerfectMismatchSamples!>=0?value.bitPerfectMismatchSamples:undefined,
   };
   if(typeof value.deviceReleased==='boolean') this.reportedOutput={...(this.reportedOutput??{}),deviceReleased:value.deviceReleased};
-  if(value.trackId&&value.trackId!==this.track.id){const next=this.queuedTracks.get(value.trackId)??this.knownTracks.get(value.trackId);if(next){this.track=next;this.queuedTracks.delete(next.id);this.sourceStartTime=0;this.dispatchEvent(new CustomEvent('trackchange',{detail:next}))}}
+  if(value.trackId&&value.trackId!==this.track.id){const next=this.knownTracks.get(value.trackId);if(next){this.track=next;this.sourceStartTime=0;this.dispatchEvent(new CustomEvent('trackchange',{detail:next}))}}
  }
  private async initialize(){
    if(this.opened)return;if(this.opening)return this.opening;
    this.opening=(async()=>{
      const job=/^\/api\/sony\/audio\/([a-f0-9]{64})$/.exec(this.src)?.[1];
-     const state=await post('/api/native/start',{session:this.session,trackId:this.track.id,settings:this.output,volume:this.volumeLocked?1:this.gain,targetVolume:this.preferredVolume,position:this.position,sonySettings:this.sonySettings,...(job?{sonyJobId:job}:{})},this.abort.signal);
+     const state=await post('/api/native/start',{session:this.session,startSequence:++startSequence,trackId:this.track.id,settings:this.output,volume:this.volumeLocked?1:this.gain,targetVolume:this.preferredVolume,position:this.position,sonySettings:this.sonySettings,...(job?{sonyJobId:job}:{})},this.abort.signal);
      if(this.disposed)return;this.accept(state);this.opened=true;this.readyState=1;this.event('loadedmetadata');this.event('durationchange');
    })();return this.opening;
  }
@@ -286,7 +312,7 @@ export class NativeAudio extends EventTarget implements SongAudio {
  }
  removeAttribute(name: string): void {if(name==='src')this.src=''}
  load(): void {if(this.disposed)return;this.disposed=true;this.desiredPlaying=false;this.abort.abort();clearTimeout(this.pollTimer);clearTimeout(this.gainTimer);this.paused=true;this.readyState=0;
-   nativeAudioInstances.delete(this);
+   this.invalidateQueue();nativeAudioInstances.delete(this);
    void post('/api/native/control',{session:this.session,action:'stop'}).catch(()=>{});
  }
  private poll(immediate=false){
@@ -298,8 +324,8 @@ export class NativeAudio extends EventTarget implements SongAudio {
     void this.control('status').then(state=>{
       if(this.disposed)return;
       if(this.paused){if(this.needsProgress()){this.accept({...state,position:undefined});this.event('timeupdate')}return}
-      this.accept(state);this.event('timeupdate');if(state.buffering)this.event('waiting');else if(!state.ended)this.event('playing');
-      if(state.ended){this.ended=true;this.paused=true;this.desiredPlaying=false;this.event('ended')}
+      this.ended=state.ended===true;this.accept(state);this.event('timeupdate');if(state.buffering)this.event('waiting');else if(!state.ended)this.event('playing');
+      if(state.ended){this.paused=true;this.desiredPlaying=false;this.event('ended')}
     }).catch(error=>this.failure(error)).finally(()=>{
       this.pollInFlight=false;
       if(!this.disposed&&!this.error&&(!this.paused||!this.ended&&this.needsProgress()))this.poll();

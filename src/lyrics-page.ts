@@ -319,7 +319,7 @@ export function setupLyricsPage(
   const spectrumLevels = new Float32Array(32);
   const spectrumTargets = new Float32Array(32);
   const spectrumMotionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let lyricStatus = trUi("选择一首曲目以读取本机歌词。");
+  let lyricStatus = trUi("未载入曲目");
   let lyricNoticeState: LyricsNoticeState = "standby";
   let sourceLoaded = false;
   let searchStatus = trUi("自动匹配优先使用 QQ 音乐，也可手动查找其他版本。");
@@ -433,6 +433,7 @@ export function setupLyricsPage(
   const currentTimeLabel = element("span", "lyrics-current-time", "00:00 / 00:00");
   syncTools.append(lineCounter, resumeFollow, currentTimeLabel);
   const lyricsViewport = element("div", "lyrics-scroll-viewport");
+  lyricsViewport.inert = true;
   const lyricsScroller = element("div", "lyrics-scroller");
   lyricsScroller.tabIndex = 0;
   lyricsScroller.setAttribute("aria-label", trUi("按播放进度同步的歌词"));
@@ -454,32 +455,22 @@ export function setupLyricsPage(
   const browseTime = element("span", "lyrics-browse-time", "00:00");
   browseMarker.append(browseRule, browsePlay, browseTime);
   lyricsViewport.append(lyricsScroller, browseMarker);
-  const lyricsNotice = element("section", "lyrics-notice");
+  const lyricsNotice = element("div", "lyrics-notice");
   lyricsNotice.dataset.state = "standby";
-  lyricsNotice.setAttribute("role", "status");
-  lyricsNotice.setAttribute("aria-live", "polite");
-  lyricsNotice.setAttribute("aria-atomic", "true");
-  const noticeFrame = element("div", "lyrics-notice-frame");
-  const noticeRail = element("div", "lyrics-notice-rail");
-  const noticeSignal = element("span", "lyrics-notice-signal");
-  noticeSignal.setAttribute("aria-hidden", "true");
-  const noticeRailLabel = element("span", "lyrics-notice-rail-label", "SYSTEM NOTICE");
-  const noticeCode = element("span", "lyrics-notice-code", "PLAYBACK · 03");
-  noticeRail.append(noticeSignal, noticeRailLabel, noticeCode);
-  const noticeBody = element("div", "lyrics-notice-body");
-  const noticeEyebrow = element("p", "lyrics-notice-eyebrow", trUi("未载入曲目"));
-  const noticeTitle = element("h3", "lyrics-notice-title", "STANDBY");
-  const noticeText = element("p", "lyrics-notice-text", trUi("当前没有载入曲目。输出链路待命。"));
-  const noticeFoot = element("div", "lyrics-notice-foot");
-  const noticeFootLabel = element("span", "lyrics-notice-foot-label", trUi("输出链路"));
-  const noticeFootValue = element("span", "lyrics-notice-foot-value", trUi("等待曲目"));
-  noticeFoot.append(noticeFootLabel, noticeFootValue);
+  const noticeText = element("p", "lyrics-notice-text", lyricStatus);
+  noticeText.setAttribute("role", "status");
+  noticeText.setAttribute("aria-atomic", "true");
+  const noticeActions = element("div", "lyrics-notice-actions");
+  noticeActions.hidden = true;
   const retryLyricsButton = element("button", "lyrics-quiet-button lyrics-retry-button", trUi("重新匹配"));
   retryLyricsButton.type = "button";
-  retryLyricsButton.hidden = true;
-  noticeBody.append(noticeEyebrow, noticeTitle, noticeText, noticeFoot, retryLyricsButton);
-  noticeFrame.append(noticeRail, noticeBody);
-  lyricsNotice.append(noticeFrame);
+  const noticeOptions = element("button", "lyrics-quiet-button lyrics-notice-options", trUi("歌词选项"));
+  noticeOptions.type = "button";
+  noticeOptions.setAttribute("aria-haspopup", "dialog");
+  noticeOptions.setAttribute("aria-controls", "lyrics-options-dialog");
+  noticeOptions.setAttribute("aria-expanded", "false");
+  noticeActions.append(retryLyricsButton, noticeOptions);
+  lyricsNotice.append(noticeText, noticeActions);
   main.append(mainHeader, syncTools, lyricsViewport, lyricsNotice);
 
   const right = element("details", "lyrics-side lyrics-right");
@@ -931,23 +922,14 @@ export function setupLyricsPage(
   }
 
   function setLyricsNotice(state: LyricsNoticeState, message: string): void {
-    const presentation: Record<LyricsNoticeState, { code: string; eyebrow: string; title: string; footLabel: string; footValue: string }> = {
-      standby: { code: "PLAYBACK · 03", eyebrow: trUi("未载入曲目"), title: "STANDBY", footLabel: trUi("输出链路"), footValue: trUi("等待曲目") },
-      loading: { code: "LYRICS · 03", eyebrow: trUi("正在匹配歌词"), title: trUi("读取中"), footLabel: trUi("歌词记录"), footValue: trUi("缓存优先 · 自动匹配") },
-      missing: { code: "LYRICS · 03", eyebrow: trUi("同步文本"), title: trUi("暂无歌词"), footLabel: trUi("歌词记录"), footValue: trUi("无可用文本") },
-      error: { code: "LYRICS · 03", eyebrow: trUi("歌词暂时不可用"), title: trUi("读取失败"), footLabel: trUi("请求状态"), footValue: trUi("可重试或手动查找") },
-    };
-    const view = presentation[state];
     lyricNoticeState = state;
     lyricStatus = message;
     lyricsNotice.dataset.state = state;
-    noticeCode.textContent = view.code;
-    noticeEyebrow.textContent = view.eyebrow;
-    noticeTitle.textContent = view.title;
-    noticeText.textContent = message;
-    noticeFootLabel.textContent = view.footLabel;
-    noticeFootValue.textContent = view.footValue;
-    retryLyricsButton.hidden = !latestState?.currentTrack || !!lyricDocument || (activeKind === "local" && lyricVariants.local) || (state !== "missing" && state !== "error");
+    if (noticeText.textContent !== message) noticeText.textContent = message;
+    noticeActions.hidden = !latestState?.currentTrack || state === "standby";
+    retryLyricsButton.hidden = !!lyricDocument || (activeKind === "local" && lyricVariants.local);
+    // Keep the keyboard target in place while a retry is in flight.
+    retryLyricsButton.setAttribute("aria-disabled", String(state === "loading"));
   }
 
   function renderLyrics(): void {
@@ -963,6 +945,7 @@ export function setupLyricsPage(
     archiveLineIndex.replaceChildren();
     activeLineIndex = -2;
     lineCounter.textContent = "— / —";
+    lyricsViewport.inert = !parsedLyrics?.lines.length || lyricDocument?.trackId !== latestState?.currentTrack?.id;
     if (!latestState?.currentTrack) {
       setLyricsNotice("standby", trUi("未载入曲目"));
       lyricsNotice.hidden = false;
@@ -973,12 +956,13 @@ export function setupLyricsPage(
       lyricsNotice.hidden = false;
       return;
     }
-    lyricsNotice.hidden = true;
     if (!parsedLyrics.lines.length) {
       setLyricsNotice("missing", lyricStatus || trUi("歌词记录为空"));
       lyricsNotice.hidden = false;
       return;
     }
+    if (lyricsNotice.contains(document.activeElement)) lyricsScroller.focus({ preventScroll: true });
+    lyricsNotice.hidden = true;
     const markerCount = Math.min(64, parsedLyrics.lines.length);
     for (let marker = 0; marker < markerCount; marker += 1) {
       const mark = element("i", "lyrics-archive-line-mark");
@@ -1096,7 +1080,7 @@ export function setupLyricsPage(
     lyricRequestTrackId = trackId;
     const signature = activeMetadataSignature;
     const generation = ++currentTrackRequestGeneration;
-    setLyricsNotice("loading", trUi("正在读取缓存并自动匹配歌词…"));
+    setLyricsNotice("loading", trUi("正在匹配歌词"));
     try {
       const response = await fetch("/api/lyrics/resolve", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -1111,15 +1095,14 @@ export function setupLyricsPage(
       selectOptionsKind(activeKind);
       parsedLyrics = lyricDocument ? parseLyrics(lyricDocument.lrc, lyricDocument.translation ?? "") : null;
       if (lyricDocument) {
-        setLyricsNotice("missing", trUi("歌词记录为空"));
+        if (!parsedLyrics?.lines.length) setLyricsNotice("missing", trUi("歌词记录为空"));
         offsetInput.value = (lyricDocument.offsetMs / 1000).toFixed(1);
         searchStatus = ui`当前歌词源：${lyricSourceLabel(lyricDocument.source) || trUi("未知来源")}`;
         searchMessage.textContent = searchStatus;
       } else {
         const unavailable = !!payload.sources?.length && payload.sources.every(source => source.status === "error");
-        setLyricsNotice(unavailable ? "error" : "missing", activeKind === "local" ? trUi("无本地歌词，也暂无可用的云歌词。") : unavailable
-          ? trUi("歌词来源暂时不可用，可重新匹配或手动查找。")
-          : trUi("未找到可靠匹配，可重新匹配或手动选择其他版本。"));
+        if (unavailable) setLyricsNotice("error", trUi("歌词暂时不可用"));
+        else setLyricsNotice("missing", trUi("暂无歌词"));
       }
       renderLyrics();
       renderPreferenceDialog();
@@ -1145,7 +1128,7 @@ export function setupLyricsPage(
     lyricAttemptSignature = activeMetadataSignature;
     currentTrackRequestGeneration += 1;
     if (!lyricDocument) {
-      setLyricsNotice("missing", trUi("可手动选择歌词，或重新自动匹配。"));
+      setLyricsNotice("missing", trUi("暂无歌词"));
       renderLyrics();
     }
   }
@@ -1208,6 +1191,7 @@ export function setupLyricsPage(
     preferenceDialog.hidden = true;
     sourceSection.hidden = true;
     trackPreferenceButton.setAttribute("aria-expanded", "false");
+    noticeOptions.setAttribute("aria-expanded", "false");
     preferenceDialog.setAttribute("aria-hidden", "true");
     preferenceDialogTrackId = "";
     const opener = preferenceDialogOpener;
@@ -1220,7 +1204,8 @@ export function setupLyricsPage(
       return style.display !== "none" && style.visibility !== "hidden" && target.getClientRects().length > 0;
     };
     if (restoreFocus) {
-      const target = canRestoreFocus(opener) ? opener : canRestoreFocus(previousFocus) ? previousFocus : null;
+      const target = canRestoreFocus(opener) ? opener : canRestoreFocus(previousFocus) ? previousFocus
+        : canRestoreFocus(trackPreferenceButton) ? trackPreferenceButton : null;
       if (target) target.focus();
       else if (focusWasInDialog && document.activeElement instanceof HTMLElement) document.activeElement.blur();
     } else if (focusWasInDialog && document.activeElement instanceof HTMLElement) {
@@ -1228,17 +1213,18 @@ export function setupLyricsPage(
     }
   }
 
-  function openPreferenceDialog(): void {
+  function openPreferenceDialog(opener: HTMLButtonElement): void {
     const trackId = latestState?.currentTrack?.id;
     if (!trackId) {
       callbacks.notify(trUi("请先选择一首曲目，再设置本曲歌词来源。"));
       return;
     }
     preferenceDialogTrackId = trackId;
-    preferenceDialogOpener = trackPreferenceButton;
+    preferenceDialogOpener = opener;
     preferenceDialogPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     preferenceDialog.hidden = false;
     trackPreferenceButton.setAttribute("aria-expanded", "true");
+    noticeOptions.setAttribute("aria-expanded", "true");
     preferenceDialog.setAttribute("aria-hidden", "false");
     preferenceDialogStatus.textContent = "";
     renderPreferenceDialog();
@@ -1303,8 +1289,7 @@ export function setupLyricsPage(
     confirmedState = { ...payload, lyric: lyricDocument };
     parsedLyrics = lyricDocument ? parseLyrics(lyricDocument.lrc, lyricDocument.translation ?? "") : null;
     selectOptionsKind(activeKind);
-    setLyricsNotice("missing", lyricDocument ? trUi("歌词记录为空") : activeKind === "local"
-      ? trUi("无本地歌词，也暂无可用的云歌词。") : trUi("搜索并选择一个云歌词版本。"));
+    if (!parsedLyrics?.lines.length) setLyricsNotice("missing", lyricDocument ? trUi("歌词记录为空") : trUi("暂无歌词"));
     searchStatus = lyricDocument ? ui`当前歌词源：${lyricSourceLabel(lyricDocument.source) || trUi("来源未知")}` : trUi("搜索并选择一个云歌词版本。");
     searchMessage.textContent = searchStatus;
     preferenceDialogStatus.textContent = "";
@@ -1873,7 +1858,9 @@ export function setupLyricsPage(
     lyricsScroller.scrollTo({ top, behavior: "instant" });
     scheduleBrowseTarget();
   }, { signal: browsingEvents.signal });
-  retryLyricsButton.addEventListener("click", () => { void loadCurrentLyric(true); });
+  retryLyricsButton.addEventListener("click", () => {
+    if (lyricNoticeState !== "loading") void loadCurrentLyric(true);
+  });
   searchButton.addEventListener("click", () => { void searchLyrics(); });
   cloudTabButton.addEventListener("click", () => { void activateVariant("cloud", true); });
   localTabButton.addEventListener("click", () => {
@@ -1892,10 +1879,10 @@ export function setupLyricsPage(
   });
   sourceSelect.addEventListener("change", () => { temporarySearchSourceId = sourceSelect.value || undefined; });
   globalSettingsLink.addEventListener("click", () => callbacks.openSettings());
-  trackPreferenceButton.addEventListener("click", (event) => {
+  for (const opener of [trackPreferenceButton, noticeOptions]) opener.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
-    openPreferenceDialog();
+    openPreferenceDialog(opener);
   });
   preferenceCloseButton.addEventListener("click", () => closePreferenceDialog());
   preferenceDialog.addEventListener("click", (event) => {
@@ -1987,7 +1974,7 @@ export function setupLyricsPage(
           queryTitle.value = state.currentTrack?.title ?? "";
           queryArtist.value = state.currentTrack?.artist ?? "";
           queryAlbum.value = album?.title ?? "";
-          setLyricsNotice("loading", trUi("正在读取缓存并自动匹配歌词…"));
+          setLyricsNotice("loading", trUi("正在匹配歌词"));
         } else {
           setLyricsNotice("standby", trUi("未载入曲目"));
         }

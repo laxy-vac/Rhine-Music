@@ -1,5 +1,13 @@
+import type { LibraryRootKind, MusicSourceKind } from "./music-source.mjs";
+
+/** Missing on older snapshots; clients still recognize legacy IDs and URLs. */
+interface MusicOrigin {
+  sourceKind?: MusicSourceKind;
+  editable?: boolean;
+}
+
 /** JSON contract shared by the local music service and the visual interface. */
-export interface MusicTrack {
+export interface MusicTrack extends MusicOrigin {
   id: string;
   albumId: string;
   title: string;
@@ -36,8 +44,10 @@ export interface MusicProducer {
   url?: string;
 }
 
-export interface MusicAlbum {
+export interface MusicAlbum extends MusicOrigin {
   id: string;
+  detailsDeferred?: boolean;
+  hasDescription?: boolean;
   title: string;
   artist: string;
   artists?: string[];
@@ -95,19 +105,22 @@ export interface GenreRules {
 
 export interface LibraryRoot {
   path: string;
+  sourceKind?: LibraryRootKind;
+  needsRescan?: boolean;
   status: "online" | "offline" | "unscanned";
   error?: string;
 }
 
 export interface MusicLibrary {
   version: 1;
-  /** Server-scoped identity of the combined local + FTP album and genre lists. */
+  /** Server-scoped identity of the combined private catalog and its view. */
   catalogRevision?: string;
   albums: MusicAlbum[];
   genres: MusicGenre[];
   roots: LibraryRoot[];
   scan: {
     running: boolean;
+    removedTracks?: number;
     startedAt?: string;
     finishedAt?: string;
     error?: string;

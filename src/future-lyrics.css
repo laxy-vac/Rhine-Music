@@ -265,57 +265,26 @@ html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-
   color: color-mix(in srgb, var(--future-lyrics-label) 80%, var(--future-lyrics-instrument));
 }
 
-/* Quiet, compact notice panels retain their existing standby/loading/error states. */
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-frame {
-  border-color: var(--future-lyrics-edge);
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--future-lyrics-panel) 96%, transparent);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--future-lyrics-edge-hi) 10%, transparent),
-    0 4px 12px color-mix(in srgb, var(--future-lyrics-shadow) 8%, transparent);
+/* The reading lane is already a glass surface. Keep its empty state unframed. */
+html .music-app[data-design="rhine"] #music-lyrics-page .lyrics-notice {
+  color: color-mix(in srgb, var(--future-lyrics-instrument) 76%, var(--future-lyrics-label));
 }
-
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-rail {
-  border-bottom-color: var(--future-lyrics-edge);
+html .music-app[data-design="rhine"] #music-lyrics-page .lyrics-notice-actions > button {
+  border-radius: 999px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
   color: var(--future-lyrics-instrument);
-  background: color-mix(in srgb, var(--future-lyrics-panel) 88%, var(--future-lyrics-edge));
 }
-
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-code {
-  color: var(--future-lyrics-label);
+html .music-app[data-design="rhine"] #music-lyrics-page .lyrics-notice-actions > .lyrics-retry-button {
+  background: color-mix(in srgb, var(--future-lyrics-instrument) 9%, transparent);
 }
-
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-body {
-  background: color-mix(in srgb, var(--future-lyrics-panel) 97%, transparent);
-}
-
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-title {
-  border-color: var(--future-lyrics-edge);
-  border-radius: 2px;
-  outline-color: color-mix(in srgb, var(--future-lyrics-edge) 60%, transparent);
+html .music-app[data-design="rhine"] #music-lyrics-page .lyrics-notice-actions > button:not([aria-disabled="true"]):hover {
   color: var(--future-lyrics-instrument);
-  text-shadow: none;
+  background: color-mix(in srgb, var(--future-lyrics-instrument) 14%, transparent);
 }
-
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-eyebrow {
-  color: var(--accent);
-}
-
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice[data-state="error"] :is(.lyrics-notice-eyebrow, .lyrics-notice-title) {
-  color: #b94a43;
-}
-
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-text,
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-foot {
-  color: var(--future-lyrics-label);
-}
-
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-foot {
-  border-top-color: var(--future-lyrics-edge);
-}
-
-html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-notice-foot-value {
-  color: var(--future-lyrics-instrument);
+html .music-app[data-design="rhine"] #music-lyrics-page .lyrics-notice-actions > button:not([aria-disabled="true"]):active {
+  background: color-mix(in srgb, var(--future-lyrics-instrument) 20%, transparent);
 }
 
 html .music-app[data-design="rhine"] :is(#music-lyrics-page, #audio-lab-details-panel, [data-audio-stage-overlay-root]) .lyrics-quiet-button,

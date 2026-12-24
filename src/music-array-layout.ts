@@ -9,6 +9,10 @@ const ARRAY_ROW_SLOTS = MUSIC_SHELF_VIEW.slots;
 function directionalOccurrence(value: number, current: number, direction: number, period: number) {
   const sign = Math.sign(direction);
   if (!sign) return nearestOccurrence(value, current, period);
+  // A ruler gesture can cross several full cycles in one event. Preserve that
+  // displacement only when it actually resolves to the requested entry.
+  const candidate = current + direction;
+  if (Number.isSafeInteger(candidate) && (candidate - value) % period === 0) return candidate;
   const cycles = (current - value) / period;
   return value + (sign > 0 ? Math.floor(cycles) + 1 : Math.ceil(cycles) - 1) * period;
 }

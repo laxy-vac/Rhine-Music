@@ -4,7 +4,8 @@ import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { boundedSource,sonySettings } from './sony-walkman.mjs'
+import { sonySettings } from './sony-walkman.mjs'
+import { boundedSource } from './music-source-file.mjs'
 import { effectivePcmProcessing,normalizeProcessing } from '../src/audio-processing-model.mjs'
 const project=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
 const fail=(message,status=400)=>Object.assign(new Error(message),{status})
@@ -92,9 +93,11 @@ export class NativeOutput {
    })().finally(()=>{this.connecting=undefined})
    return this.connecting
  }
- command(value) {
+ command(value,checkIntent) {
    const task=this.tail.catch(()=>{}).then(async()=>{
-     await this.connect();const child=this.child,id=++this.counter
+     checkIntent?.()
+     await this.connect();checkIntent?.()
+     const child=this.child,id=++this.counter
      return new Promise((resolve,reject)=>{
        const timer=setTimeout(()=>{this.pending.delete(id);child.kill();reject(fail('音频驱动响应超时，已停止原生输出',503))},20_000)
        this.pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({...value,id})+'\n',error=>{if(error){clearTimeout(timer);this.pending.delete(id);reject(fail('原生音频进程无法接收请求',503))}})
@@ -198,7 +201,7 @@ export class NativeOutput {
    // A new document adopts the existing stream. Older documents cannot later
    // reopen a track or stop the stream that has just been adopted.
    this.frontendOwner=value.clientId;this.frontendEpoch=epoch;
-   if(this.reserved&&this.reserved!==this.active?.session){++this.generation;this.reserved=this.active?.session;await this.startTail.catch(()=>{})}
+    if(this.reserved&&this.reserved!==this.active?.session){++this.generation;this.retainActiveSession();await this.startTail.catch(()=>{})}
    let active=this.active;
    if(!active){for(const job of this.sony?.jobs?.values()??[])if(!job.readers&&['queued','processing'].includes(job.state))this.sony.cancel(job.id);return {session:null}}
    if(active.releasePromise)await active.releasePromise
@@ -318,15 +321,15 @@ export class NativeOutput {
    }
    return {stopped:true}
  }
- async resumeReleased(active,value) {
+ async resumeReleased(active,value,signal) {
    this.musicOperations++
    try {
      if(active.releasePromise)await active.releasePromise
-     if(this.active!==active||this.cancelledSessions.has(active.session)||this.closed)return {stale:true}
+     if(signal?.aborted||this.active!==active||this.cancelledSessions.has(active.session)||this.closed)return {stale:true}
      const state=this.refreshReleasedState(active,active.releasedState??active.lastState??{})
      if(state.error)throw fail(state.error,503)
      const position=state.ended?(Number.isFinite(state.sourceStart)?state.sourceStart:0):(Number.isFinite(active.position)?active.position:(Number.isFinite(state.position)?state.position:0))
-     await this.start({
+     const opened=await this.start({
        session:active.session,
        clientId:value.clientId,
        trackId:active.trackId,
@@ -336,19 +339,24 @@ export class NativeOutput {
        volume:active.volume,
        targetVolume:active.targetVolume,
        position,
-     })
-     if(this.active?.session!==active.session||this.cancelledSessions.has(active.session)||this.closed)return {stale:true}
-     return await this.control({...value,action:'play'})
+     },signal)
+     if(opened.stale||signal?.aborted||this.active?.session!==active.session||this.cancelledSessions.has(active.session)||this.closed)return {stale:true}
+     return await this.control({...value,action:'play'},signal)
    }finally{this.musicOperations=Math.max(0,this.musicOperations-1)}
  }
- async start(value) {
+ async start(value,signal) {
+   if(signal?.aborted)return {stale:true}
    this.musicOperations++
-   try{return await this.startInternal(value)}finally{this.musicOperations=Math.max(0,this.musicOperations-1)}
+   try{return await this.startInternal(value,signal)}finally{this.musicOperations=Math.max(0,this.musicOperations-1)}
  }
- async startInternal(value) {
+ retainActiveSession() {
+   this.reserved=this.active?.session
+   if(this.active)this.active.generation=this.generation
+ }
+ async startInternal(value,signal) {
+   if(this.closed)throw fail('播放器正在退出',503)
    if(this.frontendOwner&&value.clientId!==this.frontendOwner)throw fail('前端已经刷新，此播放请求已取消',409)
    const settings=outputSettings(value.settings)
-    let effectiveProcessing=effectivePcmProcessing(settings.processing)
    const requestedSony=value.sonySettings===undefined?{dsee:false,dc:0,vinyl:0}:sonySettings(value.sonySettings)
    if(!token(value.session)||typeof value.trackId!=='string'||!/^[-a-zA-Z0-9]+$/.test(value.trackId))throw fail('无效的原生播放请求')
    if(this.cancelledSessions.has(value.session))throw fail('此播放请求已取消',409)
@@ -356,13 +364,34 @@ export class NativeOutput {
    if(value.targetVolume!==undefined&&(!Number.isFinite(value.targetVolume)||value.targetVolume<0||value.targetVolume>1))throw fail('无效的歌曲音量')
    if(value.sonyJobId!==undefined&&!/^[a-f0-9]{64}$/.test(value.sonyJobId))throw fail('无效的音效缓存 ID')
    if(settings.processing.bitPerfect&&value.sonyJobId)throw fail('PCM 比特一致性不能使用 Sony 音效缓存，请从原曲重新播放')
+   // Requests can reach the HTTP server out of order, before the old stop arrives.
+   if(value.startSequence!==undefined) {
+     if(!token(value.clientId)||!Number.isSafeInteger(value.startSequence)||value.startSequence<1)throw fail('无效的播放请求序号')
+     if(this.lastStart?.clientId===value.clientId&&value.startSequence<=this.lastStart.sequence)throw fail('此播放请求已取消',409)
+     this.lastStart={clientId:value.clientId,sequence:value.startSequence}
+   }
    const generation=++this.generation;this.reserved=value.session
+   const isCurrent=()=>!signal?.aborted&&generation===this.generation&&!this.closed&&!this.cancelledSessions.has(value.session)&&
+     (!this.frontendOwner||this.frontendOwner===value.clientId)
+   try{return await this.openReserved(value,settings,requestedSony,generation,{signal,isCurrent})}
+   catch(error){
+     // A failed source lookup must not orphan an existing recoverable session.
+     if(generation===this.generation)this.retainActiveSession()
+     if(!isCurrent())return {stale:true}
+     throw error
+   }
+ }
+ async openReserved(value,settings,requestedSony,generation,{signal,isCurrent}) {
+   const checkIntent=()=>{
+     if(!isCurrent())throw fail('此播放请求已取消',409)
+   }
+   let effectiveProcessing=effectivePcmProcessing(settings.processing)
    let descriptor,lease,growingBytes
-   if(value.trackId.startsWith('ftp-'))await this.ftp.ensure(value.trackId)
+   if(value.trackId.startsWith('ftp-'))await this.ftp.ensure(value.trackId,{signal,isCurrent})
+   checkIntent()
    const originalDescriptor=this.store?.trackFile?.(value.trackId)??this.ftp?.trackFile?.(value.trackId)
    const originalDsd=/\.(dsf|dff)$/i.test(originalDescriptor?.path??'')
    if(settings.processing.bitPerfect&&originalDsd) {
-     if(this.generation===generation)this.reserved=this.active?.session
      throw fail('PCM 比特一致性不适用于 DSD 原曲，请切换到 PCM 播放或选择 PCM 曲目')
    }
    const directRoute=settings.backend==='asio'?settings.dsdMode!=='pcm':settings.wasapiDsdMode==='dop'
@@ -374,25 +403,25 @@ export class NativeOutput {
      if(job.state==='processing'){await this.sony.growingAudio(value.sonyJobId);descriptor={path:job.output+'.partial',allowedRoot:this.sony.cacheDir};growingBytes=job.stream.totalBytes}
      else descriptor=await this.sony.audio(value.sonyJobId);lease=job
    }else descriptor=originalDescriptor
-   if(!descriptor)throw fail('原生输出用于本地与 FTP 曲目，请选择曲库中的歌曲',404)
+   checkIntent()
+   if(!descriptor)throw fail('无法找到此曲目，请检查来源或重新扫描私有曲库。',404)
    let source;
-   try{({source}=await boundedSource(descriptor))}catch(error){if(lease?.state==='ready'&&growingBytes){({source}=await boundedSource(await this.sony.audio(value.sonyJobId)));growingBytes=undefined}else throw error}
-   if(generation!==this.generation||this.closed)throw fail('此播放请求已取消',409)
+   try{({source}=await boundedSource(descriptor,{signal,isCurrent}))}catch(error){if(isCurrent()&&lease?.state==='ready'&&growingBytes){({source}=await boundedSource(await this.sony.audio(value.sonyJobId),{signal,isCurrent}));growingBytes=undefined}else throw error}
+   checkIntent()
    const dsd=/\.(dsf|dff)$/i.test(source),mode=dsd?(settings.backend==='asio'?settings.dsdMode:settings.wasapiDsdMode):'pcm'
    if(settings.processing.bitPerfect&&dsd) {
-     if(this.generation===generation)this.reserved=this.active?.session
      throw fail('PCM 比特一致性不适用于 DSD 原曲，请切换到 PCM 播放或选择 PCM 曲目')
    }
    if(dsd&&settings.backend==='wasapi'&&mode==='dop'&&settings.wasapiMode!=='exclusive')throw fail('WASAPI DoP 需要独占模式，不会自动转为 PCM')
    const commit=this.startTail.catch(()=>{}).then(async()=>{
-    if(generation!==this.generation||this.closed)throw fail('此播放请求已取消',409)
+    checkIntent()
     const offset=lease?.result?.positionOffset??lease?.stream?.positionOffset??0;
     if(value.position+1e-6<offset)throw fail('此位置早于当前音效片段，请重新准备所选位置',409);
     const position=Math.max(0,value.position-offset);
-    if(lease?.state==='processing'&&position>0){const target=Math.min(lease.stream.duration,position+.5)*lease.stream.sampleRate*8+56;while(lease.state==='processing'&&lease.producedBytes<target){if(generation!==this.generation||this.closed)throw fail('此播放请求已取消',409);await new Promise(resolve=>setTimeout(resolve,100))}if(lease.state==='error')throw fail(lease.error||'Sony 处理失败',503)}
+    if(lease?.state==='processing'&&position>0){const target=Math.min(lease.stream.duration,position+.5)*lease.stream.sampleRate*8+56;while(lease.state==='processing'&&lease.producedBytes<target){checkIntent();await new Promise(resolve=>setTimeout(resolve,100))}if(lease.state==='error')throw fail(lease.error||'Sony 处理失败',503)}
      let previousActive=this.active
      if(previousActive?.releasePromise)await previousActive.releasePromise
-     if(generation!==this.generation||this.closed)throw fail('此播放请求已取消',409)
+     checkIntent()
      previousActive=this.active
      const restoreLspWindow=previousActive?.released===true&&previousActive.lspEditorWasOpen===true
      const idleLspEditorOpen=restoreLspWindow&&this.eqEditorBinding===null
@@ -400,6 +429,7 @@ export class NativeOutput {
      const previousPluginState=previousEq?.engine==='lsp'?previousEq.lsp.pluginState:undefined
      const previousDesign=previousEq?.engine==='lsp'?lspDesignKey(previousEq):undefined
      await this.closeEqEditorForSession(previousActive)
+     checkIntent()
      const requestedEq=settings.processing.eq
      const updatedPreviousEq=previousActive?.settings?.processing?.eq
      if(previousActive?.lspEditorEligible===true&&previousEq?.engine==='lsp'&&requestedEq.engine==='lsp'&&
@@ -411,22 +441,28 @@ export class NativeOutput {
     if(lease){lease.readers=(lease.readers??0)+1;this.lease=lease}
     try {
      await this.beforeMusicOutput?.()
-     if(generation!==this.generation||this.closed)throw fail('此播放请求已取消',409)
+     checkIntent()
      const metadata=this.trackMetadata(value.trackId);
      const open={cmd:'open',file:source,dsd,mode,session:value.session,trackId:value.trackId,processing:effectiveProcessing,replayGain:metadata.replayGain??{},sourceFormat:{sampleRate:metadata.sampleRate,bitsPerSample:metadata.bitsPerSample,codec:metadata.codec,lossless:metadata.lossless},backend:settings.backend,device:settings.device,channel:settings.channel,...(settings.backend==='wasapi'?{wasapiDevice:settings.wasapiDevice,wasapiMode:settings.processing.bitPerfect?'exclusive':settings.wasapiMode}:{}),volume:mode==='pcm'?(settings.processing.bitPerfect?1:value.volume):1,position,...(growingBytes?{growingBytes}:{})};
      let result;
-     try{result=await this.command(open)}catch(error){
+     try{result=await this.command(open,checkIntent)}catch(error){
       // A completed worker atomically renames the same file while we acquire it.
       if(!growingBytes||!/progressive PCM is not available/.test(error.message))throw error;
       const completed=await boundedSource({path:lease.output,allowedRoot:this.sony.cacheDir});
       if((await fs.stat(completed.source)).size!==growingBytes)throw error;
-      result=await this.command({...open,file:completed.source});
+      checkIntent()
+      result=await this.command({...open,file:completed.source},checkIntent);
      }
-     if(generation!==this.generation||this.closed){await this.command({cmd:'stop',session:value.session});throw fail('此播放请求已取消',409)}
-     if(this.frontendOwner&&value.clientId!==this.frontendOwner){await this.command({cmd:'stop',session:value.session});throw fail('前端已经刷新，此播放请求已取消',409)}
+     if(!isCurrent()){await this.command({cmd:'stop',session:value.session});throw fail('此播放请求已取消',409)}
      this.queued=undefined;
      this.queueTracks.clear();
-      this.active={session:value.session,generation,desiredPlaying:false,trackId:value.trackId,settings,sonySettings:requestedSony,sonyJobId:value.sonyJobId,volume:value.volume,targetVolume:value.targetVolume??value.volume,lspEditorEligible:mode==='pcm',position:result.position??value.position,released:false,lastState:this.timeline(result),...(restoreLspWindow?{lspEditorWasOpen:true}:{})};
+       this.active={session:value.session,generation,desiredPlaying:false,trackId:value.trackId,settings,sonySettings:requestedSony,sonyJobId:value.sonyJobId,volume:value.volume,targetVolume:value.targetVolume??value.volume,lspEditorEligible:mode==='pcm',position:result.position??value.position,released:false,lastState:this.timeline(result),...(restoreLspWindow?{lspEditorWasOpen:true}:{})};
+       // The wire counter belongs to the frontend/session pair, not the device
+       // handle. A resumed or reconfigured handle must reject pre-pause packets.
+       if(previousActive?.session===value.session&&previousActive.queueClient===value.clientId){
+         this.active.queueClient=previousActive.queueClient
+         this.active.queueRevision=previousActive.queueRevision
+       }
       if(restoreLspWindow&&this.active.lspEditorEligible&&settings.processing.eq.engine==='lsp') {
        if(idleLspEditorOpen)this.eqEditorBinding=value.session
        else {
@@ -448,39 +484,84 @@ export class NativeOutput {
     }
    });this.startTail=commit;return commit
  }
- async queue(value){
+ // A queue lookup may overlap status polling and clear/seek/pause. The token
+ // fences in-flight work; the optional wire revision also rejects late arrivals.
+ renewQueueIntent(active,value) {
+   const revision=value.queueRevision
+   if(revision!==undefined){
+     if(!Number.isSafeInteger(revision)||revision<1)throw fail('无效的预加载请求序号')
+     if(active.queueClient===value.clientId&&revision<=active.queueRevision)return false
+     active.queueClient=value.clientId;active.queueRevision=revision
+   }
+   active.queueIntent=Symbol()
+   return true
+ }
+ async queue(value,signal){
    if(!token(value.session)||typeof value.trackId!=='string'||!/^[-a-zA-Z0-9]+$/.test(value.trackId))throw fail('无效的预加载请求');
    let active=this.active;
    if(active?.releasePromise)await active.releasePromise
    active=this.active;
-   if(!active||active.session!==value.session||this.frontendOwner&&value.clientId!==this.frontendOwner)return {stale:true};
+   if(signal?.aborted||!active||active.session!==value.session||this.frontendOwner&&value.clientId!==this.frontendOwner||
+     active.generation!==this.generation||this.closed||this.cancelledSessions.has(value.session))return {stale:true};
    if(active.released) {
+     if(!this.renewQueueIntent(active,value))return {stale:true}
      this.queued=undefined;this.queueTracks.clear()
      return {...this.refreshReleasedState(active),session:active.session,trackId:active.trackId,queueCleared:true,queueReady:false,deviceReleased:true}
    }
    if(active.settings.processing.bitPerfect)throw fail('PCM 比特一致性模式不支持预载队列',409);
    if(this.lease||active.sonyJobId)throw fail('当前音效播放路线使用串行切歌，不预加载原始歌曲。',409);
-   if(value.trackId.startsWith('ftp-'))await this.ftp.ensure(value.trackId);
-   const descriptor=this.store?.trackFile?.(value.trackId)??this.ftp?.trackFile?.(value.trackId);
-   if(!descriptor)throw fail('待播放歌曲已不在音乐库中',404);
-   const {source}=await boundedSource(descriptor);
-   if(/\.(dsf|dff)$/i.test(source))throw fail('DSD 歌曲使用独立切换路线',409);
-   if(this.active===active&&active.released) {
-     this.queued=undefined;this.queueTracks.clear()
-     return {...active.releasedState,session:active.session,trackId:active.trackId,queueCleared:true,queueReady:false,deviceReleased:true}
+   if(!this.renewQueueIntent(active,value))return {stale:true}
+   const intent=active.queueIntent,generation=this.generation
+   const ownsQueue=()=>this.active===active&&active.queueIntent===intent&&!active.releasing&&!active.released&&
+     active.generation===generation&&generation===this.generation&&!this.cancelledSessions.has(value.session)&&!this.closed&&
+     (!this.frontendOwner||this.frontendOwner===value.clientId)
+   const current=()=>!signal?.aborted&&ownsQueue()
+   let queued,committed=false
+   try{
+     if(!current())return {stale:true}
+     if(value.trackId.startsWith('ftp-'))await this.ftp.ensure(value.trackId,{signal,isCurrent:current})
+     if(!current())return {stale:true}
+     const descriptor=this.store?.trackFile?.(value.trackId)??this.ftp?.trackFile?.(value.trackId)
+     if(!descriptor)throw fail('待播放歌曲已不在音乐库中',404)
+     const {source}=await boundedSource(descriptor,{signal,isCurrent:current})
+     if(!current())return {stale:true}
+     if(/\.(dsf|dff)$/i.test(source))throw fail('DSD 歌曲使用独立切换路线',409)
+     const metadata=this.trackMetadata(value.trackId)
+     queued={trackId:value.trackId}
+     this.queued=queued
+     this.queueTracks.set(value.trackId,queued)
+     // The host ACK describes the prepared track, not the foreground timeline.
+     const result=await this.command({cmd:'queue',session:value.session,file:source,trackId:value.trackId,dsd:false,processing:active.settings.processing,replayGain:metadata.replayGain??{},sourceFormat:{sampleRate:metadata.sampleRate,bitsPerSample:metadata.bitsPerSample,codec:metadata.codec,lossless:metadata.lossless}},()=>{
+       if(!current())throw fail('此播放请求已取消',409)
+     })
+     committed=true
+     // A disconnect can race the host ACK. Never clear a successor's queue.
+     if(signal?.aborted&&ownsQueue()&&this.queued===queued){
+       const cleared=await this.command({cmd:'clearQueue',session:value.session},()=>{
+         if(!ownsQueue()||this.queued!==queued)throw fail('此播放请求已取消',409)
+       })
+       if(ownsQueue()&&this.queued===queued){this.timeline(cleared);this.queued=undefined;this.queueTracks.delete(value.trackId)}
+     }
+     return current()?result:{stale:true}
+   }catch(error){
+     // A committed crossfade can reject clearQueue; keep its identity until
+     // the host confirms the real foreground instead of mislabelling it.
+     if(queued&&!committed){
+       if(this.queued===queued)this.queued=undefined
+       if(this.queueTracks.get(value.trackId)===queued)this.queueTracks.delete(value.trackId)
+     }
+     if(!current())return {stale:true}
+     throw error
    }
-   if(this.active!==active||active.releasing||active.generation!==this.generation||this.cancelledSessions.has(value.session)||this.closed)return {stale:true};
-   const metadata=this.trackMetadata(value.trackId),queued={trackId:value.trackId};
-   this.queued=queued;
-   this.queueTracks.set(value.trackId,queued);
-   try{return this.timeline(await this.command({cmd:'queue',session:value.session,file:source,trackId:value.trackId,dsd:false,processing:active.settings.processing,replayGain:metadata.replayGain??{},sourceFormat:{sampleRate:metadata.sampleRate,bitsPerSample:metadata.bitsPerSample,codec:metadata.codec,lossless:metadata.lossless}}))}
-   catch(error){if(this.queued===queued)this.queued=undefined;if(this.queueTracks.get(value.trackId)===queued)this.queueTracks.delete(value.trackId);throw error}
  }
- async control(value) {
+ async control(value,signal) {
    if(!token(value.session)||!['status','play','pause','stop','seek','volume','processing','clearQueue','advance'].includes(value.action))throw fail('无效的原生控制请求')
    if(this.frontendOwner&&value.clientId!==this.frontendOwner)return {stale:true}
    if(value.action==='stop'){this.cancelledSessions.add(value.session);if(this.cancelledSessions.size>512)this.cancelledSessions.delete(this.cancelledSessions.values().next().value)}
-   if(value.action==='stop'&&this.reserved===value.session) {++this.generation;this.reserved=undefined}
+   if(value.action==='stop'&&this.reserved===value.session) {
+     ++this.generation;this.reserved=undefined
+     if(this.active?.session!==value.session)this.retainActiveSession()
+   }
    let active=this.active
    if(active?.session!==value.session)return {stopped:true,session:value.session,stale:true}
    if(active.releasePromise) {
@@ -496,15 +577,17 @@ export class NativeOutput {
        await this.closeEqEditorForSession(active)
        try{if(this.child)await this.command({cmd:'stop',session:value.session})}catch(error){if(this.active?.session===value.session)throw error}
      }
-     if(this.active===active){this.active=undefined;this.releaseLease()}
-     return {stopped:true,session:value.session}
-   }
+      if(this.active===active){this.active=undefined;this.releaseLease()}
+      return {stopped:true,session:value.session}
+    }
+   if(signal?.aborted||active.generation!==this.generation||this.cancelledSessions.has(value.session))return {stale:true}
    if(value.action==='seek'&&(!Number.isFinite(value.position)||value.position<0))throw fail('无效的播放位置')
    if(value.action==='volume'&&(!Number.isFinite(value.volume)||value.volume<0||value.volume>1))throw fail('无效的歌曲音量')
    if(value.action==='volume'&&value.targetVolume!==undefined&&(!Number.isFinite(value.targetVolume)||value.targetVolume<0||value.targetVolume>1))throw fail('无效的歌曲音量')
    if(value.action==='volume'&&active.settings.processing.bitPerfect)throw fail('PCM 比特一致性模式下数字音量固定为 100%；请先关闭此模式后再调节音量',409)
+   if(['clearQueue','seek','pause'].includes(value.action)&&!this.renewQueueIntent(active,value))return {stale:true}
    if(active.released) {
-     if(value.action==='play')return this.resumeReleased(active,value)
+     if(value.action==='play')return this.resumeReleased(active,value,signal)
      if(value.action==='status'||value.action==='pause')return this.refreshReleasedState(active)
      if(active.releasedState?.error)throw fail(active.releasedState.error,503)
    }
@@ -579,8 +662,8 @@ export class NativeOutput {
      const state=await readStatus();
      if(state.stale||active.released)return state
      const resume=active.desiredPlaying;
-     const opened=await this.start({session:active.session,clientId:value.clientId,trackId:active.trackId,settings:{...active.settings,processing},sonySettings:active.sonySettings,sonyJobId:active.sonyJobId,volume:active.volume,targetVolume:active.targetVolume,position:state.position??0});
-     return resume?this.control({session:active.session,clientId:value.clientId,action:'play'}):opened;
+     const opened=await this.start({session:active.session,clientId:value.clientId,trackId:active.trackId,settings:{...active.settings,processing},sonySettings:active.sonySettings,sonyJobId:active.sonyJobId,volume:active.volume,targetVolume:active.targetVolume,position:state.position??0},signal);
+     return resume&&!opened.stale?this.control({session:active.session,clientId:value.clientId,action:'play'},signal):opened;
    }
    if(value.action==='pause') {
      active.desiredPlaying=false
@@ -615,7 +698,7 @@ export class NativeOutput {
    if(this.active!==active||active.generation!==this.generation||this.cancelledSessions.has(value.session))return {stale:true}
    if(processing&&this.active===active)active.settings={...active.settings,processing};
    active.lastState=result;active.position=result.position??active.position
-   if(['clearQueue','seek'].includes(value.action)||value.action==='processing'&&!result.queueTrackId){this.queued=undefined;this.queueTracks.clear()}
+   if(['clearQueue','seek'].includes(value.action)||value.action==='processing'&&!result.queuedTrackId&&!result.queueTrackId){this.queued=undefined;this.queueTracks.clear()}
    if(value.action==='volume'&&this.active===active){active.volume=value.volume;active.targetVolume=value.targetVolume??value.volume}
    if(result.ended||result.error)return this.releaseActiveOutput(active,result)
    return active.seeking?{...result,buffering:true}:result;

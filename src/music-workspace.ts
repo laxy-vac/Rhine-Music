@@ -4,8 +4,31 @@ export type PlayerViewStyle = "cover" | "2d" | "3d" | "classic";
 export type AudioLabTab = "eq" | "details" | "spectrum";
 const text = (zh: string, en: string) => uiLanguage() === "en" ? en : zh;
 
+/** Mirror popup depth only when a popup changes. A :has() on the whole stage
+ * made Blink invalidate unrelated number reels and ruler marks on every tick. */
+export function watchPanelDepth(stage: HTMLElement) {
+  const ordinary = ".music-panel-scrim, #music-audio-info, .album-queue-popover, .settings-select-menu";
+  const foreground = `:is(${ordinary}):not([hidden])` + (CSS.supports("selector(:popover-open)") ? ", :popover-open" : "");
+  const sync = () => stage.toggleAttribute("data-live-popup", !!stage.querySelector(foreground));
+  const onToggle = (event: Event) => {
+    if (event.target instanceof HTMLElement && event.target.hasAttribute("popover")) sync();
+  };
+  stage.addEventListener("toggle", onToggle, true);
+  // The dialog host replaces its scrim. The remaining custom popups use the
+  // hidden attribute, including menus in dynamically mounted settings pages.
+  const host = stage.querySelector("#music-panel-root")!;
+  const watcher = new MutationObserver(records => {
+    if (records.some(record => record.target === host || (record.target as Element).matches(ordinary))) sync();
+  });
+  watcher.observe(stage, { subtree: true, attributeFilter: ["hidden"] });
+  watcher.observe(host, { childList: true });
+  sync();
+  return () => { watcher.disconnect(); stage.removeEventListener("toggle", onToggle, true); };
+}
+
 /** Mount existing pages in their new hierarchy; their controllers keep ownership. */
 export function installMusicWorkspace(stage: HTMLElement) {
+  watchPanelDepth(stage);
   const get = <T extends HTMLElement = HTMLElement>(selector: string) => stage.querySelector<T>(selector)!;
   const nav = get(".music-topnav");
   const labButton = get<HTMLButtonElement>('.music-topnav [data-action="eq"]');
@@ -78,6 +101,13 @@ export function installMusicWorkspace(stage: HTMLElement) {
   styleTrigger.setAttribute("popovertarget", picker.id);
   styleTrigger.setAttribute("popovertargetaction", "toggle");
   let pickerTrigger: HTMLElement | undefined;
+  const preview = picker.querySelector<HTMLImageElement>(".player-cover-preview img")!;
+  let previewUrl: string | undefined;
+  function syncPreview() {
+    if (!previewUrl) { preview.removeAttribute("src"); preview.hidden = true; return; }
+    if (preview.getAttribute("src") !== previewUrl) preview.src = previewUrl;
+    preview.hidden = false;
+  }
   function positionPicker() {
     if (!pickerTrigger) return;
     const rect = pickerTrigger.getBoundingClientRect();
@@ -126,17 +156,20 @@ export function installMusicWorkspace(stage: HTMLElement) {
       });
     },
     setPlayerStyle(style: PlayerViewStyle, coverUrl?: string) {
-      listening.dataset.playerStyle = style;
-      get("#lyrics-page-content").hidden = style !== "cover";
-      signalDisplay.hidden = style === "cover";
-      picker.querySelectorAll<HTMLButtonElement>("[data-player-style]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.playerStyle === style)));
-      const cover = picker.querySelector<HTMLImageElement>(".player-cover-preview img")!;
-      if (coverUrl) { if (cover.getAttribute("src") !== coverUrl) cover.src = coverUrl; cover.hidden = false; }
-      else { cover.removeAttribute("src"); cover.hidden = true; }
+      if (listening.dataset.playerStyle !== style) {
+        listening.dataset.playerStyle = style;
+        get("#lyrics-page-content").hidden = style !== "cover";
+        signalDisplay.hidden = style === "cover";
+        picker.querySelectorAll<HTMLButtonElement>("[data-player-style]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.playerStyle === style)));
+      }
+      if (previewUrl === coverUrl) return;
+      previewUrl = coverUrl;
+      if (picker.matches(":popover-open")) syncPreview();
     },
     togglePicker(trigger: HTMLElement) {
       if (picker.matches(":popover-open")) { closePicker(); return false; }
       pickerTrigger = trigger;
+      syncPreview();
       positionPicker();
       picker.showPopover();
       trigger.setAttribute("aria-expanded", "true");

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
 import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
+import { foldedBokehShader } from "./music-postfx-bokeh.ts";
 
 type SharedDepthSource = {
   target: THREE.WebGLRenderTarget;
@@ -12,8 +13,11 @@ type BokehUniform = { value: unknown };
 /** Reuses a matching scene depth texture while preserving BokehPass fallback behavior. */
 export class MusicSharedDepthBokehPass extends BokehPass {
   reuseEnabled = true;
+  adaptiveSampling = false;
 
   private depthSource?: () => SharedDepthSource;
+  private readonly originalShader: string;
+  private readonly foldedShader: string;
   private passWidth = 1;
   private passHeight = 1;
   private readonly sharedQuad: FullScreenQuad;
@@ -32,6 +36,8 @@ export class MusicSharedDepthBokehPass extends BokehPass {
       packedDepth.ba = unpackHalf2x16( packHalf2x16( packedDepth.ba ) );
       return unpackRGBAToDepth( packedDepth );`,
     );
+    this.originalShader = this.materialBokeh.fragmentShader;
+    this.foldedShader = foldedBokehShader(this.originalShader);
     this.perspectiveCamera = camera;
     this.sharedQuad = new FullScreenQuad(this.materialBokeh);
 
@@ -71,7 +77,12 @@ export class MusicSharedDepthBokehPass extends BokehPass {
       return;
     }
 
-    this.setDepthPacking(0);
+    const color = readBuffer.texture;
+    this.setDepthPacking(0, this.adaptiveSampling && !this.renderToScreen &&
+      writeBuffer.width === this.passWidth && writeBuffer.height === this.passHeight &&
+      color.type === THREE.HalfFloatType && color.minFilter === THREE.LinearFilter && color.magFilter === THREE.LinearFilter &&
+      color.wrapS === THREE.ClampToEdgeWrapping && color.wrapT === THREE.ClampToEdgeWrapping &&
+      this.materialBokeh.uniforms.aspect.value === this.passWidth / this.passHeight);
     const uniforms = this.uniforms as Record<string, BokehUniform>;
     const oldDepth = uniforms.tDepth.value;
     try {
@@ -109,10 +120,15 @@ export class MusicSharedDepthBokehPass extends BokehPass {
     return depthTexture;
   }
 
-  private setDepthPacking(packing: 0 | 1) {
-    if (this.materialBokeh.defines.DEPTH_PACKING !== packing) {
-      this.materialBokeh.defines.DEPTH_PACKING = packing;
-      this.materialBokeh.needsUpdate = true;
+  private setDepthPacking(packing: 0 | 1, fold = false) {
+    const material = this.materialBokeh;
+    const current = material.fragmentShader;
+    const shader = current === this.originalShader || current === this.foldedShader
+      ? (fold ? this.foldedShader : this.originalShader) : current;
+    if (material.defines.DEPTH_PACKING !== packing || current !== shader) {
+      material.defines.DEPTH_PACKING = packing;
+      material.fragmentShader = shader;
+      material.needsUpdate = true;
     }
   }
 

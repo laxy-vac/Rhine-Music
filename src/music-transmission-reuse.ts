@@ -99,6 +99,10 @@ export function renderWithTransmissionReuse(
         list.opaque = [];
         output = transmission;
         renderer.setRenderTarget(output);
+        // Both refractive passes already built their pyramids. The final
+        // resolve only feeds level-zero copies; do not filter a third full
+        // HDR pyramid that will be overwritten before the next glass draw.
+        output.texture.generateMipmaps = false;
         return;
       }
       output = target;
@@ -119,6 +123,7 @@ export function renderWithTransmissionReuse(
     renderer.setRenderTarget(previous, face, mip);
     throw error;
   } finally {
+    if (output && output === transmission) output.texture.generateMipmaps = true;
     renderer.clear = clear;
     renderer.autoClear = autoClear;
     list.opaque = opaque;

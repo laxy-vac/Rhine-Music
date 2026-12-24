@@ -1,7 +1,7 @@
-import { trUi, ui } from "./i18n";
+import { trUi } from "./i18n";
 import { nearestOccurrence, wrap, type ArchiveNavigation } from "./archive-loop";
+import { getMusicRulerItems, type MusicRulerItems } from "./music-catalog-shelves";
 
-type MusicRulerItem = { index: number; title: string; id?: string };
 type Spring = { value: number; velocity: number };
 type RulerSlot = {
   button: HTMLButtonElement;
@@ -16,6 +16,11 @@ type RulerSlot = {
   rippleAt: number;
   pointer: boolean;
   focused: boolean;
+  shown?: boolean;
+  markHeight?: number;
+  markOpacity?: number;
+  alpha?: number;
+  position?: number;
 };
 
 const CAPACITY = 12;
@@ -23,6 +28,13 @@ const OVERSCAN = 2;
 const POOL_SIZE = CAPACITY + OVERSCAN * 2;
 const ANCHOR = 5;
 const RIPPLE_DURATION = 560;
+
+/** Keep the first and last real entries visible at the ends of a finite shelf.
+ * In MATRIX the cursor instead stays anchored over unbounded occurrences. */
+export function rulerWindowStart(row: number, length: number, loop: boolean) {
+  if (length <= CAPACITY) return 0;
+  return loop ? row - ANCHOR : Math.max(0, Math.min(row - ANCHOR, length - CAPACITY));
+}
 
 function spring(value: number): Spring {
   return { value, velocity: 0 };
@@ -48,8 +60,8 @@ function approach(state: Spring, target: number, seconds: number, instant: boole
 export function setupMusicRuler(host: HTMLElement) {
   const events = new AbortController();
   const reducedQuery = matchMedia("(prefers-reduced-motion: reduce)");
-  let items: MusicRulerItem[] = [];
-  let groupKey = "";
+  let items = getMusicRulerItems();
+  let looping = false;
   let selectedIndex = -1;
   let selectedOrdinal = 0;
   let populated = false;
@@ -107,8 +119,8 @@ export function setupMusicRuler(host: HTMLElement) {
   const visibleCount = () => Math.min(CAPACITY, items.length);
   const targetWidth = () => Math.max(0, visibleCount() * step - gap);
   const validOrdinal = (ordinal: number) => items.length > 0 &&
-    (overflowing() || (ordinal >= 0 && ordinal < items.length));
-  const itemAt = (ordinal: number) => validOrdinal(ordinal) ? items[wrap(ordinal, items.length)] : undefined;
+    ((looping && overflowing()) || (ordinal >= 0 && ordinal < items.length));
+  const itemAt = (ordinal: number) => validOrdinal(ordinal) ? items.at(wrap(ordinal, items.length)) : undefined;
 
   function measure() {
     const css = getComputedStyle(host);
@@ -136,13 +148,15 @@ export function setupMusicRuler(host: HTMLElement) {
     const item = itemAt(slot.ordinal);
     const active = Boolean(item) && slot.ordinal === selectedOrdinal;
     slot.button.classList.toggle("active", active);
-    slot.button.setAttribute("aria-current", String(active));
-    slot.button.setAttribute("aria-pressed", String(active));
+    if (slot.button.getAttribute("aria-current") !== String(active)) {
+      slot.button.setAttribute("aria-current", String(active));
+      slot.button.setAttribute("aria-pressed", String(active));
+    }
     if (item) {
       slot.button.dataset.select = String(item.index);
       // Preserve the particular visible occurrence when a loop edge is clicked.
       slot.button.dataset.rulerStep = String(slot.ordinal - selectedOrdinal);
-      slot.button.setAttribute("aria-label", ui`选择专辑 ${item.title}`);
+      slot.button.setAttribute("aria-label", `${host.getAttribute("aria-label")} ${item.title}`);
       slot.button.title = item.title;
     } else {
       delete slot.button.dataset.select;
@@ -190,8 +204,9 @@ export function setupMusicRuler(host: HTMLElement) {
     let moving = approach(scroll, scrollTarget, seconds, instant);
     moving = approach(width, targetWidth(), seconds, instant) || moving;
     recycle();
-    host.dataset.overflow = String(overflowing());
-    host.dataset.reduced = String(instantMotion());
+    const overflow = String(looping && overflowing()), reducedState = String(instantMotion());
+    if (host.dataset.overflow !== overflow) host.dataset.overflow = overflow;
+    if (host.dataset.reduced !== reducedState) host.dataset.reduced = reducedState;
     host.style.width = `${Math.max(0, width.value).toFixed(3)}px`;
     const focused = document.activeElement;
     let lostFocus = false;
@@ -210,10 +225,13 @@ export function setupMusicRuler(host: HTMLElement) {
       // Hidden overscan and departing ticks are never focusable or clickable.
       const visible = valid && (instant || revealed) && slot.presence.value > 0.025 &&
         slot.x + tickWidth > 0.5 && slot.x < width.value - 0.5;
-      slot.button.disabled = !visible;
-      slot.button.tabIndex = visible ? 0 : -1;
-      slot.button.dataset.visible = String(visible);
-      slot.button.setAttribute("aria-hidden", String(!visible));
+      if (slot.shown !== visible) {
+        slot.shown = visible;
+        slot.button.disabled = !visible;
+        slot.button.tabIndex = visible ? 0 : -1;
+        slot.button.dataset.visible = String(visible);
+        slot.button.setAttribute("aria-hidden", String(!visible));
+      }
       if (!visible && slot.button === focused) lostFocus = true;
       const hovering = visible && (slot.pointer || slot.focused);
       const rippleProgress = (now - slot.rippleAt) / RIPPLE_DURATION;
@@ -225,11 +243,25 @@ export function setupMusicRuler(host: HTMLElement) {
       moving = approach(slot.height, heightTarget, seconds, instant) || moving;
       moving = approach(slot.opacity, opacityTarget, seconds, instant) || moving;
       moving = moving || (!instant && (!revealed || (valid && now < slot.rippleAt + RIPPLE_DURATION)));
-      slot.button.style.transform = `translate3d(${slot.x.toFixed(3)}px, 0, 0)`;
-      slot.button.style.opacity = String(Math.max(0, Math.min(1, slot.presence.value)));
-      slot.button.style.setProperty("--ruler-presence", String(slot.presence.value));
-      slot.mark.style.setProperty("--ruler-height", `${Math.max(0, slot.height.value).toFixed(3)}px`);
-      slot.mark.style.setProperty("--ruler-opacity", String(Math.max(0, Math.min(1, slot.opacity.value))));
+      if (slot.position !== slot.x) {
+        slot.position = slot.x;
+        slot.button.style.transform = `translate3d(${slot.x.toFixed(3)}px, 0, 0)`;
+      }
+      if (slot.alpha !== slot.presence.value) {
+        slot.alpha = slot.presence.value;
+        slot.button.style.opacity = String(Math.max(0, Math.min(1, slot.alpha)));
+      }
+      // Scale the ink inside the fixed hit area, rather than relaying out each
+      // tick's height and invalidating inherited custom properties every frame.
+      const scale = slot.height.value / fullHeight;
+      if (slot.markHeight !== scale) {
+        slot.markHeight = scale;
+        slot.mark.style.transform = `translateY(-50%) scaleY(${scale})`;
+      }
+      if (slot.markOpacity !== slot.opacity.value) {
+        slot.markOpacity = slot.opacity.value;
+        slot.mark.style.opacity = String(Math.max(0, Math.min(1, slot.markOpacity)));
+      }
     }
     if (lostFocus) {
       const active = slots.find((slot) => slot.ordinal === selectedOrdinal && !slot.button.disabled);
@@ -253,7 +285,7 @@ export function setupMusicRuler(host: HTMLElement) {
   }
 
   function regroup(now: number, instant: boolean) {
-    scrollTarget = overflowing() ? selectedOrdinal - ANCHOR : 0;
+    scrollTarget = rulerWindowStart(selectedOrdinal, items.length, looping);
     scroll.value = scrollTarget;
     scroll.velocity = 0;
     const start = overflowing() ? Math.floor(scroll.value) - OVERSCAN : 0;
@@ -306,27 +338,24 @@ export function setupMusicRuler(host: HTMLElement) {
   measure();
 
   return {
-    update(nextItems: MusicRulerItem[], selected: number, reduceMotion: boolean, navigation?: ArchiveNavigation, knownRow?: number) {
+    update(nextItems: MusicRulerItems, selected: number, reduceMotion: boolean, navigation?: ArchiveNavigation, knownRow = 0, loop = false) {
       if (disposed) return;
       reduced = reduceMotion;
       const now = performance.now();
-      const nextKey = nextItems === items && knownRow !== undefined ? groupKey
-        : JSON.stringify(nextItems.map((item) => [item.id ?? item.index, item.index]));
-      const changedGroup = nextKey !== groupKey;
+      const changedGroup = nextItems.key !== items.key || looping !== loop;
+      looping = loop;
       const changedSelection = selected !== selectedIndex;
       const first = !populated;
-      const row = knownRow !== undefined && nextItems[knownRow]?.index === selected ? knownRow
-        : Math.max(0, nextItems.findIndex((item) => item.index === selected));
+      const row = Math.max(0, knownRow);
       const rowDirection = navigation && "axis" in navigation && navigation.axis === "row"
         ? navigation.direction : 0;
       items = nextItems;
-      groupKey = nextKey;
       selectedIndex = selected;
       if (changedGroup || first) {
         selectedOrdinal = row;
         regroup(now, first || instantMotion());
       } else if (changedSelection || rowDirection) {
-        if (overflowing()) {
+        if (looping && overflowing()) {
           if (rowDirection) {
             const candidate = selectedOrdinal + rowDirection;
             if (wrap(candidate, items.length) === row) selectedOrdinal = candidate;
@@ -337,8 +366,8 @@ export function setupMusicRuler(host: HTMLElement) {
               selectedOrdinal += delta;
             }
           } else selectedOrdinal = nearestOccurrence(row, scroll.value + ANCHOR, items.length);
-          scrollTarget = selectedOrdinal - ANCHOR;
         } else selectedOrdinal = row;
+        scrollTarget = rulerWindowStart(selectedOrdinal, items.length, looping);
       }
       // Metadata refreshes and repeated selection updates do not restart motion.
       slots.forEach(labelSlot);

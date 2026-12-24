@@ -104,9 +104,9 @@ export class MusicPresentation {
       return;
     }
     if (this.phase !== "returning" && this.phase !== "selecting") return;
-    // Browsing can resume during the final camera/lift easing. Automatic album
-    // handoffs still wait for the fully settled archive below.
-    if (this.phase === "returning" && !this.wantsDetail && this.ports.archiveInteractive?.()) {
+    // Escape can also cancel an open while the rail is still selecting. Only
+    // entering detail needs the fully settled preview, not resuming browsing.
+    if (!this.wantsDetail && this.ports.archiveInteractive?.()) {
       this.phase = "archive";
       this.ports.mode("archive");
       if (this.pendingSelection) this.commitSelection();

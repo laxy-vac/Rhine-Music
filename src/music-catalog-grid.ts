@@ -1,5 +1,5 @@
 import { musicGridMarkup } from "./music-catalog-markup";
-import { getMusicCatalogSize, getMusicCatalogVersion, getMusicFocusedEntry, getMusicCatalogFilters } from "./music-catalog";
+import { getMusicCatalogSize, getMusicCatalogVersion, getMusicFocusedEntry } from "./music-catalog";
 import { musicApplication } from "./music-application-state";
 import { getMusicGridPage, revealMusicGridEntry } from "./music-grid-page";
 import type { MusicLayout } from "./music-view-settings";
@@ -20,6 +20,21 @@ export function setupMusicCatalogGrid(root: HTMLElement) {
     host.querySelector('[data-foobar-track][aria-current="true"]')?.removeAttribute("aria-current");
     if (playingTrack) host.querySelector(`[data-foobar-track="${CSS.escape(playingTrack)}"]`)?.setAttribute("aria-current", "true");
   };
+  const markSelection = (key?: string) => {
+    // A page can show part of the previously selected group but not its card.
+    const previous = host.querySelector('.foobar-grid-card[aria-pressed="true"]');
+    const next = key ? host.querySelector(`[data-foobar-entry="${CSS.escape(key)}"]`) : null;
+    previous?.classList.remove("is-selected");
+    previous?.setAttribute("aria-pressed", "false");
+    next?.classList.add("is-selected");
+    next?.setAttribute("aria-pressed", "true");
+    const oldGroup = host.querySelector(".foobar-catalog-group.is-current");
+    const nextGroup = next?.closest(".foobar-catalog-group");
+    if (oldGroup !== nextGroup) {
+      oldGroup?.classList.remove("is-current");
+      nextGroup?.classList.add("is-current");
+    }
+  };
   const visible = () => !host.hidden && host.getClientRects().length > 0;
   const rememberPosition = () => { if (visible()) rememberedScroll = host.scrollTop; };
   const revealSelected = () => {
@@ -35,6 +50,10 @@ export function setupMusicCatalogGrid(root: HTMLElement) {
     if (!visible()) return;
     host.scrollTop = rememberedScroll;
     if (pendingReveal) { pendingReveal = false;revealSelected(); }
+  };
+  const scheduleReveal = () => {
+    pendingReveal = !visible();
+    if (!pendingReveal) revealSelected();
   };
   host.addEventListener("scroll", rememberPosition, { passive: true });
 
@@ -54,17 +73,24 @@ export function setupMusicCatalogGrid(root: HTMLElement) {
       if (wasHidden) restorePosition();
       const entry = getMusicFocusedEntry(index);
       const view = musicApplication.view;
-      const resultsKey = JSON.stringify([view.show, view.group, view.sort, view.gridPageSize, musicApplication.query, getMusicCatalogFilters()]);
+      const resultsKey = `${musicApplication.catalogRevision}:${view.gridPageSize}`;
       const resultsChanged = lastResultsKey !== undefined && resultsKey !== lastResultsKey;
-      if (layout === "grid" && entry && entry.key !== lastEntryKey && !resultsChanged) revealMusicGridEntry(entry.key);
+      const selectionChanged = entry?.key !== lastEntryKey;
+      if (layout === "grid" && entry && selectionChanged && !resultsChanged) revealMusicGridEntry(entry.key);
       lastResultsKey = resultsKey;
       lastEntryKey = entry?.key;
       const page = getMusicGridPage();
       musicApplication.setGridPage(page.pageIndex);
       const pageKey = `${page.pageIndex}:${page.pageSize}`;
       const pageChanged = pageKey !== lastPageKey;
-      const key = `${getMusicCatalogVersion()}:${entry?.key ?? ""}:${pageKey}`;
-      if (key === contentKey) return;
+      const key = `${getMusicCatalogVersion()}:${pageKey}:${layout}`;
+      if (key === contentKey) {
+        if (selectionChanged) {
+          markSelection(entry?.key);
+          scheduleReveal();
+        }
+        return;
+      }
       contentKey = key;
       lastPageKey = pageKey;
       const scroll = pageChanged ? 0 : visible() ? host.scrollTop : rememberedScroll;
@@ -72,7 +98,7 @@ export function setupMusicCatalogGrid(root: HTMLElement) {
       const focusedElement = host.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined;
       const focused = focusedElement?.dataset.foobarEntry;
       const pageDirection = focusedElement?.dataset.musicGridDirection;
-      host.innerHTML = musicGridMarkup(index, entry?.key);
+      host.innerHTML = musicGridMarkup(index, entry?.key, page);
       markPlaying();
       host.scrollTop = scroll;
       if (focused) Array.from(host.querySelectorAll<HTMLElement>("[data-foobar-entry]"))
@@ -82,8 +108,7 @@ export function setupMusicCatalogGrid(root: HTMLElement) {
         const nextFocus = button && !button.disabled ? button : host.querySelector<HTMLButtonElement>("[data-music-grid-page]:not([disabled])");
         nextFocus?.focus({ preventScroll: true });
       }
-      if (visible()) revealSelected();
-      else pendingReveal = true;
+      scheduleReveal();
     },
   };
 }

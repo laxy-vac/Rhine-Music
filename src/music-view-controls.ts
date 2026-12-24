@@ -28,44 +28,21 @@ function browseButtonsMarkup(
 
 export function musicBrowseControlsMarkup(view: MusicViewSettings): string {
   const availableSorts = new Set(availableMusicSorts(view.group));
-  const groupsMarkup = [
-    {
-      field: "show" as const,
-      index: "01",
-      copy: musicInterfaceLabels.browse.fields.show,
-      current: view.show,
-      choices: musicInterfaceLabels.browse.choices.show,
-    },
-    {
-      field: "layout" as const,
-      index: "02",
-      copy: musicInterfaceLabels.browse.fields.layout,
-      current: view.layout,
-      choices: musicInterfaceLabels.browse.choices.layout,
-    },
-    {
-      field: "group" as const,
-      index: "03",
-      copy: musicInterfaceLabels.browse.fields.group,
-      current: view.group,
-      choices: musicInterfaceLabels.browse.choices.group,
-    },
-    {
-      field: "sort" as const,
-      index: "04",
-      copy: musicInterfaceLabels.browse.fields.sort,
-      current: view.sort,
-      choices: musicInterfaceLabels.browse.choices.sort,
-    },
-  ].map(({ field, index, copy, current, choices }) =>
-    `<div class="music-browse-tools__group" data-field="${field}" role="group" aria-label="${escapeHtml(trUi(copy.ariaKey))}"><small><i aria-hidden="true"></i><span>${escapeHtml(index)}</span><b>${escapeHtml(copy.tag)}</b></small><div class="music-browse-tools__options">${browseButtonsMarkup(field, current, choices, availableSorts)}</div></div>`,
-  );
-
-  const pageSize = musicInterfaceLabels.browse.fields.perPage;
+  const { fields, choices } = musicInterfaceLabels.browse;
+  const group = (field: BrowseField) => `
+    <div class="music-browse-tools__group" data-field="${field}" role="group" aria-label="${escapeHtml(trUi(fields[field].ariaKey))}">
+      <small aria-hidden="true">${escapeHtml(fields[field].tag)}</small>
+      <div class="music-browse-tools__options">${browseButtonsMarkup(field, view[field], choices[field], availableSorts)}</div>
+    </div>`;
+  const pageSize = fields.perPage;
   return `<section class="music-browse-tools" aria-label="${escapeHtml(trUi("浏览选项"))}">
-    <div class="music-browse-tools__row">${groupsMarkup[0]}<div class="music-browse-tools__group music-grid-page-size" data-field="pageSize" role="group" aria-label="${escapeHtml(trUi(pageSize.ariaKey))}"><small><i aria-hidden="true"></i><b>${escapeHtml(pageSize.tag)}</b></small><div class="music-browse-tools__options">${musicGridPageSizes.map(size => `<button type="button" data-music-grid-size="${size}" aria-pressed="${view.gridPageSize === size}">${size}</button>`).join("")}</div></div>${groupsMarkup[1]}</div>
-    <div class="music-browse-tools__row">${groupsMarkup[2]}${groupsMarkup[3]}</div>
-    <output class="music-grid-total" data-music-grid-total>0 ${musicCountLabel(view.show === "tracks" ? "track" : "album", 0)}</output>
+    <div class="music-browse-tools__row">${group("show")}${group("layout")}</div>
+    <div class="music-browse-tools__row">${group("group")}${group("sort")}</div>
+    <div class="music-browse-tools__group music-grid-page-size" data-field="pageSize" role="group" aria-label="${escapeHtml(trUi(pageSize.ariaKey))}">
+      <small aria-hidden="true">${escapeHtml(pageSize.tag)}</small>
+      <div class="music-browse-tools__options">${musicGridPageSizes.map(size => `<button type="button" data-music-grid-size="${size}" aria-pressed="${view.gridPageSize === size}">${size}</button>`).join("")}</div>
+      <output class="music-grid-total" data-music-grid-total>0 ${musicCountLabel(view.show === "tracks" ? "track" : "album", 0)}</output>
+    </div>
   </section>`;
 }
 

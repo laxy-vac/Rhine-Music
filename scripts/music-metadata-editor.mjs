@@ -6,6 +6,7 @@ import { readAudioTagDocument, writeAudioTags } from './metadata-tag-client.mjs'
 import { checkedImage, imageFromDataUrl, writeTrackArtworkOverride } from './track-artwork-overrides.mjs';
 import { isInside } from './platform.mjs';
 import { replaceMetadataFile } from './metadata-file-replace.mjs';
+import { rootSourceKind } from '../src/music-source.mjs';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const digest = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
@@ -41,14 +42,15 @@ export class MusicMetadataEditor {
     return this.sources;
   }
   album(id) {
-    const album = this.store.index?.albums.find(item => item.id === id && this.store.config.roots.includes(item._root));
+    const album = this.store.findAlbum(id);
     if (!album) throw fail('专辑已不在当前本地曲库中。', 404);
+    if (!this.store.canEditAlbum(album)) throw fail('网络或尚未确认来源的专辑只读。请先扫描本地目录。', 403);
     return album;
   }
   document(id) {
     const current = this.album(id);
     return {
-      album: this.store.snapshot().albums.find(item => item.id === id), revision: albumRevision(current), customCover: !!current._userInfo?.cover,
+      album: this.store.albumSnapshot(id), revision: albumRevision(current), customCover: !!current._userInfo?.cover,
       sourcePreference: current._userInfo?.sourceOverride ?? 'auto', manualInformation: hasManualInformation(current),
       ...(current.automaticSelection ? { automaticSelection: structuredClone(current.automaticSelection) } : {}),
     };
@@ -70,15 +72,8 @@ export class MusicMetadataEditor {
     return { ...result, coverUrl: result.coverUrl ? `/api/album-info/cover/${encodeURIComponent(id)}` : undefined };
   }
   async storeImage(image) {
-    const checked = checkedImage(image.data, image.mime), version = digest(checked.data);
-    const target = path.join(this.dataDir, 'artwork', `user-${version}${checked.extension}`);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    try { await fs.writeFile(target, checked.data, { flag: 'wx' }); }
-    catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (!(await fs.readFile(target)).equals(checked.data)) throw fail('已有封面缓存发生变化，未覆盖。', 409);
-    }
-    return { path: target, mime: checked.mime, version, embedded: true };
+    const checked = checkedImage(image.data, image.mime);
+    return this.store.artwork.store(checked.data, checked.mime, true);
   }
   serialize(task) {
     const result = this.saveChain.catch(() => {}).then(task);
@@ -183,12 +178,19 @@ export class MusicMetadataEditor {
     return this.store.snapshot();
   }
   async track(id) {
+    const { album, track } = this.store.findTrack(id) ?? {};
+    if (!track) throw fail('曲目已不在当前本地曲库中。', 404);
+    if (!this.store.canEditAlbum(album)) throw fail('网络或尚未确认来源的歌曲只读。请先扫描本地目录。', 403);
     const descriptor = this.store.trackFile(id);
     if (!descriptor) throw fail('曲目已不在当前本地曲库中。', 404);
-    const album = this.store.index.albums.find(item => item.tracks.some(track => track.id === id));
-    const track = album?.tracks.find(item => item.id === id);
     const [real, root] = await Promise.all([fs.realpath(descriptor.path), fs.realpath(descriptor.allowedRoot)]);
+    if (rootSourceKind(real) !== 'local' || rootSourceKind(root) !== 'local') throw fail('网络歌曲只读，未读取或写入标签。', 403);
     if (!isInside(root, real)) throw fail('歌曲文件已移出配置的音乐目录，未读取或写入。', 403);
+    // A drive can be remapped between scanning, opening the editor and saving.
+    // Use the resolved path above and a new, operation-local volume probe.
+    const driveTypes = new Map();
+    const kind = await this.store.rootKindResolver(descriptor.path, 'local', { driveTypes, realpath: async () => real });
+    if (kind !== 'local') throw fail('歌曲所在目录已变为网络映射或无法确认，未读取或写入标签。', 403);
     const stat = await fs.stat(real, { bigint: true });
     if (!stat.isFile()) throw fail('歌曲文件不存在。', 404);
     return { album, track, file: real, root, stat, revision: fileRevision(stat) };
@@ -201,9 +203,11 @@ export class MusicMetadataEditor {
     if (found.revision !== fileRevision(after)) throw fail('歌曲在读取期间发生变化，请重试。', 409);
     const { track, album } = found;
     const mode = track._coverOverride?.mode ?? 'inherit';
+    const cover = this.store.trackArtworkFile(track.id);
+    const url = mode === 'inherit' ? `/api/artwork/${album.id}` : `/api/track-info/cover/${track.id}`;
     return {
       trackId: track.id, albumId: album.id, revision: found.revision, fields: tags.fields,
-      artwork: { mode, canEmbed: tags.canEmbed, url: mode === 'inherit' ? this.document(album.id).album.coverUrl : `/api/track-info/cover/${track.id}?v=${track._embeddedCover?.version ?? track._coverOverride?.version ?? found.revision}` },
+      artwork: { mode, canEmbed: tags.canEmbed, url: cover ? `${url}?v=${cover.version}` : undefined },
       writable: tags.writable, readOnlyReason: tags.readOnlyReason,
       file: { name: path.basename(found.file), relativePath: track.relativePath, size: Number(found.stat.size), modifiedAt: new Date(Number(found.stat.mtimeMs)).toISOString(),
         format: track.format, duration: track.duration, sampleRate: track.sampleRate, bitsPerSample: track.bitsPerSample, bitrate: track.bitrate, numberOfChannels: track.numberOfChannels },
@@ -232,10 +236,15 @@ export class MusicMetadataEditor {
     let image;
     if (cover.mode === 'upload') image = imageFromDataUrl(cover.dataUrl);
     if (cover.mode === 'inherit') {
-      const source = this.store.artworkFile(found.album.id);
+      // An explicit write inherits the original folder image, not an old
+      // browsing cache. Never turn a missing embedded file into a removal.
+      const original = found.album._userInfo?.cover ?? found.album._defaultCover ?? found.album._cover;
+      const source = original && !original.embedded ? { ...original, allowedRoot: found.album._root } : this.store.artworkFile(found.album.id);
+      if (original && !source) throw fail('专辑封面缓存不可用，请先重新扫描。', 409);
       if (source) {
+        if (!isInside(source.allowedRoot, source.path)) throw fail('专辑封面已移出允许目录。', 403);
         const [realImage, allowed] = await Promise.all([fs.realpath(source.path), fs.realpath(source.allowedRoot)]);
-        if (!isInside(allowed, realImage)) throw fail('专辑封面已移出允许目录。', 403);
+        if (!isInside(allowed, realImage) || rootSourceKind(realImage) !== 'local') throw fail('专辑封面已移出允许的本地目录。', 403);
         const stat = await fs.stat(realImage);
         if (stat.size > 8 * 1024 * 1024) throw fail('专辑封面过大，不能写入歌曲。');
         image = checkedImage(await fs.readFile(realImage), source.mime);

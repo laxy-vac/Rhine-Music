@@ -1,7 +1,12 @@
 import { trUi, ui } from "./i18n.ts";
 import type { WaveQuality } from "./quality-motion";
+
+/** Zero keeps the original display-driven submission policy. */
+export const frameRateLimits = [0, 30, 60, 90, 120] as const;
+
 /** Rendering budgets and motion tiers; chosen structures and finishes stay separate. */
 export type RenderQuality = {
+  maxFps: (typeof frameRateLimits)[number];
   wave: WaveQuality;
   modelDetail: "low" | "medium" | "high";
   lighting: "basic" | "high" | "full";
@@ -19,6 +24,7 @@ export type RenderQuality = {
 
 export const qualityPresets = {
   performance: {
+    maxFps: 0,
     wave: "basic",
     modelDetail: "low",
     lighting: "basic",
@@ -34,6 +40,7 @@ export const qualityPresets = {
     anisotropy: 4,
   },
   original: {
+    maxFps: 0,
     wave: "reduced",
     modelDetail: "medium",
     lighting: "high",
@@ -49,6 +56,7 @@ export const qualityPresets = {
     anisotropy: 16,
   },
   high: {
+    maxFps: 0,
     wave: "full",
     modelDetail: "high",
     lighting: "high",
@@ -64,6 +72,7 @@ export const qualityPresets = {
     anisotropy: 16,
   },
   ultra: {
+    maxFps: 0,
     wave: "full",
     modelDetail: "high",
     lighting: "full",
@@ -114,6 +123,7 @@ export function normalizeQuality(
     ? base
     : { ...base, pixelRatio: 1, aoSamples: 0, depthOfField: 0 };
   return {
+    maxFps: member(v.maxFps, frameRateLimits, 0),
     wave: member(
       v.wave,
       ["off", "basic", "reduced", "full"] as const,
@@ -161,7 +171,8 @@ export function matchingPreset(
   return (
     (Object.keys(qualityPresets) as QualityPreset[]).find((key) =>
       Object.entries(qualityPresets[key]).every(
-        ([field, value]) => (independentMotion && field === "wave") || quality[field as keyof RenderQuality] === value,
+        ([field, value]) => field === "maxFps" || (independentMotion && field === "wave") ||
+          quality[field as keyof RenderQuality] === value,
       ),
     ) ?? "custom"
   );

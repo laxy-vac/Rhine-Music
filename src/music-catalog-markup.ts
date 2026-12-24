@@ -1,14 +1,12 @@
-import type { ArchiveRecord } from "./data";
 import type { MusicTrack } from "./music-types";
 import { musicApplication } from "./music-application-state";
 import { trUi } from "./i18n";
 import { availableMusicSorts, legacyCatalogOptions, musicGridPageSizes, type MusicViewSettings } from "./music-view-settings";
 import { musicCountLabel, musicInterfaceLabels, type MusicBrowseChoice, type MusicBrowseField } from "./music-interface-labels";
 import { getMusicGridPage } from "./music-grid-page";
+import { getMusicLayoutSlots } from "./music-catalog-shelves";
 import {
-  getMusicCatalogGroups,
   getMusicCatalogOptions,
-  getMusicDisplayEntries,
   getMusicEntryByKey,
   getMusicFocusedEntry,
   getMusicCatalogFilters,
@@ -61,12 +59,12 @@ function yearOf(entry: MusicDisplayEntry): number | undefined {
   return match ? Number(match[0]) : undefined;
 }
 
-function coverMarkup(record: ArchiveRecord, className: string) {
-  const album = record.album;
-  const alt = `${album?.artist || record.en || record.lead || ""} · ${album?.title || record.title || ""}`.trim();
-  return album?.coverUrl
-    ? `<img class="${className}" src="${escapeHtml(album.coverUrl)}" alt="${escapeHtml(alt)}" loading="lazy"/>`
-    : `<span class="${className} foobar-cover-placeholder" aria-hidden="true">RHINE LAB</span>`;
+function coverMarkup(entry: MusicDisplayEntry) {
+  const url = entry.track?.coverUrl?.trim() || albumOfEntry(entry)?.coverUrl?.trim();
+  const alt = `${artistOf(entry)} · ${titleOf(entry)}`.trim();
+  return url
+    ? `<img class="foobar-cover-image" src="${escapeHtml(url)}" alt="${escapeHtml(alt)}" loading="lazy"/>`
+    : `<span class="foobar-cover-image foobar-cover-placeholder" aria-hidden="true">RHINE LAB</span>`;
 }
 
 function albumCard(entry: MusicDisplayEntry, selectedEntryKey: string, groupName: string) {
@@ -76,7 +74,7 @@ function albumCard(entry: MusicDisplayEntry, selectedEntryKey: string, groupName
   const selected = entry.key === selectedEntryKey;
   const label = `${titleOf(entry)} · ${artistOf(entry)}`;
   return `<button type="button" class="foobar-grid-card foobar-album-item${selected ? " is-selected" : ""}" data-action="foobar-select" data-foobar-record="${entry.recordIndex}" data-foobar-entry="${escapeHtml(entry.key)}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" aria-pressed="${selected}">
-    <span class="foobar-album-cover">${coverMarkup(entry.record, "foobar-cover-image")}</span>
+    <span class="foobar-album-cover">${coverMarkup(entry)}</span>
     <span class="foobar-album-copy"><small>${escapeHtml(groupName)} · ARC-${String(entry.recordIndex + 1).padStart(4, "0")}</small><strong>${escapeHtml(titleOf(entry))}</strong><span>${escapeHtml(artistOf(entry))}${year ? ` · ${year}` : ""}</span><em>${escapeHtml(formats || entry.record.clearance || "")}</em></span>
   </button>`;
 }
@@ -93,33 +91,31 @@ function trackCard(entry: MusicDisplayEntry, selectedEntryKey: string, groupName
   const metadata = [track.format || track.codec, duration].filter(Boolean).join(" · ");
   const label = `${trackTitle(track)} · ${artistOf(entry)} · ${album?.title || "UNTITLED"} · ${trackLabel}`;
   return `<button type="button" class="foobar-grid-card foobar-album-item foobar-track-card${selected ? " is-selected" : ""}" data-action="foobar-select" data-foobar-record="${entry.recordIndex}" data-foobar-entry="${escapeHtml(entry.key)}" data-foobar-track="${escapeHtml(track.id)}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" aria-pressed="${selected}">
-    <span class="foobar-album-cover">${coverMarkup(entry.record, "foobar-cover-image")}</span>
+    <span class="foobar-album-cover">${coverMarkup(entry)}</span>
     <span class="foobar-album-copy"><small>${escapeHtml(groupName)} · ARC-${String(entry.recordIndex + 1).padStart(4, "0")} · ${trackLabel}</small><strong>${escapeHtml(trackTitle(track))}</strong><span>${escapeHtml(artistOf(entry))} · ${escapeHtml(album?.title || "UNTITLED")}${year ? ` · ${year}` : ""}</span><em>${escapeHtml(metadata)}</em></span>
   </button>`;
 }
 
-export function musicGridMarkup(selectedIndex: number, selectedEntryKey?: string): string {
+export function musicGridMarkup(selectedIndex: number, selectedEntryKey?: string, page = getMusicGridPage()): string {
   const view = getMusicCatalogOptions();
   const layout = legacyCatalogOptions(view).layout;
   const query = musicApplication.query;
-  const groups = getMusicCatalogGroups();
-  const page = getMusicGridPage();
-  const entriesByKey = new Map(getMusicDisplayEntries().map(entry => [entry.key, entry]));
-  const visibleKeys = new Set(groups.flatMap(group => group.entryKeys));
+  const slots = getMusicLayoutSlots("array");
   const requestedEntry = selectedEntryKey ? getMusicEntryByKey(selectedEntryKey) : undefined;
-  const currentEntry = requestedEntry && requestedEntry.recordIndex === selectedIndex && visibleKeys.has(requestedEntry.key)
+  const currentEntry = requestedEntry && requestedEntry.recordIndex === selectedIndex && slots.has(requestedEntry.key)
     ? requestedEntry
     : getMusicFocusedEntry(selectedIndex);
   const currentEntryKey = currentEntry?.key || "";
+  const currentGroup = slots.get(currentEntryKey)?.lane;
   const unit = musicCountLabel(view.show === "tracks" ? "track" : "album", page.total);
   const groupLabel = musicInterfaceLabels.browse.choices.group.find(choice => choice.value === view.group)?.label || musicInterfaceLabels.catalog.allGroup;
   const content = page.groups.map(({ group, index, entryKeys }) => {
-    const groupEntries = entryKeys.map(key => entriesByKey.get(key)).filter((entry): entry is MusicDisplayEntry => !!entry);
+    const groupEntries = entryKeys.map(getMusicEntryByKey).filter((entry): entry is MusicDisplayEntry => !!entry);
     const cards = groupEntries.map(entry => entry.track
       ? trackCard(entry, currentEntryKey, group.name)
       : albumCard(entry, currentEntryKey, group.name)).join("");
     if (!cards) return "";
-    return `<section class="foobar-catalog-group${group.entryKeys.includes(currentEntryKey) ? " is-current" : ""}" data-foobar-group="${escapeHtml(group.key)}" data-group-index="${index}" data-group-total="${group.entryKeys.length}"><h2><span class="foobar-group-label">${groupLabel} ${String(index + 1).padStart(2, "0")}</span><span class="foobar-group-name">${escapeHtml(group.name)}</span><span class="foobar-group-rule" aria-hidden="true"></span><small class="foobar-group-count">${group.entryKeys.length} ${musicCountLabel(view.show === "tracks" ? "track" : "album", group.entryKeys.length)}</small></h2><div class="foobar-catalog-items foobar-album-grid">${cards}</div></section>`;
+    return `<section class="foobar-catalog-group${index === currentGroup ? " is-current" : ""}" data-foobar-group="${escapeHtml(group.key)}" data-group-index="${index}" data-group-total="${group.entryKeys.length}"><h2><span class="foobar-group-label">${groupLabel} ${String(index + 1).padStart(2, "0")}</span><span class="foobar-group-name">${escapeHtml(group.name)}</span><span class="foobar-group-rule" aria-hidden="true"></span><small class="foobar-group-count">${group.entryKeys.length} ${musicCountLabel(view.show === "tracks" ? "track" : "album", group.entryKeys.length)}</small></h2><div class="foobar-catalog-items foobar-album-grid">${cards}</div></section>`;
   }).join("");
   const count = page.total;
   const previousPage = Math.max(0, page.pageIndex - 1), nextPage = Math.min(page.pageCount - 1, page.pageIndex + 1);

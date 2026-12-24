@@ -479,19 +479,48 @@
 }
 .music-bottomline {
   position: absolute;
-  bottom: 13px;
+  /* Shared dock inset includes its measured border box, even when it wraps. */
+  bottom: var(--workspace-bottom, 13px);
   left: 42px;
   right: 42px;
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
   z-index: 3;
-  font-size: 8px;
-  letter-spacing: 1.1px;
-  color: var(--muted);
+  pointer-events: none;
+  font-size: 9px;
+  line-height: 12px;
+  letter-spacing: .08em;
+  font-variant-numeric: tabular-nums;
+  color: var(--panel-secondary, var(--muted));
+  text-shadow: 0 0 3px var(--page-bg);
+}
+.music-bottomline #collection-line {
+  flex: none;
+  max-width: 100%;
+}
+.music-bottomline #runtime-info {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .music-bottomline i {
   font-style: normal;
-  margin: 0 8px;
+  margin: 0 5px;
+}
+@media (min-width: 721px) and (max-height: 760px) {
+  /* The short-window album panel reaches below the navigation rail. */
+  .music-app[data-album-panel="true"] .music-bottomline {
+    right: calc(31.366667% + 24px);
+  }
+}
+@media (min-width: 721px) and (max-width: 1100px) and (max-height: 760px),
+       (min-width: 700px) and (max-width: 720px) and (max-height: 560px) {
+  .music-app[data-album-panel="true"] .music-bottomline {
+    right: calc(43% + 24px);
+  }
 }
 .music-detail {
   --detail-content-top: 170px;
@@ -1549,7 +1578,7 @@
   .music-bottomline {
     left: 27px;
     right: 27px;
-    font-size: 7px;
+    letter-spacing: .04em;
   }
   .music-player {
     padding: 15px 20px;
@@ -1738,10 +1767,8 @@
     display: none;
   }
   .music-bottomline {
-    bottom: 13px;
     left: 23px;
     right: 23px;
-    font-size: 6px;
   }
   .music-player {
     height: 116px;

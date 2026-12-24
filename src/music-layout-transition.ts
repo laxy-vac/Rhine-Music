@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { ArchiveCell } from "./archive-loop";
+import { MUSIC_ARRAY_VIEW } from "./music-display-layout.ts";
 import { deploymentStep as ease, shelfAssemblySlot, type ShelfSlotFrame } from "./music-shelf-deployment.ts";
 
 export type GeometryPose = { position: THREE.Vector3; rotation: THREE.Quaternion; scale: THREE.Vector3 };
@@ -14,6 +15,20 @@ export const musicGeometryPose = (matrix: THREE.Matrix4): GeometryPose => {
 };
 
 export { MusicLayoutTransition } from "./music-layout-flight.ts";
+
+export const MUSIC_MATRIX_GROUND = -4.63;
+
+/** Keep the signed wave, including its trough, but ease into the physical floor.
+ * Allow for the ripple pitch (0.024 × the half-row height difference) at the
+ * deepest corner of this model. The flat and unmodified parts meet at C1. */
+export function musicMatrixHeight(height: number, bounds: { min: readonly number[]; max: readonly number[] }) {
+  const y = bounds.min[1], z = Math.max(Math.abs(bounds.min[2]), Math.abs(bounds.max[2]));
+  const limit = MUSIC_MATRIX_GROUND - MUSIC_ARRAY_VIEW.floorY - y + .02 + .05 * z + .00125 * Math.abs(y);
+  const knee = .08;
+  if (height >= limit + knee) return height;
+  const d = Math.max(0, height - limit + knee);
+  return limit + d * d / (4 * knee);
+}
 
 export function shelfEntryFrame(time: number) {
   // Each component already has its own eased travel. A second eased clock

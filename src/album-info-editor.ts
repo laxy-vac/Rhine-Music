@@ -1,6 +1,7 @@
 import { trUi, ui } from "./i18n";
 import { enhanceSettingsSelectControls } from "./settings-select-controls";
 import type { MusicAlbum, MusicLibrary } from "./music-types";
+import { isEditableAlbum } from "./music-source.mjs";
 import type {
   AlbumInfoCandidate,
   AlbumInfoDocument,
@@ -966,7 +967,7 @@ export function setupAlbumInfoEditor(
     setAlbumFooterStatus(trUi("正在保存专辑资料…"));
     const sourceCandidateId = albumDescriptionSourceCandidateId;
     try {
-      const library = await callbacks.request<MusicLibrary>("/api/album-info/save", {
+      const library = await callbacks.request<MusicLibrary>("/api/album-info/save?view=browse", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1477,7 +1478,7 @@ export function setupAlbumInfoEditor(
     albumDialog.inert = true;
     setTrackFooterStatus(trUi("正在保存歌曲标签…"));
     try {
-      const library = await callbacks.request<MusicLibrary>("/api/track-info/save", {
+      const library = await callbacks.request<MusicLibrary>("/api/track-info/save?view=browse", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -1713,7 +1714,7 @@ export function setupAlbumInfoEditor(
   window?.addEventListener("keydown", onWindowKeyDown, true);
 
   function open(targetAlbum: MusicAlbum): void {
-    if (disposed) return;
+    if (disposed || !isEditableAlbum(targetAlbum)) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const doOpen = () => beginAlbumOpen(targetAlbum, opener);
     if (albumOpen || trackOpen) requestCloseAll(doOpen);
@@ -2122,7 +2123,7 @@ export function setupAlbumInfoEditor(
       setOperationBusy(true);
       setApplyStatus(trUi("正在保存设置并启动全局查询…"));
       try {
-        const library = await callbacks.request<MusicLibrary>("/api/album-info/apply-global", {
+        const library = await callbacks.request<MusicLibrary>("/api/album-info/apply-global?view=browse", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ settings: snapshot, overwriteManual }),

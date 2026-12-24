@@ -1,6 +1,7 @@
-import { ClampToEdgeWrapping, HalfFloatType, LinearFilter, RedFormat, RGBAFormat,
-  type Camera, type Matrix4, type PerspectiveCamera, type WebGLRenderer } from "three";
+import { ClampToEdgeWrapping, FrontSide, HalfFloatType, LinearFilter, RedFormat, RGBAFormat, Vector4, VSMShadowMap,
+  type Camera, type InstancedMesh, type Matrix4, type PerspectiveCamera, type WebGLRenderer } from "three";
 import { SSAOPass } from "three/addons/postprocessing/SSAOPass.js";
+import { auxiliaryDepthGap, renderAuxiliaryGeometry } from "./music-auxiliary-geometry.ts";
 
 const sampleProjection = /vec4 samplePointNDC = cameraProjectionMatrix \* vec4\( samplePoint, 1\.0 \);[^\n]*\n\s*samplePointNDC \/= samplePointNDC\.w;/;
 
@@ -14,6 +15,52 @@ export function supportsSparseSSAOProjection(camera: Camera, projection: Matrix4
     Number.isFinite(m[8]) && Number.isFinite(m[9]);
 }
 
+// Spatial, not temporal: every 2x2 footprint visits all 64 entries in Three's
+// radially ordered kernel. Each pixel keeps its own depth, normal and coverage,
+// including thin edges and the moving ARRAY dissolve. No half-res depth resolve.
+const interleavedKernel = /* glsl */ `
+  // The ARRAY Bayer mask uses the low bits for its four coverage quartiles.
+  // Cross the next bits so even a 25%-visible row visits every phase.
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  ivec2 parity = (pixel ^ (pixel.yx >> 1)) & ivec2(1);
+  #if MUSIC_AO_PHASES == 4
+    int phase = parity.x + 2 * parity.y;
+  #else
+    int phase = parity.x ^ parity.y;
+  #endif
+  // Project offsets about the current UV. For clip.w = -z, the numerator
+  // of deltaUV is linear in the kernel vector, even with a shifted frustum.
+  // Transform the three basis vectors once instead of projecting every tap.
+  mat3 projectKernel = mat3(
+    vec3(0.5 * musicProjection.x, 0.0, 0.0),
+    vec3(0.0, 0.5 * musicProjection.y, 0.0),
+    vec3(vUv - 0.5 + 0.5 * musicProjection.zw, 1.0)
+  ) * (kernelMatrix * kernelRadius);
+  vec2 limits = vec2(minDistance, maxDistance) * (cameraFar - cameraNear);
+  for (int i = 0; i < KERNEL_SIZE; i += MUSIC_AO_PHASES) {
+    vec3 offset = projectKernel * kernel[i + phase];
+    float distanceToSample = -viewZ - offset.z;
+    vec2 uv = vUv + offset.xy / distanceToSample;
+    float delta = distanceToSample + getViewZ(textureLod(tDepth, uv, 0.0).x);
+    occlusion += float(delta > limits.x && delta < limits.y);
+  }
+  occlusion *= float(MUSIC_AO_PHASES) / float(KERNEL_SIZE);
+`;
+
+function withInterleavedKernel(shader: string): string {
+  const start = shader.indexOf("for ( int i = 0; i < KERNEL_SIZE; i ++ ) {");
+  const end = shader.indexOf("gl_FragColor = vec4( vec3( 1.0 - occlusion ), 1.0 );", start);
+  if (start < 0 || end < 0 || !shader.includes("mat3 kernelMatrix = mat3( tangent, bitangent, viewNormal );") ||
+      !shader.includes("float delta = sampleDepth - realDepth;")) return shader;
+  return `uniform vec4 musicProjection;\n${shader.slice(0, start)}
+#if MUSIC_AO_PHASES > 1
+${interleavedKernel}
+#else
+${shader.slice(start, end)}
+#endif
+${shader.slice(end)}`;
+}
+
 // The 5x5 box filter is separable. At +/-1.5 texels a linear lookup averages
 // the two adjacent taps. The outer product of [2,1,2] retains all 25 weights,
 // including the repeated edge texels under CLAMP_TO_EDGE.
@@ -22,19 +69,35 @@ uniform sampler2D tDiffuse;
 uniform vec2 resolution;
 varying vec2 vUv;
 void main() {
-  vec2 h = vec2(1.5) / resolution;
+  #if MUSIC_AO_PHASES > 1
+    // [1,2,2,2,1]/8 gives the odd and even phases equal mass. A plain
+    // 5-wide box overweights the centre phase and leaves a moving grid.
+    vec2 h = vec2(4.0 / 3.0) / resolution;
+  #else
+    vec2 h = vec2(1.5) / resolution;
+  #endif
   vec2 d = vec2(h.x, -h.y);
   float corners = texture2D(tDiffuse, vUv - h).r + texture2D(tDiffuse, vUv + h).r
                 + texture2D(tDiffuse, vUv - d).r + texture2D(tDiffuse, vUv + d).r;
   float edges = texture2D(tDiffuse, vUv - vec2(h.x, 0.0)).r + texture2D(tDiffuse, vUv + vec2(h.x, 0.0)).r
               + texture2D(tDiffuse, vUv - vec2(0.0, h.y)).r + texture2D(tDiffuse, vUv + vec2(0.0, h.y)).r;
-  float ao = (4.0 * corners + 2.0 * edges + texture2D(tDiffuse, vUv).r) / 25.0;
+  #if MUSIC_AO_PHASES > 1
+    float ao = (9.0 * corners + 6.0 * edges + 4.0 * texture2D(tDiffuse, vUv).r) / 64.0;
+  #else
+    float ao = (4.0 * corners + 2.0 * edges + texture2D(tDiffuse, vUv).r) / 25.0;
+  #endif
   gl_FragColor = vec4(vec3(ao), 1.0);
 }`;
 
 /** Keep Three's depth reconstruction, sample kernel and output blending. */
 export class MusicSSAOPass extends SSAOPass {
+  adaptiveSampling = false;
+  auxiliaryShells?: () => readonly InstancedMesh[];
+  auxiliaryGeometryEnabled = true;
+  auxiliaryTrianglesSaved = 0;
   private readonly sparseShader: boolean;
+  private readonly interleavedShader: boolean;
+  private readonly projection = new Vector4();
   private sparseProjection: boolean | undefined;
   private intermediatesReady = false;
   private readonly scalarCopy = { value: true };
@@ -55,7 +118,10 @@ ${matched}
     this.sparseShader = optimized !== original;
     // An upstream shader change must preserve rendering rather than patching a
     // different expression.
-    if (this.sparseShader) this.ssaoMaterial.fragmentShader = optimized;
+    const interleaved = this.sparseShader ? withInterleavedKernel(optimized) : optimized;
+    this.interleavedShader = interleaved !== optimized;
+    if (this.interleavedShader) this.ssaoMaterial.uniforms.musicProjection = { value: this.projection };
+    if (this.sparseShader) this.ssaoMaterial.fragmentShader = interleaved;
     this.selectProjection();
   }
 
@@ -65,7 +131,40 @@ ${matched}
     if (!this.intermediatesReady) this.prepareIntermediates(args[0]);
     this.scalarCopy.value = this.output !== SSAOPass.OUTPUT.Normal;
     this.selectProjection();
-    super.render(...args);
+    this.selectSampling();
+    this.auxiliaryTrianglesSaved = 0;
+    const camera = this.camera as PerspectiveCamera;
+    if (this.auxiliaryGeometryEnabled && this.auxiliaryShells && this.output === SSAOPass.OUTPUT.Default &&
+        this.kernelRadius + auxiliaryDepthGap < this.minDistance * (camera.far - camera.near) &&
+        args[0].shadowMap?.type !== VSMShadowMap &&
+        !args[4] && !args[0].clippingPlanes?.length && !args[0].xr?.isPresenting && this.normalMaterial.side === FrontSide &&
+        this.normalMaterial.depthWrite && this.normalMaterial.depthTest && !this.normalMaterial.clippingPlanes?.length) {
+      this.auxiliaryTrianglesSaved = renderAuxiliaryGeometry(this.scene, this.camera, this.auxiliaryShells(), () => super.render(...args));
+    } else super.render(...args);
+  }
+
+  private selectSampling(): void {
+    if (!this.interleavedShader) return;
+    const material = this.ssaoMaterial;
+    const camera = this.camera as PerspectiveCamera;
+    const m = camera.projectionMatrix.elements;
+    const size = material.defines.KERNEL_SIZE;
+    let phases = 1;
+    if (this.adaptiveSampling && this.usesSparseProjection && this.output === SSAOPass.OUTPUT.Default &&
+        this.blurMaterial.fragmentShader === pairedBlur && (size === 64 || size === 32) &&
+        material.defines.PERSPECTIVE_CAMERA === 1 && camera.near === material.uniforms.cameraNear.value &&
+        camera.far === material.uniforms.cameraFar.value && supportsSparseSSAOProjection(camera) &&
+        m[2] === 0 && m[6] === 0 && Number.isFinite(camera.far)) {
+      // The camera animates after SSAOPass.setSize's projection snapshot.
+      // Keep the snapshot intact for the stock and diagnostic paths.
+      this.projection.set(m[0], m[5], m[8], m[9]);
+      phases = size / 16;
+    }
+    if (material.defines.MUSIC_AO_PHASES === phases) return;
+    for (const pass of [material, this.blurMaterial]) {
+      pass.defines.MUSIC_AO_PHASES = phases;
+      pass.needsUpdate = true;
+    }
   }
 
   private prepareIntermediates(renderer: WebGLRenderer): void {
@@ -80,6 +179,7 @@ ${matched}
         !blur.fragmentShader.includes("texture2D( tDiffuse, vUv + offset ).r")) return;
 
     blur.fragmentShader = pairedBlur;
+    blur.defines.MUSIC_AO_PHASES = 1;
     blur.needsUpdate = true;
     // Only these two fullscreen intermediates are scalar. The normal target
     // and its depth texture are still required by the geometry and bokeh passes.

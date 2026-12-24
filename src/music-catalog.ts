@@ -357,14 +357,13 @@ function rebuildCatalog(source: ArchiveRecord[]) {
   cachedVersion = musicApplication.catalogRevision;
   if (clearedCatalogState?.source !== source || clearedCatalogState.version !== musicApplication.catalogRevision) displayVersion++;
   clearedCatalogState = undefined;
-  visibleEntries = new Set(cachedGroups.flatMap(group => group.entryKeys.flatMap(key => {
-    const entry = entriesByKey.get(key);
-    return entry ? [entry.index] : [];
-  })));
+  visibleEntries = new Set();
   firstVisibleByRecord = new Map();
-  for (const index of visibleEntries) {
-    const entry = entries[index];
-    if (entry && !firstVisibleByRecord.has(entry.recordIndex)) firstVisibleByRecord.set(entry.recordIndex, entry);
+  for (const group of cachedGroups) for (const key of group.entryKeys) {
+    const entry = entriesByKey.get(key);
+    if (!entry) continue;
+    visibleEntries.add(entry.index);
+    if (!firstVisibleByRecord.has(entry.recordIndex)) firstVisibleByRecord.set(entry.recordIndex, entry);
   }
 }
 
@@ -428,16 +427,6 @@ export function getMusicCatalogFingerprint() {
 
 /** Canonical album indexes for existing album-level flows, deduplicated in catalog order. */
 export function getMusicCatalogRecords(): number[] {
-  const seen = new Set<number>();
-  const result: number[] = [];
-  for (const group of ensureCatalog()) {
-    for (const key of group.entryKeys) {
-      const recordIndex = entriesByKey.get(key)?.recordIndex;
-      if (recordIndex !== undefined && !seen.has(recordIndex)) {
-        seen.add(recordIndex);
-        result.push(recordIndex);
-      }
-    }
-  }
-  return result;
+  ensureCatalog();
+  return Array.from(firstVisibleByRecord.keys());
 }

@@ -312,14 +312,12 @@
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-.playback-seek,
-.playback-volume-slider {
+.playback-seek {
   position: relative;
   min-width: 0;
   height: 44px;
 }
-.playback-rail,
-.playback-volume-rail {
+.playback-rail {
   position: absolute;
   top: 21px;
   left: 7px;
@@ -498,14 +496,6 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   text-align: right;
-}
-.playback-volume-rail::after {
-  content: "";
-  display: block;
-  height: 100%;
-  background: color-mix(in srgb, var(--ink) 65%, transparent);
-  transform-origin: left center;
-  transform: scaleX(var(--playback-volume, 0.65));
 }
 .playback-queue {
   color: var(--muted);

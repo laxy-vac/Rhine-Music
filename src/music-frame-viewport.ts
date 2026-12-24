@@ -1,25 +1,19 @@
 type Viewport = { width: number; height: number; compact: boolean };
 
-/** One synchronous frame's measurements, captured before selection DOM writes. */
+/** Camera framing uses the CSS size of the last renderer resize, not the
+ * layout of the currently animating text above it. Never cache a hidden box. */
 export class MusicFrameViewport {
   enabled = true;
   private current?: Viewport;
+  private owner?: HTMLElement;
 
-  prepare(container: HTMLElement): void {
-    this.clear();
-    if (!this.enabled) return;
-    const value = this.measure(container);
-    this.current = value;
-    queueMicrotask(() => { if (this.current === value) this.clear(); });
+  resize(container: HTMLElement, width: number, height: number, compact: boolean): void {
+    this.owner = container;
+    this.current = width > 0 && height > 0 ? { width, height, compact } : undefined;
   }
 
   read(container: HTMLElement): Viewport {
-    return this.enabled && this.current ? this.current : this.measure(container);
-  }
-
-  clear(): void { this.current = undefined; }
-
-  private measure(container: HTMLElement): Viewport {
+    if (this.enabled && this.current && this.owner === container) return this.current;
     return { width: container.clientWidth, height: container.clientHeight,
       compact: container.closest<HTMLElement>("[data-layout]")?.dataset.layout === "compact" };
   }

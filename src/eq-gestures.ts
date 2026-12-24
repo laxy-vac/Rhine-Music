@@ -16,6 +16,34 @@ export function selectedBand(bands: EqBand[], previous?: number) {
   return bands.reduce((best, band, i) => distance(band) < distance(bands[best]) ? i : best, 0);
 }
 
+// Graphic bands run left to right, parametric bands top to bottom. Keep the
+// other arrow pair usable as well, including when the bank is off screen.
+export function bandDestination(mode: EqMode, index: number, count: number, key: string) {
+  if (!count) return;
+  const forward = mode === "parametric" ? 1 : -1;
+  const last = count - 1;
+  let step: number;
+  switch (key) {
+    case "Home": return 0;
+    case "End": return last;
+    case "ArrowLeft": step = -1; break;
+    case "ArrowRight": step = 1; break;
+    case "ArrowDown": step = forward; break;
+    case "ArrowUp": step = -forward; break;
+    case "PageDown": step = forward * 10; break;
+    case "PageUp": step = -forward * 10; break;
+    default: return;
+  }
+  return Math.max(0, Math.min(last, index + step));
+}
+
+// Index marks under the three readouts follow the same scales as scrubbing.
+export function fieldPosition(field: BandField, value: number) {
+  const { min, max } = limits[field];
+  const boundedValue = Math.max(min, Math.min(max, value));
+  return field === "gain" ? (boundedValue - min) / (max - min) : Math.log(boundedValue / min) / Math.log(max / min);
+}
+
 function bounded(field: BandField, value: number) {
   const { min, max, digits } = limits[field];
   return Number(Math.min(max, Math.max(min, value)).toFixed(digits));
@@ -37,7 +65,7 @@ export function dbScale(peak: number) {
 export function plotBounds(width: number, height: number, bands: EqBand[], preamp: number) {
   const peak = bands.reduce((max, band) => Math.max(max, Math.abs(preamp + (band.type >= 2 ? band.gain : 0))), Math.abs(preamp));
   return {
-    width, height, left: 38, right: width - 20, top: 15, bottom: height - 26,
+    width, height, left: 38, right: width - 33, top: 26, bottom: height - 26,
     minHz: bands.some(band => band.frequency < 20) ? 10 : 20,
     maxHz: bands.some(band => band.frequency > 20000) ? 96000 : 20000,
     db: dbScale(peak),

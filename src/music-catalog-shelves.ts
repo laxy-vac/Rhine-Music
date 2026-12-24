@@ -1,11 +1,12 @@
 import { records, type ArchiveRecord } from "./data";
 import { registerRenderCacheClear } from "./render-resource-cache";
-import { MUSIC_SHELF_VIEW } from "./music-display-layout";
+import { MUSIC_ARRAY_VIEW, MUSIC_SHELF_VIEW } from "./music-display-layout";
+import type { CanonicalSlot } from "./music-layout-transition";
+import { rememberLayoutColumns } from "./music-layout-addresses";
 import {
   getMusicCatalogGroups,
   getMusicCatalogOptions,
   getMusicCatalogVersion,
-  getMusicDisplayEntries,
   getMusicEntryByKey,
   getMusicFocusedEntry,
   type MusicCatalogGroup,
@@ -33,10 +34,9 @@ const SHELF_SLOTS = MUSIC_SHELF_VIEW.slots;
 type ShelfCache = {
   source: ArchiveRecord[];
   catalogVersion: number;
-  groups: MusicCatalogGroup[];
   shelves: MusicCatalogShelf[];
-  locations: Map<string, MusicEntryLocation>;
-  groupPositions: Map<string, { group: MusicCatalogGroup; slot: number }>;
+  origins: { group: MusicCatalogGroup; offset: number }[];
+  slots: Map<string, CanonicalSlot>;
 };
 
 let cachedSource: ArchiveRecord[] | undefined;
@@ -52,40 +52,44 @@ registerRenderCacheClear(() => {
 function rebuildShelves(source: ArchiveRecord[], catalogVersion: number, layout: MusicLayout): ShelfCache {
   const groups = getMusicCatalogGroups();
   const shelves: MusicCatalogShelf[] = [];
+  const origins: ShelfCache["origins"] = [];
   for (const group of groups) {
     if (layout === "shelf") {
       for (let offset = 0, chunk = 0; offset < group.entryKeys.length; offset += SHELF_SLOTS, chunk += 1) {
         const entryKeys = group.entryKeys.slice(offset, offset + SHELF_SLOTS);
+        origins.push({ group, offset });
         shelves.push({ id: `${group.key}:shelf:${chunk}`, groupKey: group.key, name: group.name,
           names: [group.name], entryKeys });
       }
     } else {
+      origins.push({ group, offset: 0 });
       shelves.push({ id: `${group.key}:group`, groupKey: group.key, name: group.name,
-        names: [group.name], entryKeys: [...group.entryKeys] });
+        names: [group.name], entryKeys: group.entryKeys });
     }
   }
 
-  const locations = new Map<string, MusicEntryLocation>();
-  const groupPositions: ShelfCache["groupPositions"] = new Map();
-  groups.forEach(group => group.entryKeys.forEach((key, slot) => groupPositions.set(key, { group, slot })));
-  const entryKeys = new Set(getMusicDisplayEntries().map(entry => entry.key));
-  shelves.forEach((shelf, shelfIndex) => {
-    shelf.entryKeys.forEach((key, slot) => {
-      if (entryKeys.has(key) && !locations.has(key))
-        locations.set(key, { shelf: shelfIndex, slot });
-    });
-  });
-  return { source, catalogVersion, groups, shelves, locations, groupPositions };
+  // One immutable address per entry serves navigation, animation and picking.
+  // The logical group position differs only by the continuation shelf offset.
+  const slots = new Map<string, CanonicalSlot>();
+  let order = 0;
+  shelves.forEach((shelf, lane) => shelf.entryKeys.forEach((key, i) => {
+    if (!slots.has(key)) slots.set(key, { lane, row: MUSIC_ARRAY_VIEW.firstRow + i, order });
+    order++;
+  }));
+  rememberLayoutColumns(slots, shelves, MUSIC_ARRAY_VIEW.firstRow);
+  return { source, catalogVersion, shelves, origins, slots };
 }
 
 function ensureShelfCache(layout = getMusicCatalogOptions().layout): ShelfCache {
   const catalogVersion = getMusicCatalogVersion();
-  if (cachedSource !== records) {
-    rememberedShelfSlots.clear();
-  }
+  if (layout === "grid") layout = "array";
+  if (cachedSource !== records) rememberedShelfSlots.clear();
   cachedSource = records;
   let cache = cachedByLayout.get(layout);
   if (!cache || cache.source !== records || cache.catalogVersion !== catalogVersion) {
+    // Do not leave the other projection retaining an obsolete library.
+    for (const [key, old] of cachedByLayout) if (old.catalogVersion !== catalogVersion || old.source !== records)
+      cachedByLayout.delete(key);
     cache = rebuildShelves(records, catalogVersion, layout);
     cachedByLayout.set(layout, cache);
   }
@@ -96,18 +100,46 @@ export function getMusicCatalogShelves(layout?: MusicLayout): readonly MusicCata
   return ensureShelfCache(layout).shelves;
 }
 
-export function getMusicGroupPosition(key: string) {
-  return ensureShelfCache().groupPositions.get(key);
+export function getMusicLayoutSlots(layout: MusicLayout): ReadonlyMap<string, CanonicalSlot> {
+  return ensureShelfCache(layout).slots;
 }
 
-const rulerItems = new WeakMap<MusicCatalogGroup, { index: number; id: string; title: string }[]>();
-export function getMusicRulerItems(group: MusicCatalogGroup) {
+function groupPosition(cache: ShelfCache, key: string) {
+  const location = cache.slots.get(key);
+  if (!location) return;
+  const { group, offset } = cache.origins[location.lane];
+  return { group, slot: offset + location.row - MUSIC_ARRAY_VIEW.firstRow };
+}
+
+export function getMusicGroupPosition(key: string) {
+  return groupPosition(ensureShelfCache(), key);
+}
+
+export interface MusicRulerItems {
+  readonly key: string;
+  readonly length: number;
+  at(row: number): { index: number; title: string } | undefined;
+}
+
+const emptyRuler: MusicRulerItems = { key: "", length: 0, at: () => undefined };
+const rulerItems = new WeakMap<MusicCatalogGroup, MusicRulerItems>();
+
+/** A 12-tick ruler should not allocate and serialize a 50,000-track group.
+ * Both projections share the logical order for a given catalog revision. */
+export function getMusicRulerItems(group?: MusicCatalogGroup): MusicRulerItems {
+  if (!group) return emptyRuler;
   let items = rulerItems.get(group);
   if (!items) {
-    items = group.entryKeys.map(id => {
-      const entry = getMusicEntryByKey(id)!;
-      return { index: entry.index, id, title: entry.record.title };
-    });
+    const keys = group.entryKeys;
+    items = {
+      key: `${getMusicCatalogVersion()}:${group.key}`,
+      length: keys.length,
+      at(row) {
+        const id = keys[row];
+        const entry = id === undefined ? undefined : getMusicEntryByKey(id);
+        return entry && { index: entry.index, title: entry.record.title };
+      },
+    };
     rulerItems.set(group, items);
   }
   return items;
@@ -115,14 +147,17 @@ export function getMusicRulerItems(group: MusicCatalogGroup) {
 
 /** Unlike navigation, prefetch must not change the remembered row of a shelf. */
 export function peekMusicEntryLocation(key: string) {
-  return ensureShelfCache().locations.get(key);
+  const position = ensureShelfCache().slots.get(key);
+  if (position) return { shelf: position.lane, slot: position.row - MUSIC_ARRAY_VIEW.firstRow };
 }
 
 export function getMusicEntryLocation(key: string, layout?: MusicLayout): MusicEntryLocation | null {
   const cache = ensureShelfCache(layout);
-  const location = cache.locations.get(key) ?? null;
-  if (location) rememberedShelfSlots.set(cache.shelves[location.shelf].id, location.slot);
-  return location ? { ...location } : null;
+  const position = cache.slots.get(key);
+  if (!position) return null;
+  const slot = position.row - MUSIC_ARRAY_VIEW.firstRow;
+  rememberedShelfSlots.set(cache.shelves[position.lane].id, slot);
+  return { shelf: position.lane, slot };
 }
 
 /** Compatibility lookup for album-level callers; TRACKS resolves through the focused entry. */
@@ -140,15 +175,14 @@ export function navigateMusicEntry(
   const entry = getMusicFocusedEntry(recordIndex);
   const layout = getMusicCatalogOptions().layout;
   const cache = ensureShelfCache(layout);
-  const position = entry ? cache.groupPositions.get(entry.key) : undefined;
+  const position = entry ? groupPosition(cache, entry.key) : undefined;
   const step = Math.trunc(direction);
   if (!entry || !position || !step) return undefined;
   const { group: currentGroup, slot: currentSlot } = position;
   const wraps = layout === "array";
   if (axis === "lane") {
-    const location = cache.locations.get(entry.key);
+    const location = getMusicEntryLocation(entry.key, layout);
     if (!location) return undefined;
-    rememberedShelfSlots.set(cache.shelves[location.shelf].id, location.slot);
     const targetShelf = wraps ? wrapIndex(location.shelf + step, cache.shelves.length) : location.shelf + step;
     const shelf = cache.shelves[targetShelf];
     if (!shelf?.entryKeys.length) return undefined;

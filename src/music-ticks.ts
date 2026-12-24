@@ -1,5 +1,6 @@
-import { trUi, ui } from "./i18n";
-type MusicTickItem = { index: number; title: string };
+import { trUi } from "./i18n";
+import type { MusicRulerItems } from "./music-catalog-shelves";
+import type { ArchiveNavigation } from "./archive-loop";
 
 /** Persistent slots morph independently; one shared indicator carries selection. */
 export function setupMusicTicks(host: HTMLElement) {
@@ -69,21 +70,20 @@ export function setupMusicTicks(host: HTMLElement) {
   reducedQuery.addEventListener("change", applyReduced);
 
   return {
-    update(items: MusicTickItem[], selected: number, reduceMotion: boolean) {
+    update(items: MusicRulerItems, selected: number, reduceMotion: boolean, _navigation?: ArchiveNavigation, knownRow = 0) {
       if (disposed) return;
       reduced = reduceMotion;
       applyReduced();
       const instant = reduced || reducedQuery.matches;
       const first = !populated;
       if (first) host.dataset.reduced = "true";
-      const selectedSlot = Math.max(0, items.findIndex((item) => item.index === selected));
-      const itemKey = items.map((item) => item.index).join(",");
+      const selectedSlot = Math.max(0, knownRow);
+      const itemKey = items.key;
       const groupChanged = populated && itemKey !== previousItems;
       // Recenter only when entering a genre or crossing the twelve-slot window.
       if (itemKey !== previousItems || selectedSlot < windowStart || selectedSlot >= windowStart + slots.length)
         windowStart = Math.max(0, Math.min(selectedSlot - 5, items.length - slots.length));
       previousItems = itemKey;
-      const visible = items.slice(windowStart, windowStart + slots.length);
       const focused = document.activeElement;
       const style = getComputedStyle(host);
       const rest = style.getPropertyValue("--tick-rest").trim() || "10px";
@@ -91,7 +91,7 @@ export function setupMusicTicks(host: HTMLElement) {
       const contracted = `${restHeight * 0.6}px`;
       activeButton = undefined;
       slots.forEach((button, slot) => {
-        const item = visible[slot];
+        const item = items.at(windowStart + slot);
         const active = item?.index === selected;
         const delay = groupChanged && !instant ? slot * 24 : 0;
         button.style.setProperty("--tick-delay", `${delay}ms`);
@@ -104,7 +104,7 @@ export function setupMusicTicks(host: HTMLElement) {
         button.setAttribute("aria-pressed", String(active));
         if (item) {
           button.dataset.select = String(item.index);
-          button.setAttribute("aria-label", ui`选择专辑 ${item.title}`);
+          button.setAttribute("aria-label", `${host.getAttribute("aria-label")} ${item.title}`);
           button.title = item.title;
           if (active) activeButton = button;
         } else {

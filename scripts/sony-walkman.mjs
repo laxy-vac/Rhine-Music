@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { availableParallelism } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
 import { readAudioMetadata } from './read-audio-metadata.mjs'
+import { boundedSource, readSource } from './music-source-file.mjs'
 import manifest from './sony-walkman/assets.json' with { type: 'json' }
 
 const PROJECT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -39,14 +40,7 @@ export function sonyPlaybackPlan(settings,format) {
     ...(bypassed.length?{message:`${bypassed.map(name=>names[name]).join('、')} 原版组件不支持此音源参数，已旁路；保留原采样率${Number.isFinite(rate)&&rate>0?` ${rate/1000} kHz`:''}。`}:{})};
 }
 
-export async function boundedSource(descriptor) {
-  const [source, root] = await Promise.all([fs.realpath(descriptor.path), fs.realpath(descriptor.allowedRoot)])
-  const relative = path.relative(root, source)
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw fail('文件已移出配置的音乐目录', 403)
-  const stat = await fs.stat(source)
-  if (!stat.isFile()) throw fail('音乐文件不存在', 404)
-  return { source, signature: `${source}:${stat.size}:${stat.mtimeMs}` }
-}
+export { boundedSource }
 
 export class SonyWalkman {
   constructor({ dataDir, store, assetsDir = process.env.SONY_WALKMAN_ASSETS ?? path.join(PROJECT, 'vendor/sony-walkman'),
@@ -154,29 +148,32 @@ export class SonyWalkman {
       ...(job.state === 'ready' ? { audioUrl: `/api/sony/audio/${job.id}`, sampleRate: job.result.sampleRate,
         duration: job.result.duration+offset, positionOffset:offset, pcmSha256: job.result.pcmSha256, peak: job.result.peak } : {}) }
   }
-  async prepare(trackId, value, { streaming = true, parallel = true, dsdToPcm = false, startPosition = 0 } = {}) {
+  async prepare(trackId, value, { streaming = true, parallel = true, dsdToPcm = false, startPosition = 0, isCurrent, signal } = {}) {
     if (typeof streaming !== 'boolean' || typeof parallel !== 'boolean' || typeof dsdToPcm !== 'boolean') throw fail('无效的 Sony 运行设置')
-    if (this.closed) throw fail('本地服务正在关闭', 503)
+    const checkIntent = () => {
+      if (this.closed) throw fail('本地服务正在关闭', 503)
+      if (signal?.aborted || (isCurrent && !isCurrent())) throw fail('此播放请求已取消', 409)
+    }
+    checkIntent()
     if(!Number.isFinite(startPosition)||startPosition<0||startPosition>3600)throw fail('无效的 Sony 起播位置')
     const requestedSettings = sonySettings(value)
     if (typeof trackId !== 'string' || !/^[a-zA-Z0-9-]+$/.test(trackId)) throw fail('无效的曲目 ID')
     const descriptor = this.store.trackFile(trackId)
-    if (!descriptor) throw fail('本地曲库中没有此音乐；Sony 处理目前用于本地曲目。', 404)
-    const { source, signature } = await boundedSource(descriptor)
-    const sourceMetadata=await readAudioMetadata(source,{skipCovers:true}),sourceFormat=sourceMetadata.format
+    if (!descriptor) throw fail('私有曲库中没有此音乐，请检查来源或重新扫描。', 404)
+    const { source, signature } = await boundedSource(descriptor, { signal, isCurrent })
+    checkIntent()
+    const sourceMetadata=await readSource(descriptor, () => readAudioMetadata(source,{skipCovers:true}), { signal, isCurrent }),sourceFormat=sourceMetadata.format
+    checkIntent()
     const dsdPcmRate=dsdToPcm?dsdPcmRateFromSourceRate(sourceFormat.sampleRate):undefined
     const format=dsdToPcm?{...sourceFormat,sampleRate:dsdPcmRate}:sourceFormat
     const plan=sonyPlaybackPlan(requestedSettings,format),settings=plan.effectiveSettings
     if (!settings.dsee && !settings.dc && !settings.vinyl && !dsdToPcm) return { state: 'ready', progress: 1, settings, ...plan, bypassedAll:true,positionOffset:0,sampleRate:format.sampleRate,audioUrl: `${trackId.startsWith('ftp-') ? '/api/ftp/audio/' : '/api/audio/'}${trackId}` }
     const status = await this.status()
+    checkIntent()
     if (!status.available) throw fail(status.error, 503)
     const position=Math.floor(startPosition*1000)/1000;
     const id = sonyCacheId({signature,revision:manifest.revision,settings:requestedSettings,dsdPcmRate,nativeDecoder:Boolean(process.env.SONY_WALKMAN_NATIVE_DECODER),position})
     if (this.jobs.has(id) && this.jobs.get(id).state !== 'error') { const existing = this.jobs.get(id); if (streaming) existing.streaming = true; return this.view(existing) }
-    // A replaced, unread task must not hold the latest effect change behind a
-    // whole old song. Active readers keep ownership until their output stops.
-    for(const old of this.jobs.values())if(old.id!==id&&!old.readers&&['queued','processing'].includes(old.state))this.cancel(old.id)
-    if (this.queue.length >= 8) throw fail('Sony 处理队列已满，请稍后重试。', 429)
     await fs.mkdir(this.cacheDir, { recursive: true })
     const output = path.join(this.cacheDir, `${id}.wav`)
     const job = { id, trackId, signature, source, output, settings, plan, streaming, parallel, dsdToPcm, dsdPcmRate, startPosition:position, state: 'queued', progress: 0 }
@@ -185,10 +182,14 @@ export class SonyWalkman {
       const stat = await fs.stat(output)
       if (result.state === 'ready' && result.frames*8 + 56 === stat.size) Object.assign(job, { state: 'ready', progress: 1, result })
     } catch {}
+    // Only the latest intent can replace unread work. Keep cancellation and
+    // publication together, after all the potentially slow source/cache I/O.
+    checkIntent()
+    if (this.jobs.has(id) && this.jobs.get(id).state !== 'error') return this.view(this.jobs.get(id))
+    for(const old of this.jobs.values())if(old.id!==id&&!old.readers&&['queued','processing'].includes(old.state))this.cancel(old.id)
+    if (this.queue.length >= 8) throw fail('Sony 处理队列已满，请稍后重试。', 429)
     // Limit retained job metadata; completed cache files can be discovered again.
     if (this.jobs.size >= 64) for (const [key, old] of this.jobs) { if (['ready', 'error'].includes(old.state)) { this.jobs.delete(key); break } }
-    // Simultaneous clients may both await the cached result. Commit only one job.
-    if (this.jobs.has(id) && this.jobs.get(id).state !== 'error') return this.view(this.jobs.get(id))
     this.jobs.set(id, job)
     if (job.state !== 'ready') { this.queue.push(job); void this.drain() }
     return this.view(job)

@@ -1,4 +1,5 @@
-import { trUi, ui } from "./i18n.ts";
+import { trUi, ui, uiLanguage } from "./i18n.ts";
+import { sourceKindOf } from "./music-source.mjs";
 import type { MusicTrack } from "./music-types";
 import { normalizeSony, sonyEnabled, prepareSonyAudio, type SonySettings, type SonyProcessing, type SonyExecution } from "./sony-audio.ts";
 import { NativeAudio, normalizeOutput, isDsd, directDsd, hasSpectrumDemand, subscribeSpectrumDemand, type OutputSettings, type SongAudio, type NativePlaybackSession, type NativeOutputSnapshot, type SpectrumSnapshot } from "./native-audio.ts";
@@ -43,6 +44,7 @@ export interface MusicPlayerState {
 type Listener = (state: MusicPlayerState) => void;
 type Transport = MusicPlayerState["transport"];
 type Fade = { timer: ReturnType<typeof setTimeout>; finish: () => void };
+type ManualTransition = { id: string; queue: readonly MusicTrack[] };
 export type PlaybackOrder = "default" | "repeat-queue" | "repeat-track" | "random" | "shuffle-tracks" | "shuffle-albums" | "shuffle-folders";
 
 const PLAYBACK_ORDERS: readonly PlaybackOrder[] = [
@@ -60,6 +62,8 @@ const SONG_FADE_MS = 450;
 const unit = (value: number) => Math.max(0, Math.min(1, value));
 const seconds = (value: number) =>
   Number.isFinite(value) && value > 0 ? value : 0;
+const trackSource = (track: MusicTrack) => track.audioUrl ||
+  `${track.id.startsWith("ftp-") ? "/api/ftp/audio/" : "/api/audio/"}${encodeURIComponent(track.id)}`;
 const uniqueTracks = (tracks: readonly MusicTrack[]): MusicTrack[] => {
   const seen = new Set<string>();
   return tracks.filter((track) => {
@@ -93,6 +97,8 @@ export class MusicPlayer {
   private songSonyStartPosition = 0;
   private preparationPaused = false;
   private queuedSignature = "";
+  private preloadTargetId?: string;
+  private manualTransition?: ManualTransition;
   private originalQueue?: MusicTrack[];
   private archiveTracks?: MusicTrack[];
   private archiveTrackIds = new Set<string>();
@@ -103,7 +109,6 @@ export class MusicPlayer {
   private listSnapshot?: PlaybackList;
   private queueSnapshotSource?: readonly MusicTrack[];
   private queueSnapshot: readonly MusicTrack[] = Object.freeze([]);
-  private playbackOrderRevision = 0;
   private processingOperation = 0;
   private processingRetryable = false;
   private retryingProcessing = false;
@@ -305,8 +310,7 @@ export class MusicPlayer {
     }
     const id = this.value.currentTrack?.id;
     if (id) this.reorderQueue(this.sourceQueueFor(id, this.originalQueue ?? this.value.queue), id);
-    this.playbackOrderRevision += 1;
-    this.cancelQueuedNativeTracks();
+    this.programChanged(sourceIds);
     this.emit();
   }
 
@@ -314,8 +318,7 @@ export class MusicPlayer {
     if (this.disposed || !["sequential", "random"].includes(order) || order === this.value.albumOrder) return;
     this.value.albumOrder = order;
     this.reorderQueue(this.originalQueue ?? this.value.queue, this.value.currentTrack?.id);
-    this.playbackOrderRevision += 1;
-    this.cancelQueuedNativeTracks();
+    this.programChanged();
     this.emit();
   }
 
@@ -383,11 +386,12 @@ export class MusicPlayer {
   setQueue(tracks: readonly MusicTrack[]): void {
     if (this.disposed) return;
     const sourceQueue = uniqueTracks(tracks);
-    const id = this.value.currentTrack?.id;
+    const current = this.value.currentTrack, id = current?.id;
+    if (current && (this.expectsSong() || this.transport === "paused") && !sourceQueue.some(track => track.id === id)) {
+      sourceQueue.unshift(current);
+    }
     this.originalQueue = [...sourceQueue];
     const queue = this.orderTracks(sourceQueue, id);
-    this.playbackOrderRevision += 1;
-    this.cancelQueuedNativeTracks();
     const index = queue.findIndex((track) => track.id === id);
     this.value.queue = queue;
     if (id && index === -1) {
@@ -398,6 +402,7 @@ export class MusicPlayer {
       this.value.currentTrack = queue[index];
     }
     this.value.currentIndex = index;
+    this.programChanged();
     this.emit();
   }
 
@@ -409,25 +414,33 @@ export class MusicPlayer {
     const sourceQueue = this.originalQueue ?? [...this.value.queue];
     this.value.playbackOrder = normalized;
     this.reorderQueue(sourceQueue, currentTrackId);
-    this.playbackOrderRevision += 1;
-    this.cancelQueuedNativeTracks();
+    this.programChanged();
     this.emit();
   }
 
   updateTrackMetadata(tracks: readonly MusicTrack[]): void {
-    if(this.disposed)return;
-    const byId=new Map(tracks.map(track=>[track.id,track]));
-    const queue=this.value.queue.map(track=>byId.get(track.id)??track);
-    if(JSON.stringify(queue)===JSON.stringify(this.value.queue))return;
-    this.value.queue=queue;
-    this.listSnapshotSource=undefined;
-    if(this.originalQueue)this.originalQueue=this.originalQueue.map(track=>byId.get(track.id)??track);
-    if(this.value.currentTrack)this.value.currentTrack=byId.get(this.value.currentTrack.id)??this.value.currentTrack;
+    if (this.disposed || (!this.value.queue.length && !this.manualTransition && !this.value.currentTrack && !this.originalQueue?.length)) return;
+    const byId = new Map<string, MusicTrack>();
+    for (const track of tracks) byId.set(track.id, track);
+    const refresh = (track: MusicTrack) => byId.get(track.id) ?? track;
+    // The pending object is also the completion token. Refresh its list in
+    // place so a delayed crossfade cannot roll back newer catalog metadata.
+    const refreshed = this.value.queue.map(refresh);
+    const queue = refreshed.every((track, i) => track === this.value.queue[i]) ? this.value.queue : refreshed;
+    if (this.manualTransition) {
+      this.manualTransition.queue = this.manualTransition.queue === this.value.queue ? queue : this.manualTransition.queue.map(refresh);
+    }
+    if (this.originalQueue) this.originalQueue = this.originalQueue.map(refresh);
+    const current = this.value.currentTrack && refresh(this.value.currentTrack);
+    if (current === this.value.currentTrack && queue === this.value.queue) return;
+    this.value.queue = queue;
+    this.listSnapshotSource = undefined;
+    this.value.currentTrack = current;
     this.emit();
   }
 
   restoreNativePlayback(session: NativePlaybackSession, tracks: readonly MusicTrack[], options: { preserveQueue?: boolean } = {}): boolean {
-    if(this.disposed||this.value.currentTrack)return false;
+    if(this.disposed||this.operation!==0||this.value.currentTrack)return false;
     const restoredQueue=uniqueTracks(tracks),sourceQueue=this.sourceQueueFor(session.trackId,restoredQueue);
     const restoredIds=new Set(restoredQueue.map(track=>track.id));
     const rebuildQueue=options.preserveQueue===false||sourceQueue.some(track=>!restoredIds.has(track.id));
@@ -446,33 +459,47 @@ export class MusicPlayer {
     this.value.playing=session.state.playing===true&&!session.state.ended;this.value.loading=session.state.buffering===true;this.value.error=null;
     this.transport=session.state.ended?'idle':this.value.playing?'playing':'paused';
     this.songSonyStartPosition=session.state.sourceStart??0;
-    this.createSong(track,session.sonyJobId?`/api/sony/audio/${session.sonyJobId}`:track.audioUrl||`/api/audio/${track.id}`,session.state.sourceStart??0,session);
-    if(rebuildQueue){this.playbackOrderRevision+=1;this.cancelQueuedNativeTracks()}
+    this.createSong(track,session.sonyJobId?`/api/sony/audio/${session.sonyJobId}`:trackSource(track),session.state.sourceStart??0,session);
+    if(rebuildQueue)this.cancelQueuedNativeTracks();
+    else this.preloadTargetId=queue[this.nextPlaybackIndex(true)]?.id;
     this.emit();void this.reconcileBgm();return true;
   }
 
   async play(id: string, tracks?: readonly MusicTrack[], restore?: { position: number; paused: boolean }): Promise<void> {
     if (this.disposed) return;
     const sourceQueue = tracks ? this.sourceQueueFor(id, tracks) : this.retainVisibleProgramFor(id, this.value.queue);
-    const queue = tracks
+    let queue = tracks
       ? this.orderTracks(sourceQueue, id)
       : sourceQueue;
-    const index = queue.findIndex((track) => track.id === id);
+    let index = queue.findIndex((track) => track.id === id);
     if (index === -1) {
       this.value.error = trUi("这首歌曲已不在播放队列中，请重新选择。");
       this.emit();
       return;
     }
-    if (tracks) {
-      this.originalQueue = [...sourceQueue];
-      this.playbackOrderRevision += 1;
-      this.cancelQueuedNativeTracks();
+    // One operation owns both the native transition and its serial fallback.
+    // Neither a delayed rejection nor a delayed clear may start a new operation.
+    const request = ++this.operation;
+    this.value.transitionNote = undefined;
+    if (tracks) this.originalQueue = [...sourceQueue];
+    if (tracks || this.manualTransition || this.queuedSignature) this.cancelQueuedNativeTracks();
+    const native = this.song;
+    if (!restore && native instanceof NativeAudio && !native.paused && !native.ended && !native.volumeLocked &&
+        !isDsd(queue[index]) && !sonyEnabled(this.value.sonySettings) && id !== this.songTrackId &&
+        native.outputStatus?.capabilities?.manualAdvance === true && this.value.outputSettings.processing.transition.manual !== 'none') {
+      const pending = this.manualTransition = { id, queue };
+      if (await this.tryNativeTransition(native, queue[index], pending, request)) return;
+      if (this.disposed || request !== this.operation || this.manualTransition !== pending) return;
+      this.manualTransition = undefined;
+      // Catalog changes during queue/advance/clear can move or retag this ID.
+      // Reuse the existing round, just as a successful foreground handoff does.
+      queue = this.retainVisibleProgramFor(id, pending.queue);
+      index = queue.findIndex(track => track.id === id);
+      if (index === -1) return;
     }
     const track = queue[index];
-    if(!restore&&this.song instanceof NativeAudio&&this.song.outputStatus?.capabilities?.manualAdvance===true&&this.value.outputSettings.processing.transition.manual!=='none'&&await this.tryNativeTransition(track,queue))return;
     // Updating the queue in a play request keeps cross-album switches in the same fade.
     this.value.queue = queue;
-    const request = ++this.operation;
     this.nativePauseWait = undefined;
     this.preparationPaused = restore?.paused === true;
     this.sonyAbort?.abort();
@@ -485,6 +512,7 @@ export class MusicPlayer {
     this.value.currentTrack = track;
     this.value.volumeLocked = directDsd(track,this.value.outputSettings);
     this.value.currentIndex = index;
+    this.preloadTargetId = queue[this.nextPlaybackIndex(true)]?.id;
     this.value.error = null;
     this.value.loading = true;
     this.transport = "loading";
@@ -506,7 +534,7 @@ export class MusicPlayer {
     // Silence the atmosphere while Sony prepares, including a long first-time job.
     void this.reconcileBgm();
 
-    let source = track.audioUrl || `/api/audio/${encodeURIComponent(track.id)}`;
+    let source = trackSource(track);
     const direct = directDsd(track,this.value.outputSettings);
     const bitPerfectPcm = this.value.backend !== 'browser' && !direct && this.value.outputSettings.processing.bitPerfect;
     if (bitPerfectPcm && isDsd(track)) { this.fail(trUi('PCM 比特一致性用于整数 PCM 音源；播放 DSD 请关闭此模式并选择 DSD 播放路线。')); return; }
@@ -552,6 +580,7 @@ export class MusicPlayer {
     const audio = this.song ?? this.createSong(track, source,sourceStart);
     if(!resume)this.songSonyStartPosition=startPosition;
     if (restore) this.seek(restore.position);
+    if (request !== this.operation || this.disposed || this.song !== audio) return;
 
     if (restore?.paused) {
       this.transport = "paused";
@@ -591,6 +620,7 @@ export class MusicPlayer {
     if (this.disposed) return;
     if (this.transport === "loading" || this.transport === "playing") {
       const operation = ++this.operation;
+      this.manualTransition = undefined;
       this.sonyAbort?.abort();
       this.cancelSongFade();
       const audio = this.song;
@@ -650,7 +680,10 @@ export class MusicPlayer {
    * The playing notification (including native trackchange) confirms it. */
   async next(onSkip?: (id: string) => void): Promise<void> {
     if (this.disposed) return;
-    const track = this.value.queue[this.nextPlaybackIndex(false)];
+    const pending = this.manualTransition;
+    const queue = pending?.queue ?? this.value.queue;
+    const index = pending ? queue.findIndex(track => track.id === pending.id) : this.value.currentIndex;
+    const track = queue[this.nextPlaybackIndex(false, queue, index)];
     if (!track) {
       this.stop();
       return;
@@ -660,7 +693,7 @@ export class MusicPlayer {
       return;
     }
     if (track.id !== this.value.currentTrack?.id) onSkip?.(track.id);
-    await this.play(track.id);
+    await this.play(track.id, queue === this.value.queue ? undefined : queue);
   }
 
   async previous(onSkip?: (id: string) => void): Promise<void> {
@@ -697,6 +730,10 @@ export class MusicPlayer {
       if(track)void this.play(track.id,undefined,{position:target,paused:this.pausedForRestore()});
       return;
     }
+    if (audio instanceof NativeAudio) {
+      this.manualTransition = undefined;
+      this.queuedSignature = "";
+    }
     this.pendingSeek = target;
     if (audio && (audio instanceof NativeAudio || audio.readyState >= 1)) this.applySeek(audio);
     this.value.currentTime = target;
@@ -714,6 +751,7 @@ export class MusicPlayer {
     this.value.loading = false;
     this.value.currentTime = 0;
     this.value.error = null;
+    this.value.transitionNote = undefined;
     this.value.sonyProcessing = { state: "off", progress: 0 };
     this.value.volumeLocked = false;
     this.emit();
@@ -785,49 +823,72 @@ export class MusicPlayer {
     void this.setProcessingSettings(this.value.outputSettings.processing).catch(()=>{}).finally(()=>{this.retryingProcessing=false});
   }
 
-  private async tryNativeTransition(track:MusicTrack,queue:readonly MusicTrack[]):Promise<boolean>{
-    const audio=this.song;
-    if(!(audio instanceof NativeAudio)||audio.paused||audio.ended||audio.volumeLocked||isDsd(track)||sonyEnabled(this.value.sonySettings)||track.id===this.songTrackId||audio.outputStatus?.capabilities?.manualAdvance!==true||this.value.outputSettings.processing.transition.manual==='none')return false;
-    const operation=++this.operation,orderRevision=this.playbackOrderRevision;
-    try{
+  private async tryNativeTransition(audio: NativeAudio, track: MusicTrack, pending: ManualTransition, operation: number): Promise<boolean> {
+    const current = () => operation === this.operation && this.song === audio && this.manualTransition === pending;
+    try {
       await audio.queueTrack(track);
-      if(operation!==this.operation||this.song!==audio||orderRevision!==this.playbackOrderRevision)return true;
-      this.value.queue=queue;await audio.advance();
-      if(operation===this.operation){this.value.transitionNote=undefined;this.emit()}
+      if (!current()) return true;
+      await audio.advance();
+      // The host may still be fading out. Its foreground trackchange, not the
+      // queue ACK, commits the new program and unlocks automatic preloading.
+      if (current()) { this.value.transitionNote = undefined; this.emit(); }
       return true;
-    }catch(error){
-      if(operation!==this.operation||this.song!==audio||orderRevision!==this.playbackOrderRevision)return true;
-      this.value.transitionNote=(error as Error).message;
-      await audio.clearQueue().catch(()=>{});return false;
+    } catch (error) {
+      if (!current()) return true;
+      await audio.clearQueue().catch(() => {});
+      if (!current()) return true;
+      this.value.transitionNote = (error as Error).message;
+      return false;
     }
   }
 
   private queueNext(audio:NativeAudio):void{
-    if (this.value.playbackOrder === "repeat-track") return;
+    if (this.transport !== "playing" || !this.value.playing || this.value.loading || audio.paused || audio.ended ||
+        this.manualTransition || !this.preloadTargetId || this.value.duration <= 0 || this.value.playbackOrder === "repeat-track") return;
     const nextIndex = this.nextPlaybackIndex(true);
     const track=this.value.queue[nextIndex],processing=this.value.outputSettings.processing;
     if(!track||audio.volumeLocked||isDsd(track)||sonyEnabled(this.value.sonySettings)||processing.transition.automatic==='none'||audio.outputStatus?.capabilities?.queue!==true)return;
-    if (track.id === this.songTrackId) return;
+    if (track.id !== this.preloadTargetId || track.id === this.songTrackId || audio.outputStatus.queueTrackId === track.id) return;
     if(audio.outputStatus.processingStages?.some(stage=>stage.id==='mix'&&stage.active))return;
     const remaining=this.value.duration-this.value.currentTime;
     const window=(processing.transition.preloadMs+(processing.transition.automatic==='crossfade'?processing.transition.crossfadeMs:0))/1000;
     if(remaining>Math.max(2,window))return;
-    const signature=JSON.stringify([this.songTrackId,track.id,processing,this.value.playbackOrder,this.value.currentIndex]);
+    const signature=JSON.stringify([this.songTrackId,track.id,processing]);
     if(signature===this.queuedSignature)return;this.queuedSignature=signature;
-    const orderRevision=this.playbackOrderRevision;
-    void audio.queueTrack(track).catch(error=>{if(this.song===audio&&orderRevision===this.playbackOrderRevision){
+    const operation=this.operation;
+    void audio.queueTrack(track).catch(error=>{if(this.song===audio&&operation===this.operation&&this.queuedSignature===signature){
       const message=(error as Error).message;
-      if(/transition|effects.*progress|effects.*active|processor.*update/i.test(message)&&this.queuedSignature===signature)this.queuedSignature="";
+      if(/transition|effects.*progress|effects.*active|processor.*update/i.test(message))this.queuedSignature="";
       this.value.transitionNote=message;this.emit();
     }});
   }
 
-  private nextPlaybackIndex(naturalEnd: boolean): number {
-    return nextPlaybackTrackIndex(this.value.queue, this.value.currentIndex, normalizeTrackPlaybackOrder(this.value.playbackOrder), this.queueScope(), naturalEnd, this.archiveTracks?.length ? this.archiveListIds : undefined);
+  private nextPlaybackIndex(naturalEnd: boolean, queue = this.value.queue, index = this.value.currentIndex): number {
+    return nextPlaybackTrackIndex(queue, index, normalizeTrackPlaybackOrder(this.value.playbackOrder), this.queueScope(), naturalEnd, this.archiveTracks?.length ? this.archiveListIds : undefined);
+  }
+
+  private programChanged(visibleIds?: ReadonlySet<string>): void {
+    const pending = this.manualTransition;
+    if (pending) {
+      // An explicit request is not a speculative preload. Keep its token and
+      // rebase onto the already ordered program, unless its target was removed.
+      // An excluded outgoing album can still be present in the retained queue.
+      if (visibleIds ? visibleIds.has(pending.id) : this.value.queue.some(track => track.id === pending.id)) {
+        pending.queue = this.value.queue;
+      } else this.cancelQueuedNativeTracks();
+      return;
+    }
+    // A catalog edit can revoke a preload, never authorize a different source.
+    // The new order still applies at natural end or the next explicit play.
+    if (this.preloadTargetId !== this.value.queue[this.nextPlaybackIndex(true)]?.id) {
+      this.cancelQueuedNativeTracks();
+    }
   }
 
   private cancelQueuedNativeTracks(): void {
     this.queuedSignature = "";
+    this.preloadTargetId = undefined;
+    this.manualTransition = undefined;
     if (this.song instanceof NativeAudio) void this.song.clearQueue().catch(() => {});
   }
 
@@ -890,8 +951,12 @@ export class MusicPlayer {
       this.song === audio &&
       this.value.currentTrack?.id === this.songTrackId;
     audio.addEventListener("trackchange",event=>{
-      if(this.song!==audio||!(event instanceof CustomEvent))return;
+      if(!active()||!(event instanceof CustomEvent))return;
       const next=event.detail as MusicTrack;
+      if (this.manualTransition?.id === next.id) {
+        this.value.queue = this.manualTransition.queue;
+        this.manualTransition = undefined;
+      }
       this.value.queue=this.retainVisibleProgramFor(next.id,this.value.queue);
       let index=this.value.queue.findIndex(item=>item.id===next.id);
       // A committed crossfade can become audible just as its queued item is removed.
@@ -906,6 +971,7 @@ export class MusicPlayer {
       }
       this.songTrackId=next.id;this.value.currentTrack=this.value.queue[index];this.value.currentIndex=index;
       this.value.currentTime=seconds(audio.currentTime);this.value.duration=seconds(audio.duration)||seconds(next.duration);
+      this.preloadTargetId = this.value.queue[this.nextPlaybackIndex(true)]?.id;
       this.queuedSignature="";this.value.transitionNote=undefined;this.emit();
     });
     audio.addEventListener("loadedmetadata", () => {
@@ -922,7 +988,12 @@ export class MusicPlayer {
     audio.addEventListener("timeupdate", () => {
       if (!active() || this.pendingSeek !== null) return;
       this.value.currentTime = seconds(audio.currentTime);
-      if(audio instanceof NativeAudio){this.retryProcessing(audio);if(audio.outputStatus?.queueError)this.value.transitionNote=audio.outputStatus.queueError;this.queueNext(audio)}
+      if (audio instanceof NativeAudio) {
+        if (seconds(audio.duration)) this.value.duration = audio.duration;
+        this.retryProcessing(audio);
+        if (audio.outputStatus?.queueError) this.value.transitionNote = audio.outputStatus.queueError;
+        this.queueNext(audio);
+      }
       if(audio instanceof NativeAudio&&audio.recovered&&audio.sonyProcessing)this.value.sonyProcessing=audio.sonyProcessing;
       this.emit();
     });
@@ -973,7 +1044,10 @@ export class MusicPlayer {
       this.value.playing = false;
       this.value.loading = false;
       this.value.currentTime = this.value.duration;
-      const next = this.value.queue[this.nextPlaybackIndex(true)];
+      // A slow explicit skip takes priority over the outgoing song's natural end.
+      const pending = this.manualTransition;
+      if (pending) this.value.queue = pending.queue;
+      const next = pending ? pending.queue.find(item => item.id === pending.id) : this.value.queue[this.nextPlaybackIndex(true)];
       if (next) {
         // No idle intermediate state, so BGM never appears between songs.
         void this.play(next.id);
@@ -1013,6 +1087,8 @@ export class MusicPlayer {
 
   private releaseSong(alreadyPaused = false): void {
     this.queuedSignature="";
+    this.manualTransition=undefined;
+    ++this.processingOperation;
     this.processingRetryable=false;this.value.processingPending=false;
     this.cancelSongFade();
     const old = this.song;
@@ -1103,6 +1179,13 @@ export class MusicPlayer {
     if (name === "NotAllowedError")
       return trUi("浏览器暂未允许播放，请点击播放按钮重试。");
     const media = this.song?.error;
+    const kind = sourceKindOf(track);
+    if ((kind === "smb" || kind === "webdav" || kind === "ftp") && (media?.code === 2 || media?.code === 4 || name === "NotSupportedError")) {
+      const source = kind === "webdav" ? "WebDAV" : kind.toUpperCase();
+      return uiLanguage() === "en"
+        ? `Cannot play this ${source} track. Check connectivity, permissions and format. Rescan if the file moved.`
+        : `无法播放这首 ${source} 曲目。请检查连接、访问权限和文件格式；若文件已移动，请重新扫描。`;
+    }
     if (media?.code === 2)
       return trUi("音频读取失败：请检查本地服务和音乐文件是否仍然可用。");
     if (name === "AbortError") return trUi("歌曲播放被中断，请点击播放按钮重试。");

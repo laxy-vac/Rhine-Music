@@ -8,10 +8,10 @@ const en = uiLanguage() === "en";
 export function responseFigure(eq: ProcessingSettings["eq"]) {
   const hint = eq.mode === "graphic"
     ? (en ? "Drag vertically to adjust gain" : "上下拖动节点调增益")
-    : (en ? "Drag nodes for frequency and gain · Scroll for Q" : "拖动节点调频率与增益 · 滚轮调 Q");
+    : (en ? "Drag for Hz / dB · Scroll for Q · Shift for fine steps" : "拖动调频率与增益 · 滚轮调 Q · Shift 精调");
   return ui`<figure class="eq-response-figure">
     <figcaption>
-      <strong>FREQUENCY RESPONSE</strong>
+      <strong>RESPONSE</strong>
       <span data-eq-preview>${en ? "Preview" : "仅预览"}</span>
       <span class="eq-plot-hint">${hint}</span>
       <span class="eq-response-key" title="当前设置的参考频响；彩色曲线为各频段，总曲线包含前级与已开启的音调。">总响应</span>
@@ -23,11 +23,10 @@ export function responseFigure(eq: ProcessingSettings["eq"]) {
       <path class="eq-response-band-fill"/>
       <path class="eq-response-left" data-eq-response="left"/>
       <path class="eq-response-right" data-eq-response="right"/>
-      <line class="eq-guide"/>
+      ${eq.bands.length ? '<line class="eq-guide"/><g class="eq-coordinate" aria-hidden="true"><path d="M-3 -4L0 0L3 -4Z"/><text y="-13"/><circle r="10"/></g>' : ""}
       <g data-eq-nodes>${eq.bands.map((_, i) => `<g class="eq-handle">
-        <title></title><circle class="eq-response-node" r="4.5"/><circle data-eq-node="${i}" r="14" fill="transparent"/>
+        <title></title><circle class="eq-response-node" r="4"/><circle data-eq-node="${i}" r="14" fill="transparent"/>
       </g>`).join("")}</g>
-      ${eq.bands.length ? '<g class="eq-coordinate" aria-hidden="true"><rect height="23" rx="5"/><text y="15"/></g>' : ""}
     </svg>
   </figure>`;
 }
@@ -36,14 +35,16 @@ function grid(p: Plot) {
   const ticks = p.width < 500 ? [20, 100, 1000, 10000, 20000] : [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
   if (p.minHz < 20) ticks.unshift(p.minHz);
   if (p.maxHz > 20000) ticks.push(p.maxHz);
-  const lines: string[] = [];
+  const lines = [`<text class="eq-axis-unit" x="${p.left - 10}" y="${p.top - 13}" text-anchor="end">dB</text>`,
+    `<text class="eq-axis-unit" x="${p.width - 1}" y="${p.bottom + 18}" text-anchor="end">Hz</text>`];
   let last = -100;
   for (const decade of [10, 100, 1000, 10000]) {
     for (let i = 1; i < 10; i++) {
       const hz = decade * i;
       if (hz <= p.minHz || hz >= p.maxHz || ticks.includes(hz)) continue;
       const x = hzX(p, hz);
-      lines.push(`<line class="eq-grid-minor" x1="${x}" x2="${x}" y1="${p.top}" y2="${p.bottom}"/>`);
+      // Keep the logarithmic ruler, not a full-height cage of minor lines.
+      lines.push(`<line class="eq-grid-minor" x1="${x}" x2="${x}" y1="${p.bottom - (i === 5 ? 8 : 4)}" y2="${p.bottom}"/>`);
     }
   }
   for (const hz of ticks) {
@@ -66,6 +67,7 @@ export function drawResponse(root: HTMLElement, settings: ProcessingSettings, re
   if (!svg || !svg.clientWidth || !svg.clientHeight) return;
   const { eq } = settings;
   const p = frozen ?? plotBounds(svg.clientWidth, svg.clientHeight, eq.bands, eq.preamp);
+  svg.toggleAttribute("data-eq-dense", (p.right - p.left) < eq.bands.length * 16);
   const rate = reference.rate;
   const label = `${Number((rate / 1000).toFixed(1))} kHz`;
   const context = reference.source === "actual" ? ui`本次滤波输入 ${label}`
@@ -104,7 +106,6 @@ export function drawResponse(root: HTMLElement, settings: ProcessingSettings, re
 
   const selected = Number(root.dataset.eqSelectedBand);
   const fill = svg.querySelector(".eq-response-band-fill")!;
-  const guide = svg.querySelector(".eq-guide")!;
   const lines = svg.querySelectorAll<SVGPathElement>(".eq-response-band-line");
   const nodes = svg.querySelectorAll<SVGCircleElement>("[data-eq-node]");
   const frequencyKey = eq.mode === "graphic" ? `${eq.bandwidth}|${eq.bands.map(b => b.frequency).join()}` : "";
@@ -128,17 +129,19 @@ export function drawResponse(root: HTMLElement, settings: ProcessingSettings, re
     handle.style.setProperty("--band-color", band.color);
     handle.querySelector("title")!.textContent = `${String(i + 1).padStart(2, "0")} · ${band.frequency} Hz${band.type >= 2 ? ` · ${band.gain} dB` : ""}${band.locked ? ` · ${trUi("已锁定")}` : ""}`;
     if (!active) continue;
+    const guide = svg.querySelector(".eq-guide")!;
     guide.setAttribute("x1", String(x)); guide.setAttribute("x2", String(x));
     guide.setAttribute("y1", String(p.top)); guide.setAttribute("y2", String(p.bottom));
     const coordinate = svg.querySelector(".eq-coordinate")!;
-    const gain = `${band.gain > 0 ? "+" : ""}${Number(band.gain.toFixed(2))} dB`;
-    const readout = `${Number(band.frequency.toFixed(2))} Hz${band.type >= 2 ? `  /  ${gain}` : ""}`;
-    const width = readout.length * 6.7 + 18;
-    const left = Math.min(p.right - width, Math.max(p.left, x - width / 2));
-    const top = y - p.top >= 43 ? y - 41 : y + 18;
-    coordinate.setAttribute("transform", `translate(${left} ${top})`);
-    coordinate.querySelector("rect")!.setAttribute("width", String(width));
-    coordinate.querySelector("text")!.setAttribute("x", String(width / 2));
+    // The readout lives on the top ruler, not over the curve. Only the text
+    // shifts at the two ends: the fiducial stays exactly above the handle.
+    const gain = Number(band.gain.toFixed(2));
+    const readout = `${String(i + 1).padStart(2, "0")} · ${Number(band.frequency.toFixed(2))} Hz${band.type >= 2 ? ` · ${gain > 0 ? "+" : ""}${gain.toFixed(2)} dB` : ""}`;
+    const half = readout.length * 3.55;
+    const centre = Math.max(p.left + half, Math.min(p.right - half, x));
+    coordinate.setAttribute("transform", `translate(${x} ${p.top})`);
+    coordinate.querySelector("circle")!.setAttribute("cy", String(y - p.top));
+    coordinate.querySelector("text")!.setAttribute("x", String(centre - x));
     coordinate.querySelector("text")!.textContent = readout;
     const zero = dbY(p, 0);
     fill.setAttribute("d", band.enabled ? `${line.getAttribute("d")}L${xs.at(-1)},${zero}L${p.left},${zero}Z` : "");

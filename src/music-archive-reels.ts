@@ -1,0 +1,222 @@
+import { REEL_DURATION, TitleTrack } from "./music-title-reels.ts";
+
+type Read = () => (() => void) | void;
+const frames = new WeakMap<HTMLElement, ReturnType<typeof createFrame>>();
+
+// updateSelection stages the native text and the title probe together. The
+// synchronous archive flush and the ordinary RAF must drain the same batch.
+export function archiveReelFrame(root: HTMLElement) {
+  let frame = frames.get(root);
+  if (!frame) frames.set(root, frame = createFrame());
+  return frame;
+}
+
+function createFrame() {
+  const pending = new Set<Read>();
+  let frame = 0;
+  const flush = () => {
+    if (!frame) return;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    const batch = [...pending];
+    pending.clear();
+    const commits = batch.map(read => read());
+    for (const commit of commits) commit?.();
+  };
+  return {
+    flush,
+    schedule(read: Read) {
+      pending.add(read);
+      if (!frame) frame = requestAnimationFrame(flush);
+    },
+    remove(read: Read) {
+      pending.delete(read);
+      if (!pending.size && frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    },
+  };
+}
+
+const segmenter = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : undefined;
+
+/** Iterate lazily: a title clamped to two lines never needs its hidden suffix. */
+export function* archiveGraphemes(text: string) {
+  if (segmenter) {
+    yield* segmenter.segment(text);
+    return;
+  }
+  let index = 0;
+  for (const segment of text) {
+    yield { segment, index };
+    index += segment.length;
+  }
+}
+
+type Slot = {
+  host: HTMLElement;
+  strip: HTMLElement;
+  x: TitleTrack;
+  roll: TitleTrack;
+  faces: string[];
+  target: string;
+  left: number;
+  width?: number;
+  height?: number;
+};
+
+function makeSlot(visual: HTMLElement, left: number): Slot {
+  const host = document.createElement("span");
+  host.className = "rn-slot";
+  host.dataset.rnWheel = "";
+  host.style.cssText = "top:0;height:100%";
+  const strip = document.createElement("span");
+  strip.className = "rn-reel rn-face";
+  // One line box per face, even for a nine-step carry. All rows inherit the
+  // same font and line height as the native token; no offscreen digit DOM.
+  strip.style.height = "100%";
+  host.append(strip);
+  visual.append(host);
+  const x = new TitleTrack(host, "transform", ([v]) => `translateX(${v}px)`);
+  const roll = new TitleTrack(strip, "transform", ([v]) => `translateY(${-100 * v}%)`);
+  x.set([left]);
+  roll.set([0]);
+  return { host, strip, x, roll, faces: [""], target: "", left };
+}
+
+function rest(slot: Slot) {
+  slot.roll.set([0]);
+  slot.faces = [slot.target];
+  slot.strip.textContent = slot.target;
+}
+
+// Direction 0 is a direct text roll. Numbers keep their decimal place as key
+// and travel through consecutive digits, including 9 → 0 and reversed wraps.
+function turn(slot: Slot, next: string, direction: number, animated: boolean, done?: () => void) {
+  slot.target = next;
+  if (!animated) {
+    rest(slot);
+    done?.();
+    return;
+  }
+  const sample = slot.roll.sample();
+  const position = Math.max(0, Math.min(slot.faces.length - 1, sample.value[0]));
+  const first = Math.floor(position);
+  const faces = slot.faces.slice(first, Math.ceil(position) + 1);
+  let from = position - first;
+  const reverse = direction < 0;
+  const edge = reverse ? faces[0] : faces.at(-1)!;
+  if (edge !== next) {
+    const steps = direction && edge && next
+      ? (10 + direction * (Number(next) - Number(edge))) % 10 : 1;
+    for (let i = 1; i <= steps; i++) {
+      const digit = i === steps ? next : String((Number(edge) + direction * i + 10) % 10);
+      if (reverse) { faces.unshift(digit); from++; }
+      else faces.push(digit);
+    }
+  }
+  slot.faces = faces;
+  slot.strip.textContent = faces.map(face => face || "\u00a0").join("\n");
+  const to = reverse ? 0 : faces.length - 1;
+  // A reversal keeps the currently visible pair, not the old destination.
+  // Bound the initial velocity so the spring cannot run past the strip.
+  const sign = Math.sign(to - from);
+  const velocity = sign * Math.max(0, Math.min(sign * sample.velocity[0], Math.abs(to - from) * 10000 / REEL_DURATION));
+  slot.roll.move([to], { value: [from], velocity: [velocity] }, () => {
+    rest(slot);
+    done?.();
+  });
+}
+
+/** One selectable native value doubles as the sizing layer. Reuse Rolling
+ * Number's bezel, fade and semantic CSS and the title's interruptible spring. */
+export function createArchiveReels(host: HTMLElement, numeric: boolean) {
+  const value = document.createElement("span");
+  value.className = "rn-value";
+  value.style.cssText = "display:block;width:max-content;font-kerning:none;font-variant-ligatures:none";
+  const visual = document.createElement("span");
+  visual.className = "rn-visual";
+  visual.setAttribute("aria-hidden", "true");
+  host.classList.add("rn-root");
+  const mount = () => host.replaceChildren(value, visual);
+  mount();
+  const slots = new Map<number, Slot>();
+  let origin = 0;
+  const clear = () => {
+    if (!slots.size) return;
+    for (const slot of slots.values()) {
+      slot.x.cancel();
+      slot.roll.cancel();
+    }
+    slots.clear();
+    visual.replaceChildren();
+    value.style.color = "";
+    delete host.dataset.rnReady;
+  };
+  return {
+    value, clear, mount,
+    read(text: string, box: DOMRect, direction: number) {
+      // Like Rolling Number, leave bidirectional/shaped runs intact.
+      if (!text || !box.height || /[\r\n\u0590-\u08ff\u200e\u200f\u202a-\u202e\u2066-\u2069\ufb1d-\ufeff]/u.test(text) ||
+          getComputedStyle(host).direction === "rtl" || typeof host.animate !== "function") return clear;
+      const range = document.createRange();
+      const glyphs: { text: string; x: number; width: number }[] = [];
+      for (const { segment, index } of archiveGraphemes(text)) {
+        range.setStart(value.firstChild!, index);
+        range.setEnd(value.firstChild!, index + segment.length);
+        const rect = range.getBoundingClientRect();
+        glyphs.push({ text: segment, x: rect.left - box.left, width: rect.width });
+      }
+      if (numeric) glyphs.reverse();
+      return (animate: boolean) => {
+        const animated = animate && slots.size > 0;
+        const dx = origin - box.left;
+        origin = box.left;
+        if (!slots.size) {
+          value.style.color = "transparent";
+          host.dataset.rnReady = "";
+        }
+        glyphs.forEach((glyph, key) => {
+          let slot = slots.get(key);
+          if (!slot) {
+            slot = makeSlot(visual, glyph.x);
+            slots.set(key, slot);
+          } else if (slot.left !== glyph.x || dx) {
+            if (animated) {
+              const from = slot.x.sample();
+              if (dx) from.value = [from.value[0] + dx];
+              slot.x.move([glyph.x], from);
+            } else slot.x.set([glyph.x]);
+            slot.left = glyph.x;
+          }
+          if (slot.width !== glyph.width) {
+            slot.width = glyph.width;
+            slot.host.style.width = `${glyph.width}px`;
+          }
+          if (slot.height !== box.height) {
+            slot.height = box.height;
+            slot.strip.style.lineHeight = `${box.height}px`;
+          }
+          if (slot.target !== glyph.text) turn(slot, glyph.text, direction, animated);
+        });
+        for (const [key, slot] of slots) {
+          if (key < glyphs.length || !slot.target) continue;
+          turn(slot, "", direction, animated, () => {
+            slot.x.cancel();
+            slot.host.remove();
+            slots.delete(key);
+          });
+        }
+      };
+    },
+    finish() {
+      for (const [key, slot] of slots) {
+        slot.x.finish();
+        if (slot.faces.length > 1) rest(slot);
+        if (!slot.target) { slot.host.remove(); slots.delete(key); }
+      }
+    },
+  };
+}

@@ -1,7 +1,7 @@
 import { trUi, ui, uiLanguage } from "./i18n";
 import type { EqBand, ProcessingSettings } from "./audio-processing-model.mjs";
 import { bandEditor, displayValue, syncBandEditor } from "./eq-band-editor";
-import { dragNode, limits, nudge, scrub, selectedBand, type BandField, type Plot } from "./eq-gestures";
+import { bandDestination, dragNode, limits, nudge, scrub, selectedBand, type BandField, type Plot } from "./eq-gestures";
 import { drawResponse, hitBand, responseFigure, type EqSampleRateReference } from "./eq-response";
 import { escapeHtml as esc } from "./html";
 import { renderLspEqControls, setupLspEqControls } from "./lsp-eq-controls";
@@ -80,11 +80,10 @@ export function renderEqControls(settings: ProcessingSettings, previous?: number
         ${standard ? ui`<label class="eq-mode"><select data-processing-field="eq.mode" aria-label="均衡器方式" ${disabled}><option value="graphic" ${graphic ? "selected" : ""}>图形均衡器</option><option value="parametric" ${graphic ? "" : "selected"}>参数均衡器</option></select></label>
           ${graphic ? ui`<label class="eq-count"><select data-eq-band-count aria-label="图形均衡器频段数量" ${disabled}>${Array.from({ length: 28 }, (_, i) => ui`<option value="${i + 5}" ${eq.bands.length === i + 5 ? "selected" : ""}>${i + 5} 段</option>`).join("")}</select></label>
           <label class="eq-bandwidth">${uiLanguage() === "en" ? "Bandwidth" : "带宽倍率"}<input type="range" min="0.5" max="2" step="0.05" data-range-unit="×" data-processing-field="eq.bandwidth" value="${eq.bandwidth}" aria-label="图形均衡器自动带宽倍率" ${disabled}></label>` : ""}
-          <label class="eq-preamp">${uiLanguage() === "en" ? "Preamp" : "前级增益"}<span><input type="number" min="-36" max="36" step="0.1" data-processing-field="eq.preamp" value="${eq.preamp}" aria-label="均衡器前级增益" ${disabled}>dB</span></label>
-          ${!graphic ? ui`<button type="button" class="eq-add-band" data-eq-action="add-band" ${eq.bands.length >= 128 ? "disabled" : disabled}>添加频段</button>` : ""}` : ""}
+          <label class="eq-preamp">${uiLanguage() === "en" ? "Preamp" : "前级增益"}<span><input type="number" min="-36" max="36" step="0.1" data-processing-field="eq.preamp" value="${eq.preamp}" aria-label="均衡器前级增益" ${disabled}>dB</span></label>` : ""}
       </div>
       <p class="eq-control-error" data-eq-error role="status" aria-live="polite" hidden></p>
-      ${standard ? `<div class="eq-workspace">${responseFigure(eq)}${bandEditor(eq, selected)}</div>` : renderLspEqControls(settings)}
+      ${standard ? `<div class="eq-workspace">${responseFigure(eq)}${bandEditor(eq, selected, settings.bitPerfect)}</div>` : renderLspEqControls(settings)}
     </div>
   </div>`;
 }
@@ -175,10 +174,17 @@ export function setupEqControls(
     const card = root.querySelector<HTMLElement>(".eq-column.is-selected");
     const strip = card?.parentElement;
     if (!card || !strip || !strip.clientWidth) return;
-    // Fixed graphic bands need no Q row. Keep ten faders beside the plot on
-    // short desktops, but allow extra room for fractional imported centres.
     const eq = getSettings().eq;
-    const width = eq.mode === "graphic" && eq.bands.every(b => Number.isInteger(b.frequency)) ? 60 : 89;
+    // Scroll the bank, never the entire Audio Lab, when a node is grabbed.
+    if (eq.mode === "parametric") {
+      const top = card.offsetTop, bottom = top + card.offsetHeight;
+      if (top < strip.scrollTop) strip.scrollTop = top;
+      else if (bottom > strip.scrollTop + strip.clientHeight) strip.scrollTop = bottom - strip.clientHeight;
+      return;
+    }
+    // Keep ten 44px fader targets in half a short desktop, but allow extra
+    // room for fractional imported centres (up to eight characters).
+    const width = eq.bands.every(b => Number.isInteger(b.frequency)) ? 52 : 72;
     const columns = Math.max(1, Math.min(strip.childElementCount, Math.floor(strip.clientWidth / width)));
     strip.style.setProperty("--eq-columns", String(columns));
     const left = card.offsetLeft, right = left + card.offsetWidth;
@@ -196,6 +202,10 @@ export function setupEqControls(
     }
     reveal();
     if (focus) root.querySelector<HTMLButtonElement>(`[data-eq-focus-band="${index}"]`)?.focus({ preventScroll: true });
+  };
+  const focusReadout = () => {
+    const input = root.querySelector<HTMLInputElement>("#eq-inspector [data-eq-adjust]:enabled");
+    input?.focus();
   };
   const render = () => {
     const scrollContainer = root.closest<HTMLElement>(".settings-page-content");
@@ -282,7 +292,7 @@ export function setupEqControls(
       if (current.eq.mode === "graphic" || current.eq.bands.length >= 128) return;
       root.dataset.eqSelectedBand = String(current.eq.bands.length);
       update({ ...current, eq: { ...current.eq, bands: [...current.eq.bands, freshParametricBand(current.eq.bands)] } }, true);
-      root.querySelector<HTMLInputElement>('[data-eq-adjust="frequency"]')?.select();
+      focusReadout();
       return;
     }
     if (!Number.isInteger(index) || index < 0 || index >= current.eq.bands.length) return;
@@ -476,29 +486,33 @@ export function setupEqControls(
     setValue(input, wheel ? nudge(field, getSettings().eq.bands[index][field], -Math.sign(event.deltaY) * (event.shiftKey ? 0.1 : 1)) : reset);
   };
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
     if (event.key === "Escape" && drag) {
       event.preventDefault(); event.stopPropagation(); endDrag(true); return;
     }
     const target = event.target as HTMLElement;
-    const direction = ["ArrowUp", "ArrowRight", "PageUp"].includes(event.key) ? 1 : ["ArrowDown", "ArrowLeft", "PageDown"].includes(event.key) ? -1 : 0;
-    const boundary = event.key === "Home" || event.key === "End";
     const index = Number(root.dataset.eqSelectedBand);
-    if (target.matches("[data-eq-focus-band]") && (boundary || direction)) {
+    if (target.matches("[data-eq-focus-band]")) {
+      const { eq } = getSettings();
+      const next = bandDestination(eq.mode, index, eq.bands.length, event.key);
+      if (next === undefined && event.key !== "Enter") return;
       event.preventDefault(); event.stopPropagation();
-      const last = getSettings().eq.bands.length - 1;
-      const next = event.key === "Home" ? 0 : event.key === "End" ? last : index + direction * (event.key.startsWith("Page") ? 10 : 1);
-      selectBand(Math.max(0, Math.min(last, next)), true);
+      if (next === undefined) focusReadout();
+      else selectBand(next, true);
       return;
     }
     if (!(target instanceof HTMLInputElement) || !target.dataset.eqAdjust || target.disabled) return;
     // Leave caret navigation and selection to the native precise editor.
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") return;
+    const direction = ["ArrowUp", "PageUp"].includes(event.key) ? 1 : ["ArrowDown", "PageDown"].includes(event.key) ? -1 : 0;
+    const boundary = event.key === "Home" || event.key === "End";
     const field = target.dataset.eqAdjust as BandField;
     const current = getSettings().eq.bands[index][field];
     if (event.key === "Enter" || event.key === "Escape") {
       event.preventDefault(); event.stopPropagation();
       if (event.key === "Escape") setValue(target, current);
       target.blur();
+      root.querySelector<HTMLButtonElement>(".eq-column.is-selected button")?.focus();
     } else if (direction || boundary) {
       event.preventDefault(); event.stopPropagation();
       const step = direction * (event.key.startsWith("Page") ? 10 : 1) * (event.shiftKey ? 0.1 : 1);
@@ -507,6 +521,19 @@ export function setupEqControls(
   };
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
+  // Link the index to its plotted centre without selecting a different band,
+  // moving focus or invalidating the response while the pointer passes over it.
+  const linkBand = (event: PointerEvent) => {
+    if (root.dataset.eqMode !== "parametric" || event.pointerType === "touch") return;
+    const source = (event.target as Element).closest<HTMLElement | SVGCircleElement>("[data-eq-band-card], [data-eq-node]");
+    if (!source || (event.relatedTarget instanceof Node && source.contains(event.relatedTarget))) return;
+    const peer = source.dataset.eqNode !== undefined
+      ? root.querySelector(`[data-eq-band-card="${source.dataset.eqNode}"]`)
+      : root.querySelector(`[data-eq-node="${source.dataset.eqBandCard}"]`)?.parentElement;
+    peer?.toggleAttribute("data-eq-linked", event.type === "pointerover");
+  };
+  root.addEventListener("pointerover", linkBand, options);
+  root.addEventListener("pointerout", linkBand, options);
   root.addEventListener("click", onClick, options);
   root.addEventListener("change", onChange, options);
   root.addEventListener("pointerdown", onPointerDown, options);

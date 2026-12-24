@@ -191,7 +191,7 @@
   }
 }
 @container access-header (max-width: 875px) {
-  html .music-app[data-design="rhine"]:not([data-layout="portrait"]) .music-header .music-topnav > button:has(svg) > span { display: none; }
+  html .music-app[data-design="rhine"]:not([data-layout="portrait"]) .music-header .music-topnav > button > svg ~ span { display: none; }
 }
 /* Archive typography floats over the scene; the existing field layout stays shared. */
 @media (min-width: 721px) {

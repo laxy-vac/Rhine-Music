@@ -10,8 +10,10 @@ import {
   Object3D,
   ShaderMaterial,
 } from "three";
-import type { InstancedMesh } from "three";
-import { MusicAffineBox3 } from "./music-affine-box";
+import type { InstancedMesh, PerspectiveCamera } from "three";
+import { MusicAffineBox3 } from "./music-affine-box.ts";
+import type { MusicArrayAppearance } from "./music-array-appearance";
+import { MusicPoolOcclusion } from "./music-pool-occlusion.ts";
 
 const WORLD_MARGIN = 0.04;
 
@@ -90,19 +92,25 @@ function isMaterialBoundsSafe(mesh: InstancedMesh, material: Material, hasRestPo
 /**
  * Supplies a conservative, per-part main-camera slot list to MusicInstanceDrawList.
  * Call beginFrame with the existing whole-box visible list; shadows keep using
- * their original list. Each provider result preserves the source slot order.
+ * their original list. Only supported, depth-writing surfaces can opt into
+ * near-first submission by supplying the view matrix.
  */
 export class MusicPartDrawSlots {
   /** Diagnostic parity switch: false returns the unfiltered whole-box slot list. */
   enabled = true;
-  readonly stats = { wholeBoxInstances: 0, submittedInstances: 0, wholeBoxTriangles: 0, submittedTriangles: 0 };
+  occlusionEnabled = true;
+  readonly stats = { wholeBoxInstances: 0, submittedInstances: 0, wholeBoxTriangles: 0, submittedTriangles: 0, occludedTriangles: 0 };
 
+  private readonly occlusion = new MusicPoolOcclusion();
   private readonly states = new Map<InstancedMesh, MeshPartState>();
   private sourceSlots: readonly number[] = [];
   private frustum?: Frustum;
   private readonly instanceMatrix = new Matrix4();
   private readonly combinedMatrix = new Matrix4();
   private readonly worldBounds = new MusicAffineBox3();
+  private readonly nearFirst: number[] = [];
+  private depths = new Float32Array(0);
+  private sortedMatrix?: InstancedMesh["instanceMatrix"];
 
   /** Stable callback suitable for MusicInstanceDrawList's per-mesh slots argument. */
   readonly forMesh = (mesh: InstancedMesh): readonly number[] => {
@@ -115,9 +123,28 @@ export class MusicPartDrawSlots {
     return slots;
   };
 
-  beginFrame(meshes: readonly InstancedMesh[], slots: readonly number[], frustum: Frustum): void {
+  beginFrame(meshes: readonly InstancedMesh[], slots: readonly number[], frustum: Frustum, view?: Matrix4,
+    camera?: PerspectiveCamera, rows?: MusicArrayAppearance): void {
     this.sourceSlots = slots;
     this.frustum = frustum;
+    this.sortedMatrix = undefined;
+    this.occlusion.beginFrame(this.enabled && this.occlusionEnabled && view === camera?.matrixWorldInverse ? camera : undefined, rows);
+    this.stats.occludedTriangles = 0;
+    // Draw the closest opaque surfaces first so early depth rejection also
+    // works across the wrap seam. Never reorder blended, non-writing pools,
+    // logical pick slots or light casters. Sort once for all shared matrices.
+    const pool = meshes[0]?.instanceMatrix;
+    if (view && this.enabled && pool && slots.length > 1 && slots.every(i => i >= 0 && i < pool.count)) {
+      if (this.depths.length < pool.count) this.depths = new Float32Array(pool.count);
+      const d = this.depths, v = view.elements, m = pool.array;
+      this.nearFirst.length = slots.length;
+      for (let i = 0; i < slots.length; i++) {
+        const id = this.nearFirst[i] = slots[i], j = id * 16;
+        d[id] = v[2] * m[j + 12] + v[6] * m[j + 13] + v[10] * m[j + 14];
+      }
+      this.nearFirst.sort((a, b) => d[b] - d[a]);
+      this.sortedMatrix = pool;
+    }
     this.stats.wholeBoxInstances = this.stats.submittedInstances = 0;
     this.stats.wholeBoxTriangles = this.stats.submittedTriangles = 0;
 
@@ -135,18 +162,21 @@ export class MusicPartDrawSlots {
   }
 
   dispose(): void {
+    this.occlusion.beginFrame();
     this.states.clear();
     this.sourceSlots = [];
     this.frustum = undefined;
   }
 
   private filterMesh(mesh: InstancedMesh): readonly number[] {
-    const slots = this.sourceSlots;
     const frustum = this.frustum;
-    if (!this.enabled || !frustum || slots.length === 0 || !mesh.visible) return slots;
+    if (!this.enabled || !frustum || this.sourceSlots.length === 0 || !mesh.visible) return this.sourceSlots;
 
     const state = this.stateFor(mesh);
-    if (!state?.supported) return slots;
+    if (!state?.supported) return this.sourceSlots;
+    const mat = mesh.material;
+    const slots = this.sortedMatrix === mesh.instanceMatrix && !Array.isArray(mat) &&
+      !mat.transparent && mat.depthTest && mat.depthWrite && !mat.stencilWrite ? this.nearFirst : this.sourceSlots;
 
     const capacity = mesh.instanceMatrix.count;
     const count = mesh.count;
@@ -177,6 +207,8 @@ export class MusicPartDrawSlots {
       }
       if (frustum.intersectsBox(this.worldBounds)) result.push(slot);
     }
+    const removed = this.occlusion.filter(mesh, state.bounds, result);
+    if (removed) this.stats.occludedTriangles += removed * mesh.geometry.index!.count / 3;
     return result;
   }
 

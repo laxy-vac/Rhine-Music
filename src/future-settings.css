@@ -120,7 +120,7 @@ html .music-app[data-design="rhine"] #music-settings .settings-row > span > smal
 html .music-app[data-design="rhine"] #music-settings .settings-row:has(> input[type="checkbox"]) { grid-template-columns: var(--settings-label) auto; }
 html .music-app[data-design="rhine"] #music-settings .settings-row:has(> input[type="range"]) { grid-template-columns: var(--settings-label) minmax(0, 1fr) 92px; max-width: 960px; gap: 12px; }
 html .music-app[data-design="rhine"] #music-settings :is(.settings-row,.quality-range > div) > :is(.editable-range-value,.editable-range-number) { box-sizing: border-box; margin-inline: 0; width: 100%; min-width: 0; max-width: none; }
-html .music-app[data-design="rhine"] #music-settings #transition-settings .processing-setting-range:has(> :is(.editable-range-value,.editable-range-number)) > span > small { display: none; }
+html .music-app[data-design="rhine"] #music-settings #transition-settings .processing-setting-range > span:has(~ :is(.editable-range-value,.editable-range-number)) > small { display: none; }
 html .music-app[data-design="rhine"] #music-settings .settings-row > :is(input[type="number"],input[type="text"]):not(.editable-range-number) { justify-self: start; width: min(100%, 160px); min-width: 0; max-width: 100%; }
 html .music-app[data-design="rhine"] #music-settings .settings-row > :is(.settings-select-trigger,select:not(.settings-select-native)) { width: 100%; min-width: 0; max-width: 100%; }
 html .music-app[data-design="rhine"] #music-settings .settings-row > input[type="range"] { width: 100%; min-width: 0; max-width: none; }
@@ -152,7 +152,7 @@ html .music-app[data-design="rhine"] #music-settings .future-feedback-grid { dis
 html .music-app[data-design="rhine"] #music-settings .future-feedback-channel { min-width: 0; padding: 4px 0 0; }
 html .music-app[data-design="rhine"] #music-settings .future-feedback-channel + .future-feedback-channel { padding-left: 22px; border-left: 1px solid var(--settings-rule); }
 html .music-app[data-design="rhine"] #music-settings .future-feedback-channel .settings-row:has(>input[type="range"]) { grid-template-columns: minmax(0, 1fr) 72px; gap: 6px 10px; }
-html .music-app[data-design="rhine"] #music-settings .future-feedback-channel .settings-row:has(>input[type="range"]) > span { grid-column: 1 / -1; }
+html .music-app[data-design="rhine"] #music-settings .future-feedback-channel .settings-row > span:has(~input[type="range"]) { grid-column: 1 / -1; }
 
 /* Display has two small workspaces and one shared quality surface. */
 html .music-app[data-design="rhine"] #music-settings #graphics-display-settings { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
@@ -293,7 +293,7 @@ html .music-app[data-design="rhine"] #music-settings #about-settings > .known-is
   html .music-app[data-design="rhine"] #music-settings .settings-row:not(:has(>input[type="checkbox"])) { grid-template-columns: minmax(0,1fr); gap: 6px; }
   html .music-app[data-design="rhine"] #music-settings .settings-row > :is(.settings-select-trigger,select:not(.settings-select-native)) { max-width: none; }
   html .music-app[data-design="rhine"] #music-settings .settings-row:has(>input[type="range"]):not(:has(>input[type="checkbox"])) { grid-template-columns: minmax(0,1fr) 92px; gap: 6px 10px; }
-  html .music-app[data-design="rhine"] #music-settings .settings-row:has(>input[type="range"]) > span { grid-column: 1 / -1; }
+  html .music-app[data-design="rhine"] #music-settings .settings-row > span:has(~input[type="range"]) { grid-column: 1 / -1; }
   html .music-app[data-design="rhine"] #music-settings .future-style-shortcut { flex-direction: column; align-items: flex-start; }
   html .music-app[data-design="rhine"] #music-settings .quality-control.quality-range { grid-template-columns: minmax(0,1fr); }
   html .music-app[data-design="rhine"] #music-settings .quality-heading > .settings-select-trigger { max-width: 100%; }

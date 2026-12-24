@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { normalizeProcessing, processingDefault } from '../src/audio-processing-model.mjs';
-import { dbY, dragNode, hzX, nudge, plotBounds, scrub, selectedBand } from '../src/eq-gestures.ts';
+import { bandDestination, dbY, dragNode, fieldPosition, hzX, limits, nudge, plotBounds, scrub, selectedBand } from '../src/eq-gestures.ts';
 
 const src = new URL('../src/', import.meta.url).href;
 const hooks = registerHooks({
@@ -85,4 +85,67 @@ test('graphic mode retains direct faders; LSP never renders the standard preview
   const lsp = renderEqControls(normalizeProcessing({ eq: { engine: 'lsp' } }));
   assert.match(lsp, /lsp-native-editor/);
   assert.doesNotMatch(lsp, /eq-response-chart|eq-inspector|data-eq-adjust/);
+});
+
+test('the parametric index shows values, symbols and routing without duplicating edit controls', () => {
+  const settings = params(Array.from({ length: 6 }, (_, type) => ({
+    ...base, type, frequency: [10, 20, 996.14, 996.14, 95999.99, 96000][type], channels: type % 3,
+    gain: type === 5 ? -36 : 3.25, q: type === 4 ? 35.123456 : 0.001,
+  })));
+  const html = renderEqControls(settings, 4);
+  const ledger = html.slice(html.indexOf('class="eq-bank eq-ledger"'), html.indexOf('id="eq-inspector"'));
+  assert.doesNotMatch(ledger, /<input|<select/);
+  assert.equal(new Set([...ledger.matchAll(/class="eq-filter-symbol"[^>]*><path d="([^"]+)"/g)].map(m => m[1])).size, 6);
+  assert.deepEqual([...ledger.matchAll(/class="eq-channel">(\w+)</g)].map(m => m[1]), ['LR', 'L', 'R', 'LR', 'L', 'R']);
+  assert.deepEqual([...ledger.matchAll(/class="eq-db">([^<]+)</g)].map(m => m[1]), ['—', '—', '+3.25', '+3.25', '+3.25', '-36.00']);
+  assert.match(ledger, /<strong>95999\.99<\/strong>/);
+  assert.match(ledger, /<span class="eq-q">35\.123456</);
+  assert.equal((ledger.match(/tabindex="0"/g) || []).length, 1);
+  assert.match(ledger, /data-eq-focus-band="4"[^>]*aria-pressed="true"[^>]*tabindex="0"/);
+  for (const field of ['type', 'channels', 'frequency', 'gain', 'q', 'enabled']) {
+    assert.ok(html.includes(`data-processing-field="eq.bands.4.${field}"`));
+  }
+  assert.match(renderEqControls(params(Array(128).fill(base))), /data-eq-action="add-band" disabled/);
+  assert.doesNotMatch(renderEqControls(params(Array(127).fill(base))), /data-eq-action="add-band" disabled/);
+  assert.match(renderEqControls({ ...settings, bitPerfect: true }), /data-eq-action="add-band" disabled/);
+});
+
+test('roving keyboard selection follows each bank orientation and cannot leave its range', () => {
+  const row = (i, key) => bandDestination('parametric', i, 128, key);
+  assert.equal(row(0, 'ArrowDown'), 1);
+  assert.equal(row(1, 'ArrowUp'), 0);
+  assert.equal(row(0, 'PageDown'), 10);
+  assert.equal(row(9, 'PageUp'), 0);
+  assert.equal(row(119, 'PageDown'), 127);
+  assert.equal(row(125, 'End'), 127);
+  assert.equal(row(127, 'Home'), 0);
+  assert.equal(row(127, 'ArrowRight'), 127);
+  assert.equal(row(0, 'Enter'), undefined);
+  assert.equal(bandDestination('parametric', -1, 0, 'End'), undefined);
+  assert.equal(bandDestination('graphic', 30, 32, 'ArrowRight'), 31);
+  assert.equal(bandDestination('graphic', 31, 32, 'ArrowLeft'), 30);
+  assert.equal(bandDestination('graphic', 0, 5, 'ArrowUp'), 1);
+});
+
+test('readout marks follow the logarithmic Hz/Q and linear dB edit domains', () => {
+  for (const [field, { min, max }] of Object.entries(limits)) {
+    assert.equal(fieldPosition(field, min), 0);
+    assert.equal(fieldPosition(field, max), 1);
+    const centre = field === 'gain' ? 0 : Math.sqrt(min * max);
+    assert.ok(Math.abs(fieldPosition(field, centre) - .5) < 1e-12);
+  }
+  assert.equal(fieldPosition('q', 0), 0); // a bypassed, imported band may have Q = 0
+});
+
+test('graphic endpoints keep all independent faders and one editable gain', () => {
+  for (const count of [5, 32]) {
+    const bands = Array.from({ length: count }, (_, i) => ({ ...base, type: 2, frequency: 25.25 * (i + 1), q: 0, locked: i === 0 }));
+    const html = renderEqControls(normalizeProcessing({ eq: { mode: 'graphic', bands } }, { clamp: false }), count - 1);
+    assert.equal((html.match(/class="eq-graphic-gain"/g) || []).length, count);
+    assert.equal((html.match(/data-eq-adjust="gain"/g) || []).length, 1);
+    assert.match(html, /data-processing-field="eq.bands.0.gain"[^>]* disabled/);
+    assert.match(html, /data-eq-derived="frequency"/);
+    assert.match(html, /data-eq-derived="q"/);
+    assert.doesNotMatch(html, /eq-ledger|eq-filter-symbol|data-eq-action="add-band"/);
+  }
 });

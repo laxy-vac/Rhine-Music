@@ -62,6 +62,13 @@ export class CoverContentCache {
     return this.entriesByKey.get(key)?.atlasSlot;
   }
 
+  /** Retire one physical owner without discarding reusable atlas pixels. */
+  unbind(physicalSlot: number): void {
+    this.assertPhysicalSlot(physicalSlot);
+    const atlasSlot = this.physicalAtlasSlots[physicalSlot]!;
+    if (atlasSlot !== UNBOUND) this.release(physicalSlot, this.entriesByAtlasSlot[atlasSlot]!);
+  }
+
   bind(physicalSlot: number, key: string): CoverContentBinding {
     this.assertPhysicalSlot(physicalSlot);
     if (typeof key !== "string") throw new TypeError("Cover atlas keys must be strings.");

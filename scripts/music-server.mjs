@@ -1,5 +1,7 @@
 import http from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { LibraryCatalog } from './library-catalog.mjs'
+import { boundedSource, networkTimeout } from './music-source-file.mjs'
+import { encodeBrowse } from '../src/music-browse-wire.mjs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promises as fs, createReadStream } from 'node:fs'
@@ -57,8 +59,18 @@ async function onlineApi(online, request, response, route, url) {
 }
 
 function json(response, status, data) {
+  if (response.destroyed) return
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
   response.end(JSON.stringify(data))
+}
+
+// The request body can be fully received long before a source is available.
+// Cancel only the disconnected reader, never a successfully acknowledged job.
+function playbackSignal(response) {
+  const controller = new AbortController()
+  if (response.destroyed) controller.abort()
+  else response.once('close', () => { if (!response.writableFinished) controller.abort() })
+  return controller.signal
 }
 
 async function bodyJson(request, maxBytes = 128 * 1024) {
@@ -97,11 +109,13 @@ export function parseRange(header, size) {
 }
 
 async function serveFile(request, response, descriptor, { cache = 'no-cache' } = {}) {
-  const [actualPath, actualRoot] = await Promise.all([fs.realpath(descriptor.path), fs.realpath(descriptor.allowedRoot)])
-  const relative = path.relative(actualRoot, actualPath)
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw Object.assign(new Error('文件已移出配置的音乐目录'), { status: 403 })
-  const stat = await fs.stat(actualPath)
-  if (!stat.isFile()) throw Object.assign(new Error('文件不存在'), { status: 404 })
+  // A cached cover must not be a link back to a source file. Reject replaced
+  // directories first, before resolving or opening any path beneath them.
+  if (descriptor.embedded && (!(await fs.lstat(path.dirname(descriptor.path))).isDirectory() ||
+      !(await fs.lstat(descriptor.path)).isFile())) throw Object.assign(new Error('封面缓存不可用，请刷新索引。'), { status: 404 })
+  const timeout = networkTimeout(descriptor)
+  const { source: actualPath, stat } = await boundedSource(descriptor, timeout ? { signal: playbackSignal(response) } : undefined)
+  if (response.destroyed) return
   const range = parseRange(request.headers.range, stat.size)
   const headers = {
     'Content-Type': descriptor.mime ?? MIME[path.extname(actualPath).toLowerCase()] ?? 'application/octet-stream',
@@ -120,6 +134,13 @@ async function serveFile(request, response, descriptor, { cache = 'no-cache' } =
   response.writeHead(range ? 206 : 200, headers)
   if (request.method === 'HEAD' || stat.size === 0) return response.end()
   const stream = createReadStream(actualPath, range ?? {})
+  if (timeout) {
+    // Bound opening the file, not a listener's deliberate pause/backpressure.
+    const timer = setTimeout(() => stream.destroy(new Error('网络音频读取超时')), timeout)
+    const clear = () => clearTimeout(timer)
+    stream.once('data', clear)
+    stream.once('close', clear)
+  }
   stream.on('error', () => response.destroy())
   response.on('close', () => stream.destroy())
   stream.pipe(response)
@@ -204,20 +225,12 @@ export async function createMusicServer({
   const interfaceAudio = new InterfaceAudio({ native, dataDir: store.dataDir ?? dataDir })
   const beforeMusicOutput = native.beforeMusicOutput
   native.beforeMusicOutput = async () => { await interfaceAudio.cancel(); await beforeMusicOutput?.call(native) }
-  // A fresh server must never acknowledge a token from a previous process.
-  // Providers without revision support retain the original full response.
-  const epoch = randomUUID()
-  const catalogToken = () => Number.isSafeInteger(store.catalogRevision) && Number.isSafeInteger(ftp.catalogRevision) && store.statusSnapshot
-    ? `${epoch}:${store.catalogRevision}:${ftp.catalogRevision}` : undefined
-  const snapshot = () => {
-    const local = store.snapshot(), remote = ftp.snapshot()
-    return { ...local, albums: [...local.albums, ...remote], genres: [...local.genres, ...(remote.length ? [{ id: 'ftp-library', name: 'FTP 音乐', albumCount: remote.length }] : [])], ftp: ftp.status() }
-  }
+  const catalog = new LibraryCatalog(store, ftp)
+  let sonyRequest = 0
   const lyrics = new LyricsLibrary({ dataDir: store.dataDir ?? dataDir, resolveTrack: async id => {
-    for (const album of snapshot().albums) {
-      const track = album.tracks.find(track => track.id === id);
-      if (track) return { track, album };
-    }
+    const indexed = catalog.track(id)
+    if (indexed) return indexed
+    if (!id?.startsWith('onlinetrack-')) return null
     const savedOnline = await online.snapshot();
     for (const album of savedOnline.albums ?? []) {
       const track = album.tracks.find(track => track.id === id);
@@ -237,6 +250,7 @@ export async function createMusicServer({
       // On Windows ':' would address NTFS alternate data streams (/index.html::$DATA) or other drives.
       if (route.includes('\0') || route.includes('\\') || (isWindows && route.includes(':'))) return json(response, 400, { error: '无效路径' })
       const get = request.method === 'GET' || request.method === 'HEAD'
+      const compact = url.searchParams.get('view') === 'browse'
       if (route === '/api/interface-audio/configure' && request.method === 'POST') return json(response,200,interfaceAudio.configure(await bodyJson(request)))
       if (route === '/api/interface-audio/play' && request.method === 'POST') return json(response,200,await interfaceAudio.play(await bodyJson(request,NATIVE_SETTINGS_BODY_MAX)))
       if (route === '/api/interface-audio/stop' && request.method === 'POST') return json(response,200,await interfaceAudio.stop(await bodyJson(request)))
@@ -250,16 +264,21 @@ export async function createMusicServer({
       if (route === '/api/native/eq-editor' && request.method === 'POST') return json(response,200,await native.eqEditor(await bodyJson(request,NATIVE_SETTINGS_BODY_MAX)))
       if (route === '/api/native/current' && request.method === 'POST') return json(response,200,await native.current(await bodyJson(request)))
       if (route === '/api/native/refresh' && request.method === 'POST') { await bodyJson(request); return json(response,200,await native.refresh()) }
-      if (route === '/api/native/start' && request.method === 'POST') return json(response,200,await native.start(await bodyJson(request,NATIVE_SETTINGS_BODY_MAX)))
-      if (route === '/api/native/queue' && request.method === 'POST') return json(response,200,await native.queue(await bodyJson(request,NATIVE_SETTINGS_BODY_MAX)))
-      if (route === '/api/native/control' && request.method === 'POST') return json(response,200,await native.control(await bodyJson(request,NATIVE_SETTINGS_BODY_MAX)))
+      if (route === '/api/native/start' && request.method === 'POST') return json(response,200,await native.start(await bodyJson(request,NATIVE_SETTINGS_BODY_MAX), playbackSignal(response)))
+      if (route === '/api/native/queue' && request.method === 'POST') return json(response,200,await native.queue(await bodyJson(request,NATIVE_SETTINGS_BODY_MAX), playbackSignal(response)))
+      if (route === '/api/native/control' && request.method === 'POST') return json(response,200,await native.control(await bodyJson(request,NATIVE_SETTINGS_BODY_MAX), playbackSignal(response)))
       if (route === '/api/sony/status' && get) return json(response, 200, await sony.status())
-      if (route === '/api/sony/cache/clear' && request.method === 'POST') { await bodyJson(request); await native.stopCurrent(); return json(response,200,await sony.clearCache()) }
+      if (route === '/api/sony/cache/clear' && request.method === 'POST') { await bodyJson(request); ++sonyRequest; await native.stopCurrent(); return json(response,200,await sony.clearCache()) }
       if (route === '/api/sony/prepare' && request.method === 'POST') {
         const value = await bodyJson(request)
         sonySettings(value.settings)
-        if (typeof value.trackId === 'string' && value.trackId.startsWith('ftp-')) await ftp.ensure(value.trackId)
-        return json(response, 202, await sony.prepare(value.trackId, value.settings, { streaming: value.streaming ?? true, parallel: value.parallel ?? true, dsdToPcm: value.dsdToPcm ?? false, startPosition:value.startPosition??0 }))
+        const intent = ++sonyRequest
+        const isCurrent = () => intent === sonyRequest && !response.destroyed
+        const signal = playbackSignal(response)
+        if (typeof value.trackId === 'string' && value.trackId.startsWith('ftp-'))
+          await ftp.ensure(value.trackId, { signal, isCurrent })
+        if (!isCurrent()) return json(response, 409, { error: '此播放请求已被取消。' })
+        return json(response, 202, await sony.prepare(value.trackId, value.settings, { streaming: value.streaming ?? true, parallel: value.parallel ?? true, dsdToPcm: value.dsdToPcm ?? false, startPosition:value.startPosition??0, isCurrent, signal }))
       }
       const sonyJob = /^\/api\/sony\/jobs\/([a-f0-9]{64})$/.exec(route)
       if (sonyJob && get) return json(response, 200, sony.job(sonyJob[1]))
@@ -277,31 +296,39 @@ export async function createMusicServer({
       if (route === '/api/ftp/cache/clear' && request.method === 'POST') { await native.stopCurrent(); return json(response,200,await ftp.clearCache()) }
       if (route === '/api/ftp/scan' && request.method === 'POST') { void ftp.scan().catch(() => {}); return json(response,202,ftp.status()) }
       const ftpAudio = /^\/api\/ftp\/audio\/(ftp-[a-f0-9]{40})$/.exec(route)
-      if (ftpAudio && get) return await serveFile(request,response,await ftp.ensure(ftpAudio[1]),{ cache: 'private, no-cache' })
+      if (ftpAudio && get) return await serveFile(request,response,await ftp.ensure(ftpAudio[1], { signal: playbackSignal(response) }),{ cache: 'private, no-cache' })
       const ftpArtwork = /^\/api\/ftp\/artwork\/(ftp-album-[a-f0-9]{32})$/.exec(route)
       if(ftpArtwork&&get){const file=ftp.artworkFile(ftpArtwork[1]);if(!file)return json(response,404,{error:'FTP 专辑没有缓存封面'});return await serveFile(request,response,file,{cache:'private, max-age=3600'})}
       if (route === '/api/health' && get) return json(response, 200, { service: 'rhine-local-music', projectDir: PROJECT_DIR, pid: process.pid })
       if (route === '/api/library' && get) {
         // A user or Codex can edit genre-rules.json while the player is running.
         await store.reloadRules()
-        const catalogRevision = catalogToken()
-        if (catalogRevision && url.searchParams.get('ifCatalog') === catalogRevision)
-          return json(response, 200, { ...store.statusSnapshot(), ftp: ftp.status(), catalogRevision, unchanged: true })
-        return json(response, 200, { ...snapshot(), catalogRevision })
+        const snapshot = catalog.snapshot(compact, url.searchParams.get('ifCatalog'))
+        return json(response, 200, compact && url.searchParams.get('wire') === '1' ? encodeBrowse(snapshot) : snapshot)
       }
+      if (route === '/api/library/album' && get)
+        return json(response, 200, catalog.detail(url.searchParams.get('albumId'), url.searchParams.get('ifCatalog')))
       if (route === '/api/library/scan' && request.method === 'POST') {
         const value = await bodyJson(request)
         if (store.metadataWrites) return json(response, 409, { error: '正在写入歌曲标签，请保存完成后再扫描。' })
-        if (store.scanPromise) return json(response, 202, store.snapshot())
+        if (store.scanPromise && value.roots !== undefined) return json(response, 409, { error: '扫描进行中，目录修改尚未应用。' })
+        if (store.scanPromise) return json(response, 202, catalog.snapshot(compact))
         const roots = value.roots === undefined ? undefined : safeRootList(value.roots)
         void store.scan({ roots }).catch(() => {})
-        return json(response, 202, store.snapshot())
+        return json(response, 202, catalog.snapshot(compact))
       }
       if (route === '/api/genre-rules' && get) {
         await store.reloadRules()
         return json(response, 200, store.rules)
       }
-      if (route === '/api/genre-rules' && request.method === 'POST') return json(response, 200, await store.updateRules(await bodyJson(request)))
+      if (route === '/api/genre-rules' && request.method === 'POST') {
+        const rules = await bodyJson(request)
+        const before = store.rules.albumOverrides, after = rules.albumOverrides ?? {}
+        // Removing or renaming an existing network override is a change too.
+        const ids = new Set([...Object.keys(before), ...Object.keys(after)])
+        catalog.assertLocal([...ids].filter(id => before[id] !== after[id]))
+        return json(response, 200, await store.updateRules(rules))
+      }
       if (['/api/config', '/api/library/config'].includes(route)) {
         if (get) return json(response, 200, { ...store.config, musicBrainzConfigured: !!store.musicBrainzContact })
         if (request.method === 'POST') {
@@ -313,23 +340,29 @@ export async function createMusicServer({
       }
       if (route === '/api/library/enrich' && request.method === 'POST') {
         const value = await bodyJson(request)
+        if (value.albumIds !== undefined && (!Array.isArray(value.albumIds) || value.albumIds.length > 10000 || value.albumIds.some((id) => typeof id !== 'string'))) return json(response, 400, { error: 'albumIds 必须是专辑 ID 数组' })
+        if (value.albumIds) catalog.assertLocal(value.albumIds)
         if (!validMusicBrainzEmail(store.musicBrainzContact)) return json(response, 400, { error: 'MusicBrainz 资料读取需要有效的联系邮箱。音乐仍可本地播放。' })
         const sourceSettings = await metadataEditor.requireSources().settings()
         if (!sourceSettings.sources.some(source => source.id === 'musicbrainz' && source.enabled)) return json(response, 400, { error: 'MusicBrainz 来源已关闭，请在全局专辑资料来源中启用后再读取制作信息。' })
-        if (value.albumIds !== undefined && (!Array.isArray(value.albumIds) || value.albumIds.some((id) => typeof id !== 'string'))) return json(response, 400, { error: 'albumIds 必须是专辑 ID 数组' })
         void store.enrich({ albumIds: value.albumIds, force: true }).catch(() => {})
-        return json(response, 202, store.snapshot())
+        return json(response, 202, catalog.snapshot(compact))
       }
       if (route === '/api/library/introductions' && request.method === 'POST') {
         const value = await bodyJson(request)
         if (value.albumIds !== undefined && (!Array.isArray(value.albumIds) || value.albumIds.length > 10000 || value.albumIds.some((id) => typeof id !== 'string'))) return json(response, 400, { error: 'albumIds 必须是专辑 ID 数组' })
+        if (value.albumIds) catalog.assertLocal(value.albumIds)
         if (value.force !== undefined && typeof value.force !== 'boolean') return json(response, 400, { error: 'force 必须为布尔值' })
         if (store.globalApplyPreparing) return json(response, 409, { error: '正在应用全局专辑资料来源，请稍后重试。' })
         void store.updateIntroductions({ albumIds: value.albumIds, force: value.force ?? false }).catch(() => {})
-        return json(response, 202, store.snapshot())
+        return json(response, 202, catalog.snapshot(compact))
       }
       if (route.startsWith('/api/album-info/')) {
-        if (route === '/api/album-info/document' && get) return json(response, 200, metadataEditor.document(url.searchParams.get('albumId')))
+        if (route === '/api/album-info/document' && get) {
+          const id = url.searchParams.get('albumId')
+          catalog.assertLocal([id])
+          return json(response, 200, metadataEditor.document(id))
+        }
         if (route === '/api/album-info/sources' && get) return json(response, 200, await metadataEditor.requireSources().settings())
         if (route === '/api/album-info/sources' && request.method === 'POST') return json(response, 200, await metadataEditor.requireSources().saveSettings(await bodyJson(request)))
         if (route === '/api/album-info/apply-global' && request.method === 'POST') {
@@ -342,7 +375,7 @@ export async function createMusicServer({
             await metadataEditor.requireSources().saveSettings(value.settings)
             store.globalApplyPreparing = false
             void store.updateIntroductions({ force: true, overwriteManual: value.overwriteManual }).catch(() => {})
-            return json(response, 202, store.snapshot())
+            return json(response, 202, catalog.snapshot(compact))
           } finally {
             store.globalApplyPreparing = false
           }
@@ -357,19 +390,26 @@ export async function createMusicServer({
         }
         if (request.method === 'POST') {
           const value = await bodyJson(request, route === '/api/album-info/save' ? 12 * 1024 * 1024 : 128 * 1024)
+          if (route === '/api/album-info/search' || route === '/api/album-info/save') catalog.assertLocal([value.albumId])
           const aborter = new AbortController()
           response.once('close', () => aborter.abort())
           if (route === '/api/album-info/search') return json(response, 200, await metadataEditor.search(value, aborter.signal))
           if (route === '/api/album-info/candidate') return json(response, 200, await metadataEditor.candidate(value.candidateId, aborter.signal))
-          if (route === '/api/album-info/save') { await metadataEditor.saveAlbum(value); return json(response, 200, snapshot()) }
+          if (route === '/api/album-info/save') { await metadataEditor.saveAlbum(value); return json(response, 200, catalog.snapshot(compact)) }
         }
         return json(response, 404, { error: '专辑资料操作不存在。' })
       }
       if (route.startsWith('/api/track-info/')) {
-        if (route === '/api/track-info/document' && get) return json(response, 200, await metadataEditor.trackDocument(url.searchParams.get('trackId')))
+        if (route === '/api/track-info/document' && get) {
+          const id = url.searchParams.get('trackId')
+          catalog.assertLocal([id], true)
+          return json(response, 200, await metadataEditor.trackDocument(id))
+        }
         if (route === '/api/track-info/save' && request.method === 'POST') {
-          await metadataEditor.saveTrack(await bodyJson(request, 20 * 1024 * 1024))
-          return json(response, 200, snapshot())
+          const value = await bodyJson(request, 20 * 1024 * 1024)
+          catalog.assertLocal([value.trackId], true)
+          await metadataEditor.saveTrack(value)
+          return json(response, 200, catalog.snapshot(compact))
         }
         const cover = /^\/api\/track-info\/cover\/([a-zA-Z0-9-]+)$/.exec(route)
         if (cover && get) {
@@ -431,6 +471,7 @@ export async function createMusicServer({
   })
   server.requestTimeout = 30_000
   server.once('close', () => {
+    ++sonyRequest
     if (!providedStore) store.lookup.close()
     sony.close(); ftp.close(); void interfaceAudio.close().finally(() => native.close()).catch(() => {})
   })

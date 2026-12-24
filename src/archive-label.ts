@@ -1,8 +1,18 @@
 import { isDsdAlbum, isHiResAlbum } from "./hi-res.ts";
 import type { MusicAlbum } from "./music-types.ts";
 
-const LABEL_WIDTH = 1024;
-const LABEL_HEIGHT = 440;
+export const LABEL_WIDTH = 1024;
+export const LABEL_HEIGHT = 440;
+export const LABEL_NUMBER = {
+  prefix: "NO.", font: "bold 130px MiSans, sans-serif", ink: "#171713",
+  x: 22, baseline: 360, right: 774, // leave a gutter before the mark at x=790
+} as const;
+
+export function formatLabelNumber(index: number | undefined): string {
+  const number = typeof index === "number" && Number.isSafeInteger(index) && index >= 0
+    ? String(index + 1).padStart(3, "0") : "---";
+  return LABEL_NUMBER.prefix + number;
+}
 
 function isReadyMark(mark: CanvasImageSource): boolean {
   const image = mark as unknown as {
@@ -38,7 +48,7 @@ export function paintArchiveLabel(
   canvas: HTMLCanvasElement,
   index: number | undefined,
   mark?: CanvasImageSource,
-  options: { fit?: "stretch" | "contain"; background?: boolean } = {},
+  options: { fit?: "stretch" | "contain"; background?: boolean; prefixOnly?: boolean } = {},
 ): void {
   const context = canvas.getContext("2d");
   if (!context) return;
@@ -70,12 +80,10 @@ export function paintArchiveLabel(
     context.font = "32px MiSans, sans-serif";
     context.fillStyle = "#878476";
     context.fillText("INTERNAL DATABASE", 25, 174);
-    context.fillStyle = "#171713";
-    context.font = "bold 130px MiSans, sans-serif";
-    const number = typeof index === "number" && Number.isFinite(index) && Number.isInteger(index) && index >= 0
-      ? String(index + 1).padStart(3, "0")
-      : "---";
-    context.fillText(`NO.${number}`, 22, 360);
+    const { prefix, font, ink, x, baseline, right } = LABEL_NUMBER;
+    context.fillStyle = ink;
+    context.font = font;
+    context.fillText(options.prefixOnly ? prefix : formatLabelNumber(index), x, baseline, right - x);
     context.fillRect(782, 32, 221, 39);
     context.fillStyle = "#eee9de";
     context.font = "24px MiSans, sans-serif";

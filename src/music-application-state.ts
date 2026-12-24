@@ -56,13 +56,15 @@ export class MusicApplicationState {
     if (view.layout === this.viewValue.layout && view.show === this.viewValue.show &&
       view.group === this.viewValue.group && view.sort === this.viewValue.sort &&
       view.gridPageSize === this.viewValue.gridPageSize && text === this.queryValue) return;
-    const gridResultsChanged = view.show !== this.viewValue.show || view.group !== this.viewValue.group ||
-      view.sort !== this.viewValue.sort || view.gridPageSize !== this.viewValue.gridPageSize || text !== this.queryValue;
+    // Layout and pagination project the same ordered, filtered entries. They
+    // must not synchronously sort the entire track catalog on every flight.
+    const entriesChanged = view.show !== this.viewValue.show || view.group !== this.viewValue.group ||
+      view.sort !== this.viewValue.sort || text !== this.queryValue;
+    if (entriesChanged || view.gridPageSize !== this.viewValue.gridPageSize) this.gridPageValue = 0;
     this.viewValue = Object.freeze(view);
     if (view.layout !== "grid") this.spatialLayoutValue = view.layout;
     this.queryValue = text;
-    if (gridResultsChanged) this.gridPageValue = 0;
-    this.catalogRevisionValue++;
+    if (entriesChanged) this.catalogRevisionValue++;
   }
 
   configureCatalogFilters(next: unknown) {

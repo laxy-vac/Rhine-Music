@@ -54,9 +54,9 @@
   left: 0;
   top: 50%;
   width: 100%;
-  height: var(--ruler-height, var(--tick-rest));
+  height: var(--tick-height);
   transform: translateY(-50%);
-  opacity: var(--ruler-opacity, 0.28);
+  opacity: 0.28;
   background: var(--ink);
   pointer-events: none;
 }

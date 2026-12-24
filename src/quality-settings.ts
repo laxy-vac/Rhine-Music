@@ -1,11 +1,12 @@
-import { trUi, ui, uiLanguage } from "./i18n";
+import { trUi, ui, uiLanguage } from "./i18n.ts";
 import type { MusicLayout } from "./music-view-settings";
 import {
+  frameRateLimits,
   matchingPreset,
   presetLabels,
   type QualityPreset,
   type RenderQuality,
-} from "./render-quality";
+} from "./render-quality.ts";
 
 function select(
   quality: RenderQuality,
@@ -65,6 +66,7 @@ export function qualityMarkup(
   separateMotion = false,
 ) {
   const preset = matchingPreset(quality, separateMotion);
+  const english = uiLanguage() === "en";
   return ui`<section class="quality-settings" aria-label="画质设置">
     <div class="quality-heading"><h3>RENDER QUALITY <span>渲染画质</span></h3><select id="quality-preset" aria-label="画质预设">${(Object.keys(presetLabels) as QualityPreset[]).map((key) => `<option value="${key}" ${preset === key ? "selected" : ""}>${presetLabels[key]}</option>`).join("")}<option value="custom" disabled ${preset === "custom" ? "selected" : ""}>自定义</option></select></div>
     <p class="quality-summary" id="quality-summary" aria-live="polite"></p>
@@ -103,6 +105,13 @@ export function qualityMarkup(
         ["local", trUi("局部")],
         ["full", trUi("完整")],
       ],
+    )}
+    ${select(
+      quality,
+      "maxFps",
+      english ? "Maximum frame rate" : "最高帧率",
+      english ? "3D views, including album details. Independent of quality presets." : "限制三维视图（含专辑详情），不随画质预设更改。",
+      frameRateLimits.map((fps) => [fps, fps ? `${fps} FPS` : english ? "Unlimited" : "不限"]),
     )}
     </div>` : ""}
     <details class="quality-advanced"><summary>精细设置 <span>清晰度 / 材质 / 阴影</span></summary><div class="quality-grid">

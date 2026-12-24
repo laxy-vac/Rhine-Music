@@ -83,8 +83,9 @@ function setInvalid(editor: HTMLInputElement, message: string) {
 export function setupEditableRanges(root: Document | HTMLElement = document) {
   const records = new Map<HTMLInputElement, EditableRangeRecord>();
   const progressRecords = new Map<HTMLInputElement, RangeProgressRecord>();
+  const outputRanges = new WeakMap<Node, HTMLInputElement>();
   const documentRef = root instanceof Document ? root : root.ownerDocument;
-  const observer = new MutationObserver(() => sync());
+  const observer = new MutationObserver(onMutations);
   const futureInteraction = setupFutureRangeInteraction(root, range => {
     const record = records.get(range);
     return record ? { valueButton: record.valueButton, label: () => valueLabel(record), editing: () => !!record.editor } : undefined;
@@ -100,6 +101,13 @@ export function setupEditableRanges(root: Document | HTMLElement = document) {
         lastValue: "",
       };
       progressRecord.update = () => {
+        const record = records.get(range);
+        if (record && !record.editor) {
+          const button = record.valueButton;
+          if (button.disabled !== range.disabled) button.disabled = range.disabled;
+          const label = valueLabel(record);
+          if (button.textContent !== label) button.textContent = label;
+        }
         const rawMin = range.min === "" ? 0 : Number(range.min);
         const rawMax = range.max === "" ? 100 : Number(range.max);
         const min = Number.isFinite(rawMin) ? rawMin : 0;
@@ -136,6 +144,7 @@ export function setupEditableRanges(root: Document | HTMLElement = document) {
     const button = record.valueButton;
     record.editor = undefined;
     editor.replaceWith(button);
+    button.disabled = record.range.disabled;
     button.textContent = valueLabel(record);
     if (focus && button.isConnected) button.focus({ preventScroll: true });
   };
@@ -204,107 +213,117 @@ export function setupEditableRanges(root: Document | HTMLElement = document) {
     button.title = rangeUnit(range) ? ui`点击输入数值 · 单位${rangeUnit(range)}` : trUi("点击输入数值");
     button.addEventListener("click", () => startEditor(records.get(range)!));
     let hiddenOutput: HTMLOutputElement | undefined;
+    let outputWasHidden: boolean | undefined;
+    let outputWasAriaHidden: string | null | undefined;
     if (range.id === "playback-volume" || range.id === "playback-progress" || range.dataset.quality !== undefined) {
       const outputSelector = range.id === "playback-volume" ? "#playback-volume-value" : range.id === "playback-progress" ? "#playback-elapsed" : undefined;
       hiddenOutput = outputSelector ? documentRef.querySelector<HTMLOutputElement>(outputSelector) || undefined
         : Array.from(range.parentElement?.querySelectorAll<HTMLOutputElement>('output[data-quality-output]') ?? [])
           .find(output => output.dataset.qualityOutput === range.dataset.quality);
       if (hiddenOutput) {
-        const outputWasHidden = hiddenOutput.hidden;
-        const outputWasAriaHidden = hiddenOutput.getAttribute("aria-hidden");
+        outputWasHidden = hiddenOutput.hidden;
+        outputWasAriaHidden = hiddenOutput.getAttribute("aria-hidden");
         hiddenOutput.hidden = true;
         hiddenOutput.setAttribute("aria-hidden", "true");
         hiddenOutput.insertAdjacentElement("beforebegin", button);
+        outputRanges.set(hiddenOutput, range);
         observer.observe(hiddenOutput, { childList: true, characterData: true, subtree: true });
-        const record: EditableRangeRecord = { range, valueButton: button, hiddenOutput, outputWasHidden, outputWasAriaHidden, previousTitle: range.getAttribute("title") };
-        records.set(range, record);
-        button.textContent = valueLabel(record);
-        range.addEventListener("input", () => {
-          if (record.editor) return;
-          const label = valueLabel(record);
-          if (button.textContent !== label) button.textContent = label;
-        });
-        range.addEventListener("change", () => {
-          if (record.editor) return;
-          const label = valueLabel(record);
-          if (button.textContent !== label) button.textContent = label;
-        });
-        return;
-      } else range.insertAdjacentElement("afterend", button);
-    } else {
-      range.insertAdjacentElement("afterend", button);
+      }
     }
-    const record: EditableRangeRecord = { range, valueButton: button, hiddenOutput, previousTitle: range.getAttribute("title") };
-    records.set(range, record);
-    button.textContent = valueLabel(record);
-    range.addEventListener("input", () => {
-      if (record.editor) return;
-      button.textContent = valueLabel(record);
-    });
-    range.addEventListener("change", () => {
-      if (record.editor) return;
-      button.textContent = valueLabel(record);
+    if (!hiddenOutput) range.insertAdjacentElement("afterend", button);
+    records.set(range, {
+      range, valueButton: button, hiddenOutput, outputWasHidden, outputWasAriaHidden,
+      previousTitle: range.getAttribute("title"),
     });
   };
 
-  const sync = () => {
-    futureInteraction.sync();
-    const candidates: HTMLInputElement[] = [];
-    if (root instanceof Document) candidates.push(...root.querySelectorAll<HTMLInputElement>(RANGE_SELECTOR));
-    else {
-      if (root.matches(RANGE_SELECTOR)) candidates.push(root as HTMLInputElement);
-      candidates.push(...root.querySelectorAll<HTMLInputElement>(RANGE_SELECTOR));
-    }
-    for (const range of candidates) {
-      updateRangeProgress(range);
-      if (!records.has(range)) createRecord(range);
-      const record = records.get(range);
-      if (!record) continue;
-      if (record.editor) continue;
-      if (record.valueButton.disabled !== range.disabled) record.valueButton.disabled = range.disabled;
-      const label = valueLabel(record);
-      if (record.valueButton.textContent !== label) record.valueButton.textContent = label;
-    }
-    for (const [range, progressRecord] of progressRecords) {
-      if (range.isConnected) continue;
-      restoreRangeProgress(range, progressRecord);
+  function releaseRange(range: HTMLInputElement) {
+    const progress = progressRecords.get(range);
+    if (progress) {
+      restoreRangeProgress(range, progress);
       progressRecords.delete(range);
     }
-    for (const [range, record] of records) {
-      if (range.isConnected) continue;
-      record.valueButton.remove();
-      if (record.hiddenOutput) {
-        record.hiddenOutput.hidden = record.outputWasHidden ?? false;
-        if (record.outputWasAriaHidden === null || record.outputWasAriaHidden === undefined) record.hiddenOutput.removeAttribute("aria-hidden");
-        else record.hiddenOutput.setAttribute("aria-hidden", record.outputWasAriaHidden);
-      }
-      records.delete(range);
+    const record = records.get(range);
+    if (!record) return;
+    cancelEditor(record);
+    record.valueButton.remove();
+    if (record.hiddenOutput) {
+      outputRanges.delete(record.hiddenOutput);
+      record.hiddenOutput.hidden = record.outputWasHidden ?? false;
+      if (record.outputWasAriaHidden == null) record.hiddenOutput.removeAttribute("aria-hidden");
+      else record.hiddenOutput.setAttribute("aria-hidden", record.outputWasAriaHidden);
     }
-  };
+    if (record.previousTitle === null) range.removeAttribute("title");
+    else range.setAttribute("title", record.previousTitle);
+    records.delete(range);
+  }
+
+  function syncRange(range: HTMLInputElement) {
+    if (!range.isConnected || !root.contains(range) || !range.matches(RANGE_SELECTOR)) {
+      releaseRange(range);
+      return;
+    }
+    if (!records.has(range)) createRecord(range);
+    updateRangeProgress(range);
+  }
+
+  function onMutations(mutations: MutationRecord[]) {
+    const changed = new Set<HTMLInputElement>();
+    function collect(node: Node) {
+      if (!(node instanceof Element)) return;
+      if (node instanceof HTMLInputElement) {
+        if (progressRecords.has(node) || node.matches(RANGE_SELECTOR)) changed.add(node);
+      } else if (node.firstElementChild) {
+        node.querySelectorAll<HTMLInputElement>(RANGE_SELECTOR).forEach(range => changed.add(range));
+      }
+    }
+    for (const mutation of mutations) {
+      const { target, attributeName } = mutation;
+      if (mutation.type === "attributes") {
+        if (target instanceof HTMLInputElement || attributeName === "hidden" || attributeName === "inert" ||
+            attributeName === "open" || attributeName === "data-page" || attributeName === "data-design" ||
+            (attributeName === "disabled" && target instanceof HTMLFieldSetElement)) collect(target);
+        continue;
+      }
+      // The player changes .value without dispatching input, then writes the
+      // paired output. Refresh just that range, including Text.data changes.
+      const owner = target instanceof Element ? target : target.parentElement;
+      const output = owner?.closest("output");
+      const range = output && outputRanges.get(output);
+      if (range) changed.add(range);
+      // A case-part switch writes several input.value properties, publishing
+      // only the material label. It does not dispatch synthetic input events.
+      if (owner?.matches("[data-material-part]")) {
+        const editor = owner.closest(".case-editor");
+        if (editor) collect(editor);
+      }
+      mutation.addedNodes.forEach(collect);
+      mutation.removedNodes.forEach(collect);
+    }
+    if (!changed.size) return;
+    futureInteraction.sync();
+    changed.forEach(syncRange);
+  }
+
+  function sync() {
+    futureInteraction.sync();
+    for (const range of progressRecords.keys()) {
+      if (!root.contains(range) || !range.matches(RANGE_SELECTOR)) releaseRange(range);
+    }
+    if (root instanceof HTMLInputElement && root.matches(RANGE_SELECTOR)) syncRange(root);
+    root.querySelectorAll<HTMLInputElement>(RANGE_SELECTOR).forEach(syncRange);
+  }
 
   sync();
   const observeRoot = root instanceof Document ? root.documentElement : root;
-  observer.observe(observeRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ["min", "max", "step", "value", "disabled", "hidden", "inert", "open", "data-page", "data-design"] });
+  observer.observe(observeRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ["type", "min", "max", "step", "value", "aria-valuetext", "disabled", "hidden", "inert", "open", "data-page", "data-design"] });
 
   return {
     sync,
     destroy() {
       observer.disconnect();
       futureInteraction.destroy();
-      for (const [range, progressRecord] of progressRecords) restoreRangeProgress(range, progressRecord);
-      progressRecords.clear();
-      for (const [range, record] of records) {
-        cancelEditor(record);
-        record.valueButton.remove();
-        if (record.hiddenOutput) {
-          record.hiddenOutput.hidden = record.outputWasHidden ?? false;
-          if (record.outputWasAriaHidden === null || record.outputWasAriaHidden === undefined) record.hiddenOutput.removeAttribute("aria-hidden");
-          else record.hiddenOutput.setAttribute("aria-hidden", record.outputWasAriaHidden);
-        }
-        if (record.previousTitle === null) range.removeAttribute("title");
-        else range.setAttribute("title", record.previousTitle);
-      }
-      records.clear();
+      for (const range of progressRecords.keys()) releaseRange(range);
     },
   };
 }

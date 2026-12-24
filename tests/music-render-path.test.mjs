@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as T from 'three';
+import { MusicPartDrawSlots } from '../src/music-part-draw-slots.ts';
+import { MusicFrameViewport } from '../src/music-frame-viewport.ts';
+import { renderWithTransmissionReuse } from '../src/music-transmission-reuse.ts';
+
+test('sort only depth-writing solids and preserve logical and transparent order', () => {
+  const camera = new T.PerspectiveCamera(60, 1, .1, 50);
+  const frustum = new T.Frustum().setFromProjectionMatrix(camera.projectionMatrix);
+  const surface = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 4);
+  for (const [i, z] of [-7, -2, -6, 5].entries()) surface.setMatrixAt(i, new T.Matrix4().makeTranslation(0, 0, z));
+  const slots = [0, 2, 1, 3], selected = new MusicPartDrawSlots();
+  selected.beginFrame([surface], slots, frustum, camera.matrixWorldInverse);
+  assert.deepEqual(selected.forMesh(surface), [1, 2, 0]);
+  surface.material.transparent = true;
+  assert.deepEqual(selected.forMesh(surface), [0, 2, 1]);
+  assert.deepEqual(slots, [0, 2, 1, 3]);
+  surface.material.transparent = false;
+  selected.beginFrame([surface], slots, frustum);
+  assert.deepEqual(selected.forMesh(surface), [0, 2, 1]);
+});
+
+test('viewport is published on resize, independent of skipped frames and DOM layout', () => {
+  const size = new MusicFrameViewport();
+  const host = { get clientWidth() { throw Error('unexpected reflow'); } };
+  size.resize(host, 3840, 2160, false);
+  for (let i = 0; i < 100; i++) assert.deepEqual(size.read(host), { width: 3840, height: 2160, compact: false });
+  size.resize(host, 760, 450, true);
+  assert.deepEqual(size.read(host), { width: 760, height: 450, compact: true });
+  const hidden = { clientWidth: 0, clientHeight: 0, closest: () => undefined };
+  size.resize(hidden, 0, 0, true);
+  hidden.clientWidth = 800;
+  assert.equal(size.read(hidden).width, 800);
+});
+
+test('reuse builds both refractive pyramids, skips the unused last one and restores on exceptions', () => {
+  const target = new T.WebGLRenderTarget(24, 18, { samples: 4, type: T.HalfFloatType, resolveDepthBuffer: false });
+  const capture = target.clone(), viewport = target.clone();
+  capture.texture.generateMipmaps = true;
+  capture.texture.minFilter = T.LinearMipmapLinearFilter;
+  capture.texture.colorSpace = T.ColorManagement.workingColorSpace;
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera();
+  scene.background = new T.Color();
+  const opaque = [{ object: new T.Mesh(), material: new T.MeshBasicMaterial() }];
+  const list = { opaque, transmissive: [{ object: new T.Mesh(), material: new T.MeshPhysicalMaterial({ transmission: 1 }) }] };
+  const clear = () => {};
+  let current = null, fail = false;
+  const renderer = {
+    transmissionResolutionScale: 1, xr: { enabled: false }, autoClear: true, autoClearColor: true, autoClearDepth: true,
+    extensions: { has: () => false }, renderLists: { get: () => list }, clear,
+    getRenderTarget: () => current, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+    setRenderTarget: value => { current = value; }, render() {
+      current = capture; this.clear(true, true, true);
+      assert(capture.texture.generateMipmaps);
+      current = viewport; this.clear(true, true, true);
+      assert.equal(current, capture); assert.equal(list.opaque.length, 0);
+      assert.equal(capture.texture.generateMipmaps, false);
+      if (fail) throw Error('cancel draw');
+    },
+  };
+  const render = () => renderWithTransmissionReuse(renderer, scene, camera, target, viewport);
+  assert.equal(render(), capture);
+  assert(capture.texture.generateMipmaps);
+  fail = true; current = null;
+  assert.throws(render, /cancel draw/);
+  assert.equal(current, null);
+  assert.equal(renderer.clear, clear); assert.equal(renderer.autoClear, true);
+  assert.equal(list.opaque, opaque); assert(capture.texture.generateMipmaps);
+});

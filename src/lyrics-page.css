@@ -502,173 +502,57 @@
 }
 
 .music-app .lyrics-notice {
+  grid-area: 3 / 1;
   position: relative;
-  z-index: 2;
-  grid-row: 3;
-  grid-column: 1;
-  display: grid;
-  place-items: center;
-  box-sizing: border-box;
-  margin: 0;
-  padding: clamp(5px, 1.5vh, 15px);
-  color: var(--muted);
-  text-align: left;
-  pointer-events: none;
-}
-.music-app .lyrics-notice[hidden] { display: none !important; }
-.music-app .lyrics-notice-frame {
-  position: relative;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  width: min(100%, 560px);
-  max-height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--line) 88%, var(--accent));
-  background: color-mix(in srgb, var(--surface) 78%, var(--page-bg));
-  box-shadow: 7px 7px 0 color-mix(in srgb, var(--accent) 13%, transparent), 0 0 0 1px color-mix(in srgb, var(--line) 25%, transparent);
-}
-.music-app .lyrics-notice-frame::before,
-.music-app .lyrics-notice-frame::after {
-  position: absolute;
-  z-index: 1;
-  width: 12px;
-  height: 12px;
-  content: "";
-  pointer-events: none;
-}
-.music-app .lyrics-notice-frame::before {
-  top: 42px;
-  right: 12px;
-  border-top: 1px solid var(--accent);
-  border-right: 1px solid var(--accent);
-}
-.music-app .lyrics-notice-frame::after {
-  bottom: 12px;
-  left: 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--accent) 72%, var(--line));
-  border-left: 1px solid color-mix(in srgb, var(--accent) 72%, var(--line));
-}
-.music-app .lyrics-notice-rail {
-  display: grid;
-  grid-template-columns: 7px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 9px;
-  min-height: 32px;
-  box-sizing: border-box;
-  border-bottom: 1px solid color-mix(in srgb, var(--accent) 48%, #111513);
-  padding: 0 12px;
-  color: color-mix(in srgb, var(--page-bg) 12%, #f1f2ec);
-  background: color-mix(in srgb, var(--page-bg) 18%, #111513);
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-  line-height: 1;
-}
-.music-app .lyrics-notice-signal {
-  width: 6px;
-  height: 6px;
-  border: 1px solid var(--accent);
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.music-app .lyrics-notice-code {
-  color: color-mix(in srgb, var(--page-bg) 36%, #f1f2ec);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.11em;
-  white-space: nowrap;
-}
-.music-app .lyrics-notice-body {
-  position: relative;
   display: flex;
-  min-width: 0;
-  min-height: 0;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  overflow: hidden;
-  padding: clamp(12px, 2.6vh, 26px) clamp(14px, 4vw, 30px);
-  background:
-    repeating-linear-gradient(135deg, transparent 0 26px, color-mix(in srgb, var(--line) 11%, transparent) 26px 27px, transparent 27px 54px),
-    color-mix(in srgb, var(--surface) 82%, var(--page-bg));
-  text-align: center;
-}
-.music-app .lyrics-notice-eyebrow {
-  margin: 0;
-  color: var(--accent);
-  font-size: 9px;
-  letter-spacing: 0.15em;
-  line-height: 1.5;
-}
-.music-app .lyrics-notice-title {
-  max-width: 100%;
-  margin: 8px 0 10px;
-  color: var(--ink);
-  font-size: clamp(27px, 5vw, 56px);
-  font-weight: 450;
-  letter-spacing: 0.12em;
-  line-height: 1.05;
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px solid var(--line);
-  outline: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
-  outline-offset: -6px;
-  padding: 14px 10px;
-  overflow-wrap: anywhere;
-  text-shadow: 4px 4px 0 color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.music-app .lyrics-notice-text {
-  display: -webkit-box;
-  max-width: 44ch;
-  margin: 0 auto 10px;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.65;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-}
-.music-app .lyrics-notice-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  justify-content: safe center;
   gap: 14px;
-  width: min(100%, 330px);
-  margin-top: 2px;
-  border-top: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
-  padding: 8px 2px 0;
+  padding: clamp(8px, 2vh, 20px) 10px;
+  overflow: auto;
+  text-align: center;
   color: var(--muted);
-  font-size: 8px;
-  letter-spacing: 0.08em;
-  line-height: 1.4;
 }
-.music-app .lyrics-notice-foot-value {
+.music-app .lyrics-notice[hidden],
+.music-app .lyrics-notice [hidden] { display: none !important; }
+.music-app .lyrics-notice-text {
+  max-width: min(100%, 40ch);
+  margin: 0;
+  font-size: clamp(14px, 1.25vw, 17px);
+  font-weight: 500;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.music-app .lyrics-notice[data-state="error"] .lyrics-notice-text {
+  font-size: 14px;
   color: var(--ink);
-  text-align: right;
 }
-.music-app .lyrics-notice[data-state="standby"] .lyrics-notice-signal {
-  border-color: var(--muted);
-  background: var(--muted);
-  box-shadow: none;
+.music-app .lyrics-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
 }
-.music-app .lyrics-notice[data-state="loading"] .lyrics-notice-signal {
-  animation: lyrics-notice-pulse 1.4s steps(2, end) infinite;
+.music-app .lyrics-notice-actions > button {
+  max-width: 100%;
+  padding-inline: 14px;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-.music-app .lyrics-notice[data-state="error"] .lyrics-notice-signal {
-  border-color: #b94a43;
-  background: #b94a43;
-  box-shadow: 0 0 0 3px color-mix(in srgb, #b94a43 18%, transparent);
+.music-app .lyrics-notice-actions > button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
-.music-app .lyrics-notice[data-state="error"] .lyrics-notice-eyebrow,
-.music-app .lyrics-notice[data-state="error"] .lyrics-notice-title { color: #b94a43; }
-
-@keyframes lyrics-notice-pulse {
-  50% { opacity: 0.35; }
+.music-app .lyrics-notice-actions > button[aria-disabled="true"] {
+  cursor: progress;
+  opacity: .56;
 }
-.music-app[data-reduced-motion="true"] .lyrics-notice[data-state="loading"] .lyrics-notice-signal { animation: none; }
 
 .music-app .lyrics-quiet-button,
 .music-app .lyrics-primary-button,
@@ -1199,9 +1083,8 @@
   .music-app .lyrics-main-header {
     padding: 12px 12px 10px;
   }
-  .music-app .lyrics-notice { padding: 5px; }
-  .music-app .lyrics-notice-body { padding: clamp(10px, 2vh, 18px) 12px; }
-  .music-app .lyrics-notice-title { font-size: clamp(25px, 8vw, 40px); }
+  .music-app .lyrics-notice { gap: 10px; padding: 8px; }
+  .music-app .lyrics-notice-actions > button { padding-inline: 10px; }
   .music-app .lyrics-header-actions { gap: 4px; }
   .music-app .lyrics-header-actions :is(.lyrics-quiet-button, .lyrics-import-button) { padding-inline: 7px; font-size: 10px; }
   .music-app .lyrics-preference-dialog .lyrics-search-panel { padding-top: 12px; }
@@ -1258,10 +1141,6 @@
   .music-app .lyrics-line,
   .music-app .lyrics-line-text {
     transition: none;
-  }
-
-  .music-app .lyrics-notice[data-state="loading"] .lyrics-notice-signal {
-    animation: none;
   }
 
   .music-app .lyrics-scroller {

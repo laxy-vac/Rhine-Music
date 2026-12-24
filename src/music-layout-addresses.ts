@@ -2,25 +2,40 @@ import type { ArchiveCell } from "./archive-loop";
 import { nearestOccurrence } from "./archive-loop";
 import type { CanonicalSlot } from "./music-layout-transition";
 
-type Column = { first: number; last: number; count: number };
-// Scene catalogs are immutable snapshots, replaced on catalog-version changes.
-const columnCache = new WeakMap<ReadonlyMap<string, CanonicalSlot>, Map<number, Column>>();
+type Column = { first: number; last: number; count: number; key: string };
+type Catalog = ReadonlyMap<string, CanonicalSlot>;
+// A finite continuation shelf never spans categories. Index it by a single
+// representative key so the flight only needs the lanes, not all tracks.
+const columnCache = new WeakMap<Catalog, Map<number, Column>>();
+export function rememberLayoutColumns(catalog: Catalog, shelves: readonly { entryKeys: readonly string[] }[], first: number) {
+  const columns = new Map<number, Column>();
+  shelves.forEach(({entryKeys}, lane) => {
+    if (entryKeys.length) columns.set(lane, { first, last: first + entryKeys.length - 1, count: entryKeys.length, key: entryKeys[0] });
+  });
+  columnCache.set(catalog, columns);
+}
+
+function columnsOf(catalog: Catalog) {
+  let columns = columnCache.get(catalog);
+  if (!columns) {
+    // Adapters may also supply a plain immutable address map.
+    columns = new Map<number, Column>();
+    for (const [key, slot] of catalog) {
+      const column = columns.get(slot.lane) ?? { first: slot.row, last: slot.row, count: 0, key };
+      column.first = Math.min(column.first, slot.row); column.last = Math.max(column.last, slot.row); column.count++;
+      columns.set(slot.lane, column);
+    }
+    columnCache.set(catalog, columns);
+  }
+  return columns;
+}
 
 /** Match each real entry across finite ARRAY shelves and complete MATRIX categories. */
 export function musicLayoutAddresses(catalog: ReadonlyMap<string, CanonicalSlot>, arraySelection: ArchiveCell,
   matrixSelection: ArchiveCell, matrixCells: readonly ArchiveCell[], matrixCatalog = catalog) {
   const laneOffset = matrixSelection.lane - arraySelection.lane;
   const selectedOffset = matrixSelection.row - arraySelection.row;
-  let columns = columnCache.get(matrixCatalog);
-  if (!columns) {
-    columns = new Map<number, Column>();
-    for (const slot of matrixCatalog.values()) {
-      const column = columns.get(slot.lane) ?? { first: slot.row, last: slot.row, count: 0 };
-      column.first = Math.min(column.first, slot.row); column.last = Math.max(column.last, slot.row); column.count++;
-      columns.set(slot.lane, column);
-    }
-    columnCache.set(matrixCatalog, columns);
-  }
+  const columns = columnsOf(matrixCatalog);
   const windows = new Map<number, { first: number; last: number }>();
   for (const cell of matrixCells) if (cell.foobarEntryKey) {
     const window = windows.get(cell.lane) ?? { first: cell.row, last: cell.row };
@@ -30,7 +45,7 @@ export function musicLayoutAddresses(catalog: ReadonlyMap<string, CanonicalSlot>
   const categoryLanes = new Map<number, number>();
   const matrixLaneCount = Math.max(1, columns.size);
   let arrayLaneCount = 1;
-  for (const slot of catalog.values()) arrayLaneCount = Math.max(arrayLaneCount, slot.lane + 1);
+  for (const lane of columnsOf(catalog).keys()) arrayLaneCount = Math.max(arrayLaneCount, lane + 1);
   const selectedSlot = matrixCatalog.get(matrixSelection.foobarEntryKey ?? "");
   for (const [lane, column] of columns) {
     const occurrence = lane === selectedSlot?.lane ? matrixSelection.lane
@@ -50,9 +65,9 @@ export function musicLayoutAddresses(catalog: ReadonlyMap<string, CanonicalSlot>
     categoryOffsets.set(lane, cycle * period);
   }
   const rowOffsets = new Map<number, number>();
-  for (const [key, slot] of catalog) {
+  for (const [lane, { key }] of columnsOf(catalog)) {
     const matrixSlot = matrixCatalog.get(key);
-    if (matrixSlot) rowOffsets.set(slot.lane, categoryOffsets.get(matrixSlot.lane) ?? 0);
+    if (matrixSlot) rowOffsets.set(lane, categoryOffsets.get(matrixSlot.lane) ?? 0);
   }
   return {
     laneOffset, rowOffsets,

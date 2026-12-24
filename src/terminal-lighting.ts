@@ -74,6 +74,15 @@ const HOVER_FOCUS_SOURCE_SELECTOR = [
   "[role=slider]:focus",
 ].join(",");
 
+// Keep the enclosing layout regions of the selectors above, not every button
+// with ARIA state. Outside these regions only actual hover/focus emits light.
+const LIGHT_SCOPE_SELECTOR = [
+  ".music-topnav", ".theme-cards", ".music-style-page", ".music-settings-page",
+  ".music-panel", ".lyrics-preference-dialog", "#music-settings", "#music-eq-page",
+  "#music-lyrics-page", "#music-signal-page", "#playback-toggle", "#play-pause",
+  "#three-scene", HOVER_FOCUS_SOURCE_SELECTOR,
+].join(",");
+
 const LIGHT_STYLE_PROPERTIES = [
   "--terminal-light-level",
   "--terminal-light-edge",
@@ -90,17 +99,13 @@ const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value));
 const finite = (value: number) => Number.isFinite(value);
 
-function isVisible(element: HTMLElement): boolean {
+function visibleCenter(element: HTMLElement): Direction | null {
   if (!element.isConnected || element.closest("[hidden], [inert]"))
-    return false;
+    return null;
   const rect = element.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
+  if (rect.width <= 0 || rect.height <= 0) return null;
   const style = getComputedStyle(element);
-  return style.display !== "none" && style.visibility !== "hidden";
-}
-
-function centerOf(element: HTMLElement) {
-  const rect = element.getBoundingClientRect();
+  if (style.display === "none" || style.visibility === "hidden") return null;
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 }
 
@@ -118,6 +123,7 @@ export function setupTerminalLighting(stage: HTMLElement): {
   const initialRootQuality = root.getAttribute("data-terminal-lighting");
   const originalStyles = new Map<HTMLElement, ReceiverState>();
   const activeReceivers = new Set<HTMLElement>();
+  let lightPaths = new WeakSet<Element>();
   let mode: RenderQuality["terminalLight"] = "off";
   let direction: Direction = { x: -0.8, y: 0.3 };
   let frame: number | null = null;
@@ -185,36 +191,33 @@ export function setupTerminalLighting(stage: HTMLElement): {
     return Math.max(baseline, 0.72);
   }
 
-  function collectSources(bounds: DOMRect, limits: { sourceCount: number }, dialog?: HTMLElement) {
-    const candidates = new Map<HTMLElement, number>();
-    root
-      .querySelectorAll<HTMLElement>(STATE_SOURCE_SELECTOR)
-      .forEach((element) => {
-        if (isVisible(element) && (!dialog || dialog.contains(element)))
-          candidates.set(element, candidateStrength(element, 0.68));
-      });
-    root
-      .querySelectorAll<HTMLElement>(HOVER_FOCUS_SOURCE_SELECTOR)
-      .forEach((element) => {
-        if (isVisible(element) && (!dialog || dialog.contains(element)))
-          candidates.set(
-            element,
-            Math.max(
-              candidates.get(element) ?? 0,
-              candidateStrength(element, 0.82),
-            ),
-          );
-      });
+  function collectSources(
+    bounds: DOMRect,
+    limits: { sourceCount: number },
+    measure: typeof visibleCenter,
+    dialog?: HTMLElement,
+  ) {
+    const candidates = new Map<HTMLElement, LightSource>();
+    function collect(selector: string, baseline: number) {
+      for (const element of root.querySelectorAll<HTMLElement>(selector)) {
+        if (dialog && !dialog.contains(element)) continue;
+        const center = measure(element);
+        if (!center) continue;
+        const strength = Math.max(candidates.get(element)?.strength ?? 0, candidateStrength(element, baseline));
+        candidates.set(element, { ...center, strength });
+      }
+    }
+    collect(STATE_SOURCE_SELECTOR, 0.68);
+    collect(HOVER_FOCUS_SOURCE_SELECTOR, 0.82);
 
-    const sources = [...candidates.entries()]
-      .map(([element, strength]) => ({ ...centerOf(element), strength }))
+    const sources = [...candidates.values()]
       .sort((a, b) => b.strength - a.strength)
       .slice(0, limits.sourceCount);
 
     // The selected record is a virtual source at its projected screen bearing.
     // It adds no DOM object or decorative backdrop.
     const scene = root.querySelector<HTMLElement>("#three-scene");
-    if (!dialog && scene && isVisible(scene)) {
+    if (!dialog && scene && measure(scene)) {
       const magnitude = Math.hypot(direction.x, direction.y) || 1;
       sources.unshift({
         x:
@@ -228,12 +231,11 @@ export function setupTerminalLighting(stage: HTMLElement): {
   }
 
   function lightValues(
-    element: HTMLElement,
+    center: Direction,
     sources: LightSource[],
     limits: { radius: number; falloff: number; gain: number },
     bounds: DOMRect,
   ) {
-    const center = centerOf(element);
     const diagonal = Math.max(1, Math.hypot(bounds.width, bounds.height));
     // The archive studio direction remains the common environment source even
     // while the music canvas is hidden on EQ/lyrics/settings pages.
@@ -243,13 +245,14 @@ export function setupTerminalLighting(stage: HTMLElement): {
     for (const source of sources) {
       const dx = source.x - center.x;
       const dy = source.y - center.y;
-      const distance = Math.hypot(dx, dy) / diagonal;
+      const length = Math.hypot(dx, dy);
+      const distance = length / diagonal;
       if (distance > limits.radius) continue;
       const contribution =
         source.strength * Math.exp(-distance * limits.falloff);
       energy += contribution;
-      vectorX += (dx / (Math.hypot(dx, dy) || 1)) * contribution;
-      vectorY += (dy / (Math.hypot(dx, dy) || 1)) * contribution;
+      vectorX += (dx / (length || 1)) * contribution;
+      vectorY += (dy / (length || 1)) * contribution;
     }
     const level = clamp(energy * limits.gain, 0, 0.78);
     if (level < 0.025) return null;
@@ -272,7 +275,10 @@ export function setupTerminalLighting(stage: HTMLElement): {
     const set = (
       property: (typeof LIGHT_STYLE_PROPERTIES)[number],
       value: string,
-    ) => element.style.setProperty(property, value);
+    ) => {
+      if (element.style.getPropertyValue(property) !== value)
+        element.style.setProperty(property, value);
+    };
     set("--terminal-light-level", level.toFixed(3));
     set("--terminal-light-edge", `${(7 + level * 19).toFixed(1)}%`);
     set("--terminal-light-highlight", `${(10 + level * 32).toFixed(1)}%`);
@@ -286,6 +292,7 @@ export function setupTerminalLighting(stage: HTMLElement): {
 
   function update() {
     if (destroyed) return;
+    lightPaths = new WeakSet();
     if (root.getAttribute("data-terminal-lighting") !== mode)
       root.setAttribute("data-terminal-lighting", mode);
     if (mode === "off" || root.dataset.design !== "rhine") {
@@ -314,11 +321,27 @@ export function setupTerminalLighting(stage: HTMLElement): {
             falloff: 4.6,
             gain: 0.86,
           };
+    // A control can be a dialog, a source and a receiver in the same pass.
+    // Never carry measured geometry across frames, scrolls or transitions.
+    const centers = new Map<HTMLElement, Direction | null>();
+    const measure = (element: HTMLElement) => {
+      const cached = centers.get(element);
+      if (cached !== undefined) return cached;
+      const center = visibleCenter(element);
+      centers.set(element, center);
+      if (center) {
+        // After removal or a class/role change, matching the new DOM alone
+        // cannot identify a former source or one of its enclosing wrappers.
+        for (let node: Element | null = element; node && node !== root && !lightPaths.has(node); node = node.parentElement)
+          lightPaths.add(node);
+      }
+      return center;
+    };
     const dialog = [
       root.querySelector<HTMLElement>("#music-lyrics-page .lyrics-preference-dialog"),
       root.querySelector<HTMLElement>(".music-panel"),
-    ].find((candidate): candidate is HTMLElement => !!candidate && isVisible(candidate));
-    const sources = collectSources(bounds, limits, dialog);
+    ].find((candidate): candidate is HTMLElement => !!candidate && !!measure(candidate));
+    const sources = collectSources(bounds, limits, measure, dialog);
 
     const ranked = [...root.querySelectorAll<HTMLElement>(RECEIVER_SELECTOR)]
       .filter((element) => {
@@ -327,19 +350,18 @@ export function setupTerminalLighting(stage: HTMLElement): {
         if (element.matches('input[type="range"]')
           && element.closest("#music-settings, #music-theme-page, #music-eq-page, .music-panel")) return false;
         if (element.matches('[role="slider"]') && element.closest("#music-eq-page")) return false;
-        if (element.matches(":disabled") || !isVisible(element)) return false;
-        if (!dialog) return true;
-        if (element === dialog) return true;
+        if (element.matches(":disabled")) return false;
         // The modal is one glass surface. Its inner controls receive only
         // interaction highlights, instead of each casting an ambient halo.
+        if (!dialog || element === dialog) return true;
         return dialog.contains(element) && element.matches(
           ":hover, :focus-visible, [aria-selected=true], [aria-pressed=true], [aria-expanded=true], [aria-current]:not([aria-current=false]), :checked, [aria-checked=true]",
         );
       })
-      .map((element) => ({
-        element,
-        light: lightValues(element, sources, limits, bounds),
-      }))
+      .map((element) => {
+        const center = measure(element);
+        return { element, light: center && lightValues(center, sources, limits, bounds) };
+      })
       .filter(
         (
           entry,
@@ -372,23 +394,54 @@ export function setupTerminalLighting(stage: HTMLElement): {
   }
   root.addEventListener("scroll", onActivity, { passive: true, capture: true });
 
+  const hasScopeBelow = (node: Element) => !!node.firstElementChild && !!node.querySelector(LIGHT_SCOPE_SELECTOR);
+  function affectsLighting(record: MutationRecord) {
+    const target = record.target;
+    if (!(target instanceof Element)) return false;
+    if (record.type === "attributes") {
+      if (target.getAttribute(record.attributeName!) === record.oldValue) return false;
+      if (target === root || lightPaths.has(target)) return true;
+      if (target.parentElement?.closest("[hidden], [inert]")) return false;
+      return !!target.closest(LIGHT_SCOPE_SELECTOR) || hasScopeBelow(target);
+    }
+    // Text reels and counters churn outside the lit regions. Inspect only
+    // changed branches; never search the mutation target's whole subtree.
+    let checkedTarget = false;
+    for (const nodes of [record.addedNodes, record.removedNodes]) {
+      for (const node of nodes) {
+        if (!(node instanceof Element)) continue;
+        if (lightPaths.has(node)) return true;
+        if (!checkedTarget) {
+          if (target.closest("[hidden], [inert]")) return false;
+          if (target.closest(LIGHT_SCOPE_SELECTOR)) return true;
+          checkedTarget = true;
+        }
+        if (node.matches(LIGHT_SCOPE_SELECTOR) || hasScopeBelow(node)) return true;
+      }
+    }
+    return false;
+  }
   const observer = new MutationObserver(records => {
-    // Playback timers and rolling text change frequently without moving any
-    // luminous control. Ignore text-only mutations to avoid a layout pass per tick.
-    if (records.some(record => record.type === "attributes" ||
-      [...record.addedNodes, ...record.removedNodes].some(node => node instanceof HTMLElement))) schedule();
+    if (frame === null && mode !== "off" && records.some(affectsLighting)) schedule();
   });
   observer.observe(root, {
     subtree: true,
     childList: true,
     attributes: true,
+    attributeOldValue: true,
     attributeFilter: [
       "aria-pressed",
+      "aria-expanded",
       "aria-current",
       "aria-selected",
       "aria-checked",
       "checked",
       "selected",
+      "disabled",
+      "open",
+      "role",
+      "type",
+      "id",
       "class",
       "hidden",
       "inert",

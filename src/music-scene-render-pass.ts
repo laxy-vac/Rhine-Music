@@ -55,7 +55,7 @@ export class MusicSceneRenderPass extends RenderPass {
         uniform bool restoreAlpha;
         varying vec2 vUv;
         void main() {
-          vec4 texel = texture2D(tDiffuse, vUv);
+          vec4 texel = textureLod(tDiffuse, vUv, 0.0);
           gl_FragColor = restoreAlpha ? vec4(texel.rgb, 1.0) : texel;
         }`,
       blending: THREE.NoBlending,

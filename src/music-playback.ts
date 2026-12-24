@@ -66,7 +66,7 @@ export const playbackMarkup = () => ui`
         <button type="button" data-action="track-next" aria-label="下一曲" title="下一曲">${icon('<path d="m5 5 11 7-11 7Z" fill="currentColor" stroke="none"/><path d="M20 5v14"/>')}</button>
         <button type="button" id="playback-stop" data-action="stop" aria-label="停止播放" title="停止播放">${icon('<rect x="6" y="6" width="12" height="12" rx=".7" fill="currentColor" stroke="none"/>')}</button>
       </div>
-      <button type="button" id="playback-volume-toggle" class="playback-volume-toggle" data-action="volume-toggle" aria-label="打开音量调节" title="音量" aria-controls="playback-volume-panel" aria-expanded="false" aria-haspopup="dialog">${icon('<path d="M11 5 6 9H3v6h3l5 4ZM15 8a5 5 0 0 1 0 8M18 5a9 9 0 0 1 0 14"/>')}</button>
+      <button type="button" id="playback-volume-toggle" class="playback-volume-toggle" data-action="volume-toggle" aria-label="打开音量调节" title="音量" aria-controls="playback-volume-panel" aria-expanded="false" aria-haspopup="dialog" popovertarget="playback-volume-panel">${icon('<path d="M11 5 6 9H3v6h3l5 4ZM15 8a5 5 0 0 1 0 8M18 5a9 9 0 0 1 0 14"/>')}</button>
     </div>
     <div class="playback-timeline">
       <output id="playback-elapsed" aria-label="已播放时间">0:00</output>
@@ -83,14 +83,13 @@ export const playbackMarkup = () => ui`
     <button type="button" class="playback-tool playback-desktop-lyrics-placeholder" aria-label="桌面歌词（预留）" title="桌面歌词功能预留" aria-disabled="true" disabled><span class="playback-desktop-lyrics-mark" aria-hidden="true">词</span></button>
     <button type="button" class="playback-tool playback-queue" data-action="playback-queue" aria-label="当前专辑播放队列" title="当前专辑播放队列" aria-expanded="false">${icon('<path d="M4 6h11M4 11h11M4 16h7M19 10v9a2 2 0 1 1-2-2v-7l4-1"/>')}</button>
   </div>
-  <section id="playback-volume-panel" class="playback-volume-panel" popover="auto" role="dialog" aria-labelledby="playback-volume-title">
-    <header><small>OUTPUT / LEVEL</small><h2 id="playback-volume-title">音量</h2></header>
-    <div class="playback-volume-panel-body">
-      <div class="playback-volume-scale" aria-hidden="true"><span>100</span><span>0</span></div>
-      <div class="playback-volume-slider"><i class="playback-volume-rail" aria-hidden="true"></i><input id="playback-volume" type="range" min="0" max="100" step="1" value="65" aria-label="歌曲音量" aria-orientation="vertical"></div>
-      <output id="playback-volume-value" aria-live="polite">65%</output>
+  <section id="playback-volume-panel" class="playback-volume-panel" popover="auto" role="dialog" aria-label="音量" tabindex="-1">
+    <div class="playback-volume-slider">
+      <span class="playback-volume-rail" aria-hidden="true"><span class="playback-volume-thumb"></span></span>
+      <input id="playback-volume" type="range" min="0" max="100" step="1" value="65" aria-label="歌曲音量" aria-orientation="vertical">
     </div>
-    <p class="playback-volume-state" data-playback-volume-state>拖动滑杆调节</p>
+    <output id="playback-volume-value" aria-live="polite">65%</output>
+    <span class="playback-volume-state" data-playback-volume-state hidden>DAC</span>
   </section>
   <section id="playback-order-menu" class="playback-order-menu" popover="auto" role="dialog" aria-label="播放顺序">
     <section class="playback-order-group" data-order-group="track" aria-labelledby="playback-order-track-title">
@@ -405,8 +404,9 @@ export function setupMusicPlayback(
   function onOrderMenuToggle() {
     syncOrderMenuOpen();
   }
-  function onOrderViewportChange() {
+  function onPlaybackViewportChange() {
     if (orderMenuOpen) positionOrderMenu();
+    if (volumePanelOpen) placeVolumePanel();
   }
   function onOrderScroll(event: Event) {
     if (!orderMenuOpen) return;
@@ -436,8 +436,7 @@ export function setupMusicPlayback(
 
   function placeVolumePanel() {
     const anchor = volumeTrigger.getBoundingClientRect();
-    const width = volumePanel.offsetWidth || 176;
-    const height = volumePanel.offsetHeight || 260;
+    const { width, height } = volumePanel.getBoundingClientRect();
     const margin = 8;
     const left = Math.max(
       margin,
@@ -482,32 +481,23 @@ export function setupMusicPlayback(
     volume.value = String(state.volumeLocked ? 100 : percent);
     volumeValue.textContent = state.volumeLocked ? "DAC" : `${percent}%`;
     volume.title = state.volumeLocked
-      ? trUi("DSD 数字直出：请在 DAC 上调节音量")
+      ? playbackOrderText("DSD 数字直出：请在 DAC 上调节音量", "DSD direct output: adjust volume on the DAC")
       : trUi("歌曲音量");
     volume.setAttribute(
       "aria-valuetext",
-      state.volumeLocked ? "由 DAC 调节" : `${percent}%`,
+      state.volumeLocked ? volume.title : `${percent}%`,
     );
-    volumeState.textContent = state.volumeLocked
-      ? "数字直出：音量由 DAC 调节"
-      : percent === 0
-        ? "当前静音"
-        : "拖动滑杆调节";
+    volumeState.hidden = !state.volumeLocked;
+    volumeState.title = volume.title;
+    volumePanel.setAttribute("aria-label", state.volumeLocked ? volume.title : trUi("音量"));
     volumeTrigger.setAttribute(
       "aria-label",
       state.volumeLocked
-        ? "音量已锁定，点击查看状态"
-        : `打开音量调节，当前 ${percent}%`,
+        ? volume.title
+        : playbackOrderText(`打开音量调节，当前 ${percent}%`, `Adjust volume, currently ${percent}%`),
     );
     volumeTrigger.title = state.volumeLocked ? volume.title : `${percent}%`;
-    host.style.setProperty(
-      "--playback-volume",
-      String(state.volumeLocked ? 1 : state.volume),
-    );
-    host.style.setProperty(
-      "--playback-volume-percent",
-      `${state.volumeLocked ? 100 : percent}%`,
-    );
+    volumePanel.style.setProperty("--playback-volume-percent", `${volume.value}%`);
   }
 
   function draw(position: number, total: number) {
@@ -600,7 +590,9 @@ export function setupMusicPlayback(
   });
   progress.addEventListener("blur", cancel);
   volume.addEventListener("input", () => {
-    if (!volume.disabled) callbacks.volume(Number(volume.value) / 100);
+    if (volume.disabled) return;
+    volumePanel.style.setProperty("--playback-volume-percent", `${volume.value}%`);
+    callbacks.volume(Number(volume.value) / 100);
   });
   const onVolumeAction = (event: MouseEvent) => {
     const target = event.target;
@@ -610,9 +602,12 @@ export function setupMusicPlayback(
     event.preventDefault();
     event.stopPropagation();
     setVolumePanelOpen(!volumePanelOpen);
+    if (volumePanelOpen && event.detail === 0)
+      (volume.disabled ? volumePanel : volume).focus({ preventScroll: true });
   };
   const onVolumePanelKeydown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || !volumePanelOpen) return;
+    if (event.target instanceof HTMLInputElement && event.target.matches("#playback-volume-panel .editable-range-number")) return;
     event.preventDefault();
     event.stopPropagation();
     setVolumePanelOpen(false);
@@ -635,7 +630,7 @@ export function setupMusicPlayback(
   orderMenu.addEventListener("toggle", onOrderMenuToggle, { signal: orderListeners.signal });
   document.addEventListener("pointerdown", onOrderDocumentPointerdown, { capture: true, signal: orderListeners.signal });
   document.addEventListener("scroll", onOrderScroll, { capture: true, passive: true, signal: orderListeners.signal });
-  window.addEventListener("resize", onOrderViewportChange, { passive: true, signal: orderListeners.signal });
+  window.addEventListener("resize", onPlaybackViewportChange, { passive: true, signal: orderListeners.signal });
   const resize = new ResizeObserver(() => {
     (host.closest<HTMLElement>(".music-app") ?? host.parentElement)?.style.setProperty(
       "--playback-height",

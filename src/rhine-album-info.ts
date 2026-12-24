@@ -5,7 +5,8 @@ import type { ArchiveRecord } from "./data.ts";
 import { assetUrl } from "./asset-url.ts";
 import { labelMarkSvg } from "./brand.ts";
 import type { CaseLayout } from "./case-layout.ts";
-import { paintArchiveLabel, rhineSourceBadge } from "./archive-label.ts";
+import { formatLabelNumber, LABEL_HEIGHT, LABEL_WIDTH, paintArchiveLabel, rhineSourceBadge } from "./archive-label.ts";
+import { attachLabelGlyphs, createLabelGlyphs, packLabelNumber, type MusicLabelGlyphs } from "./music-label-glyphs.ts";
 import { applyCaseMaterials } from "./case-materials";
 import type { CaseAppearance } from "./case-settings";
 import { albumLabelTileSizeForRows, createPaperAtlasLayout, type PaperAtlasLayout } from "./paper-atlas-layout.ts";
@@ -15,10 +16,7 @@ import { CoverSnapshotCache, type CoverSnapshotLease } from "./cover-snapshot-ca
 export type RhineInfoRecord = Pick<ArchiveRecord, "id" | "album">;
 export type RhineSourceBadge = ReturnType<typeof rhineSourceBadge>;
 
-const LABEL_WIDTH = 1024;
-const LABEL_HEIGHT = 440;
 const LABEL_COLUMNS = 16;
-const LABEL_TILE_WIDTH = 256;
 const BADGE_ATLAS_WIDTH = 512;
 const BADGE_ATLAS_HEIGHT = 256;
 const BADGE_CELL_SIZE = 256;
@@ -84,17 +82,8 @@ function clockSeconds(): number {
   return typeof performance !== "undefined" ? performance.now() / 1000 : Date.now() / 1000;
 }
 
-function formatLabelNumber(index: number | undefined): string {
-  const valid = typeof index === "number" && Number.isFinite(index) && Number.isInteger(index) && index >= 0;
-  return valid ? `NO.${String(index + 1).padStart(3, "0")}` : "NO.---";
-}
-
 function badgeType(badge: RhineSourceBadge): number {
   return badge === "hi-res" ? 1 : badge === "dsd" ? 2 : badge === "hi-res-dsd" ? 3 : 0;
-}
-
-function badgeKeyValue(badge: RhineSourceBadge): RhineSourceBadge | null {
-  return badge ?? null;
 }
 
 function resourceError(value: unknown): string {
@@ -150,14 +139,16 @@ export class CaseAlbumInfo {
   private readonly anisotropy: number;
   private readonly structure: "rhine" | "punk";
   private readonly labelCanvasHeight: number;
-  private readonly tileOffsets: Float32Array;
+  private glyphs?: MusicLabelGlyphs;
+  private readonly selectedNumber = new THREE.Vector4();
+  private readonly slotNumber = new THREE.Vector4();
+  private readonly labelData: Float32Array;
   private readonly tilePages: Float32Array;
   private readonly labelPrints: LabelAtlasCache;
   private readonly slotAtlasIndices: Int32Array;
   private readonly badgeTypes: Float32Array;
   private readonly slotRecords: (RhineInfoRecord | undefined)[];
   private readonly slotIndices: (number | undefined)[];
-  private readonly slotKeys: (string | undefined)[];
   private readonly slotNumberTexts: string[];
   private readonly slotBadges: RhineSourceBadge[];
   private readonly labelTileCanvas: HTMLCanvasElement;
@@ -165,7 +156,7 @@ export class CaseAlbumInfo {
   private readonly selectedCanvas: HTMLCanvasElement;
   private readonly badgeAtlasCanvas: HTMLCanvasElement;
   private readonly arrayLabelTextures: THREE.CanvasTexture[];
-  private readonly paperUploads: MusicPaperAtlasUploads;
+  private readonly paperUploads?: MusicPaperAtlasUploads;
   private readonly selectedTexture: THREE.CanvasTexture;
   private readonly badgeAtlasTexture: THREE.CanvasTexture;
   private readonly arrayLabelMaterial: THREE.MeshBasicMaterial;
@@ -206,44 +197,32 @@ export class CaseAlbumInfo {
 
   constructor(count: number, layout: CaseLayout, maxTextureSize = 4096, anisotropy = 1, structure: "rhine" | "punk" = "rhine") {
     this.count = Math.max(0, Number.isFinite(count) ? Math.floor(count) : 0);
-    this.labelPrints = new LabelAtlasCache(this.count);
-    this.slotAtlasIndices = new Int32Array(this.count).fill(-1);
     this.layout = { ...layout, label: { ...layout.label } };
     this.structure = structure;
     this.labelCanvasHeight = structure === "punk" ? Math.max(1, Math.round(LABEL_WIDTH * layout.label.height / layout.label.width)) : LABEL_HEIGHT;
     this.anisotropy = Math.max(1, Math.floor(Number.isFinite(anisotropy) ? anisotropy : 1));
     const maxSize = Math.max(LABEL_COLUMNS, Math.floor(Number.isFinite(maxTextureSize) ? maxTextureSize : 4096));
-    this.atlasLayout = createPaperAtlasLayout(this.count, maxSize, LABEL_COLUMNS,
+    this.glyphs = createLabelGlyphs(this.labelCanvasHeight, maxSize, this.anisotropy);
+    const tileCount = this.glyphs ? 0 : this.count;
+    this.labelPrints = new LabelAtlasCache(tileCount);
+    this.slotAtlasIndices = new Int32Array(tileCount).fill(-1);
+    this.atlasLayout = createPaperAtlasLayout(tileCount, maxSize, LABEL_COLUMNS,
       (rows, limit) => albumLabelTileSizeForRows(rows, limit, this.labelCanvasHeight));
     this.tileWidth = this.atlasLayout.tileWidth;
     this.tileHeight = this.atlasLayout.tileHeight;
 
-    this.tileOffsets = new Float32Array(this.count * 4);
-    this.tilePages = new Float32Array(this.count);
+    this.labelData = new Float32Array(this.count * 4);
+    this.tilePages = new Float32Array(tileCount);
     this.badgeTypes = new Float32Array(this.count);
     this.slotRecords = Array(this.count);
     this.slotIndices = Array(this.count);
-    this.slotKeys = Array(this.count);
-    this.slotNumberTexts = Array.from({ length: this.count }, () => "NO.---");
+    this.slotNumberTexts = Array(this.count);
     this.slotBadges = Array.from({ length: this.count }, () => undefined);
-    for (let slot = 0; slot < this.count; slot++) {
-      const location = this.atlasLayout.locate(slot)!;
-      const page = this.atlasLayout.pages[location.page];
-      const column = location.localSlot % LABEL_COLUMNS;
-      const row = Math.floor(location.localSlot / LABEL_COLUMNS);
-      this.tileOffsets.set([
-        column / LABEL_COLUMNS,
-        1 - (row + 1) / page.rows,
-        1 / LABEL_COLUMNS,
-        1 / page.rows,
-      ], slot * 4);
-      this.tilePages[slot] = location.page;
-    }
 
     this.labelTileCanvas = document.createElement("canvas");
     this.labelTileCanvas.width = this.tileWidth;
     this.labelTileCanvas.height = this.tileHeight;
-    this.arrayLabelCanvases = this.atlasLayout.pages.map(page => {
+    this.arrayLabelCanvases = this.glyphs ? [] : this.atlasLayout.pages.map(page => {
       const canvas = document.createElement("canvas");
       canvas.width = page.width;
       canvas.height = page.height;
@@ -260,12 +239,13 @@ export class CaseAlbumInfo {
     this.selectedTexture = new THREE.CanvasTexture(this.selectedCanvas);
     this.badgeAtlasTexture = new THREE.CanvasTexture(this.badgeAtlasCanvas);
     for (const texture of this.arrayLabelTextures) configureCanvasTexture(texture, this.anisotropy);
-    this.paperUploads = new MusicPaperAtlasUploads(this.arrayLabelCanvases, this.arrayLabelTextures, this.tileWidth, this.tileHeight);
+    if (!this.glyphs)
+      this.paperUploads = new MusicPaperAtlasUploads(this.arrayLabelCanvases, this.arrayLabelTextures, this.tileWidth, this.tileHeight);
     configureCanvasTexture(this.selectedTexture, this.anisotropy);
     configureCanvasTexture(this.badgeAtlasTexture, this.anisotropy);
 
-    this.arrayLabelMaterial = this.createLabelMaterial(this.arrayLabelTextures[0], true, this.arrayLabelTextures[1]);
-    this.selectedLabelMaterial = this.createLabelMaterial(this.selectedTexture, false);
+    this.arrayLabelMaterial = this.createLabelMaterial(this.glyphs?.paper ?? this.arrayLabelTextures[0], true, this.arrayLabelTextures[1]);
+    this.selectedLabelMaterial = this.createLabelMaterial(this.glyphs?.paper ?? this.selectedTexture, false);
     this.arrayBadgeMaterial = this.createBadgeMaterial(0, true);
     this.selectedBadgeMaterial = this.createBadgeMaterial(0, false);
 
@@ -287,7 +267,10 @@ export class CaseAlbumInfo {
     this.arrayBadge.name = "Rhine album badge atlas";
     this.selectedLabel.name = "Selected Rhine album label";
     this.selectedBadge.name = "Selected Rhine album badge";
-    this.selectedLabel.onBeforeRender = repeatableDrawHook(() => this.syncCachedLabelSampling());
+    this.selectedLabel.onBeforeRender = repeatableDrawHook(() => {
+      if (this.glyphs) this.glyphs.syncSampling();
+      else this.syncCachedLabelSampling();
+    });
 
     this.selectedBadgeKind = undefined;
     this.tagMesh(this.arrayLabel, "label", false);
@@ -362,7 +345,8 @@ export class CaseAlbumInfo {
 
   private createArrayLabelGeometry(): THREE.PlaneGeometry {
     const geometry = this.createLabelGeometry();
-    geometry.setAttribute("rhineTile", new THREE.InstancedBufferAttribute(this.tileOffsets, 4).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute(this.glyphs ? "rhineNumber" : "rhineTile",
+      new THREE.InstancedBufferAttribute(this.labelData, 4).setUsage(THREE.DynamicDrawUsage));
     if (this.atlasLayout.paged)
       geometry.setAttribute("rhinePage", new THREE.InstancedBufferAttribute(this.tilePages, 1).setUsage(THREE.DynamicDrawUsage));
     return geometry;
@@ -374,7 +358,8 @@ export class CaseAlbumInfo {
     return geometry;
   }
 
-  private createLabelMaterial(texture: THREE.CanvasTexture, instanced: boolean, page1Texture?: THREE.CanvasTexture): THREE.MeshBasicMaterial {
+  private createLabelMaterial(texture: THREE.CanvasTexture, instanced: boolean, page1Texture?: THREE.CanvasTexture,
+    snapshot?: MusicLabelGlyphs): THREE.MeshBasicMaterial {
     const material = new THREE.MeshBasicMaterial({
       map: texture,
       toneMapped: false,
@@ -385,7 +370,11 @@ export class CaseAlbumInfo {
       side: THREE.DoubleSide,
     });
     material.userData.rhineInfoOwnedTexture = false;
-    if (instanced) {
+    if (snapshot) {
+      attachLabelGlyphs(material, () => snapshot, this.selectedNumber.clone());
+    } else if (texture === this.glyphs?.paper) {
+      attachLabelGlyphs(material, () => this.glyphs!, instanced ? undefined : this.selectedNumber);
+    } else if (instanced) {
       const compile = material.onBeforeCompile;
       material.onBeforeCompile = (shader, renderer) => {
         compile.call(material, shader, renderer);
@@ -449,14 +438,6 @@ export class CaseAlbumInfo {
     };
   }
 
-  private keyFor(record: RhineInfoRecord | undefined, index: number | undefined, badge: RhineSourceBadge): string {
-    return JSON.stringify([
-      record?.id ?? null,
-      typeof index === "number" && Number.isFinite(index) ? index : index === undefined ? null : String(index),
-      badgeKeyValue(badge),
-    ]);
-  }
-
   private async loadAssets(): Promise<void> {
     const markUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(labelMarkSvg)}`;
     const fontsReady = document.fonts ? Promise.allSettled([
@@ -483,6 +464,16 @@ export class CaseAlbumInfo {
     this.labelMarkImage = images[0];
     this.hiResImage = images[1];
     this.dsdImage = images[2];
+    if (this.glyphs) {
+      const previous = this.glyphs;
+      const next = createLabelGlyphs(this.labelCanvasHeight, Math.max(LABEL_WIDTH, this.labelCanvasHeight),
+        previous.paper.anisotropy, this.labelMarkImage);
+      if (next) {
+        this.glyphs = next;
+        this.arrayLabelMaterial.map = next.paper;
+        previous.release(); // an outgoing material can still hold the first generation
+      } else this.assetErrors.labelGlyphs = "Could not refresh label font; retained the initial print.";
+    }
     this.assetsSettled = true;
     this.paintBadgeAtlas();
     this.refresh();
@@ -541,18 +532,28 @@ export class CaseAlbumInfo {
     this.badgeAtlasTexture.needsUpdate = true;
   }
 
-  private paintSlot(slot: number, force = false): void {
+  private paintSlot(slot: number): void {
     const record = this.slotRecords[slot];
     const index = this.slotIndices[slot];
     const badge = this.structure === "rhine" ? rhineSourceBadge(record?.album) : undefined;
-    const key = this.keyFor(record, index, badge);
-    if (!force && this.slotKeys[slot] === key) return;
-    this.slotKeys[slot] = key;
-    this.slotBadges[slot] = badge;
-    this.slotNumberTexts[slot] = formatLabelNumber(index);
+    if (this.slotBadges[slot] !== badge) {
+      this.slotBadges[slot] = badge;
+      this.badgeTypes[slot] = badgeType(badge);
+      this.arrayBadge.geometry.getAttribute("rhineBadgeType").needsUpdate = true;
+    }
+    const text = formatLabelNumber(index);
+    if (this.glyphs) {
+      if (text === this.slotNumberTexts[slot]) return;
+      packLabelNumber(text, this.slotNumber).toArray(this.labelData, slot * 4);
+      this.arrayLabel.geometry.getAttribute("rhineNumber").needsUpdate = true;
+    } else this.paintTile(slot, index, text);
+    this.slotNumberTexts[slot] = text;
+  }
+
+  private paintTile(slot: number, index: number | undefined, text: string): void {
     // The printed label contains the display number, not a physical pool-slot
     // identity. Keep its pixels resident when MATRIX reassigns those slots.
-    const print = this.labelPrints.bind(slot, this.slotNumberTexts[slot]);
+    const print = this.labelPrints.bind(slot, text);
     const location = this.atlasLayout.locate(print.atlasSlot)!;
     const column = location.localSlot % LABEL_COLUMNS;
     const row = Math.floor(location.localSlot / LABEL_COLUMNS);
@@ -564,28 +565,18 @@ export class CaseAlbumInfo {
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.clearRect(x, y, this.tileWidth, this.tileHeight);
       context.drawImage(this.labelTileCanvas, x, y, this.tileWidth, this.tileHeight);
-      this.paperUploads.mark(location.page, location.localSlot);
+      this.paperUploads!.mark(location.page, location.localSlot);
     }
     if (this.slotAtlasIndices[slot] !== print.atlasSlot) {
       const page = this.atlasLayout.pages[location.page];
       this.slotAtlasIndices[slot] = print.atlasSlot;
-      this.tileOffsets.set([column / LABEL_COLUMNS, 1 - (row + 1) / page.rows,
+      this.labelData.set([column / LABEL_COLUMNS, 1 - (row + 1) / page.rows,
         1 / LABEL_COLUMNS, 1 / page.rows], slot * 4);
       this.tilePages[slot] = location.page;
       this.arrayLabel.geometry.getAttribute("rhineTile").needsUpdate = true;
       const pageAttribute = this.arrayLabel.geometry.getAttribute("rhinePage");
       if (pageAttribute) pageAttribute.needsUpdate = true;
     }
-    this.badgeTypes[slot] = badgeType(badge);
-    this.arrayBadge.geometry.getAttribute("rhineBadgeType").setX(slot, this.badgeTypes[slot]);
-    this.arrayBadge.geometry.getAttribute("rhineBadgeType").needsUpdate = true;
-    this.arrayLabel.userData.archiveIndex = this.slotIndices;
-    this.arrayLabel.userData.numberText = this.slotNumberTexts;
-    this.arrayLabel.userData.formatBadge = this.slotBadges;
-    this.arrayBadge.userData.archiveIndex = this.slotIndices;
-    this.arrayBadge.userData.numberText = this.slotNumberTexts;
-    this.arrayBadge.userData.formatBadge = this.slotBadges;
-    this.arrayBadge.userData.badgeType = this.badgeTypes;
   }
 
   private activeSelectedLabelTexture(): THREE.CanvasTexture {
@@ -651,7 +642,7 @@ export class CaseAlbumInfo {
 
   private paintSelected(force = false): void {
     const badge = this.structure === "rhine" ? rhineSourceBadge(this.selectedRecord?.album) : undefined;
-    const key = this.keyFor(this.selectedRecord, this.selectedIndex, badge);
+    const key = formatLabelNumber(this.selectedIndex);
     const residencyEnabled = this.labelResidencyEnabled;
     const updateLabel = force || this.selectedKey !== key || this.selectedLabelResidencyEnabled !== residencyEnabled;
     this.selectedKey = key;
@@ -659,11 +650,14 @@ export class CaseAlbumInfo {
     if (updateLabel) {
       // Capture sampling-quality changes made by the scene before switching
       // away from the currently active map.
-      this.syncCachedLabelSampling();
+      if (!this.glyphs) this.syncCachedLabelSampling();
       this.selectedLabelLease?.release();
       this.selectedLabelLease = undefined;
       this.selectedLabelResidencyEnabled = residencyEnabled;
-      if (residencyEnabled) {
+      if (residencyEnabled && this.glyphs) {
+        this.selectedLabelMaterial.map = this.glyphs.paper;
+        packLabelNumber(key, this.selectedNumber);
+      } else if (residencyEnabled) {
         const lease = this.snapshotLabelTextures.acquire(
           this.labelTextureKey(this.selectedIndex),
           () => this.createResidentLabelTexture(this.selectedIndex),
@@ -676,6 +670,7 @@ export class CaseAlbumInfo {
           this.paintPrivateSelectedLabel(this.selectedIndex);
         }
       } else {
+        this.selectedNumber.set(0, 0, 0, 0);
         this.paintPrivateSelectedLabel(this.selectedIndex);
       }
     }
@@ -683,9 +678,9 @@ export class CaseAlbumInfo {
     this.selectedBadgeMaterial.uniforms.uBadgeKind.value = kind;
     this.selectedBadgeMaterial.uniformsNeedUpdate = true;
     this.selectedLabel.userData.archiveIndex = this.selectedIndex;
-    this.selectedLabel.userData.numberText = formatLabelNumber(this.selectedIndex);
+    this.selectedLabel.userData.numberText = key;
     this.selectedBadge.userData.archiveIndex = this.selectedIndex;
-    this.selectedBadge.userData.numberText = formatLabelNumber(this.selectedIndex);
+    this.selectedBadge.userData.numberText = key;
     this.selectedBadge.userData.formatBadge = badge;
     this.selectedBadge.userData.badgeType = kind;
     this.updateVisibility();
@@ -729,7 +724,7 @@ export class CaseAlbumInfo {
 
   /** Prepare a likely next label without changing focus, visibility or leases. */
   prepareSelection(index: number, renderer: THREE.WebGLRenderer): void {
-    if (this.disposed || !this.assetsSettled || !this.labelResidencyEnabled) return;
+    if (this.disposed || this.glyphs || !this.assetsSettled || !this.labelResidencyEnabled) return;
     const lease = this.snapshotLabelTextures.acquire(this.labelTextureKey(index), () => this.createResidentLabelTexture(index));
     if (!lease) return;
     try { renderer.initTexture(lease.value); }
@@ -747,12 +742,20 @@ export class CaseAlbumInfo {
 
   /** Upload changed resident paper tiles before any scene pass samples them. */
   flushUploads(renderer: THREE.WebGLRenderer): void {
-    if (!this.disposed) this.paperUploads.flush(renderer);
+    if (this.disposed) return;
+    if (this.glyphs) this.glyphs.syncSampling();
+    else this.paperUploads?.flush(renderer);
   }
 
   /** Recompute visual keys and repaint after record metadata was edited in place. */
   refresh(): void {
     if (this.disposed) return;
+    if (!this.glyphs) this.refreshTiles();
+    for (let slot = 0; slot < this.count; slot++) this.paintSlot(slot);
+    this.paintSelected(true);
+  }
+
+  private refreshTiles(): void {
     this.labelGeneration++;
     this.labelPrints.clear();
     // Preserve the old atlas's opaque printed margins even in unused cache
@@ -766,10 +769,6 @@ export class CaseAlbumInfo {
           Math.floor(slot / LABEL_COLUMNS) * this.tileHeight);
       this.arrayLabelTextures[page.index].needsUpdate = true;
     }
-    this.slotKeys.fill(undefined);
-    for (let slot = 0; slot < this.count; slot++) this.paintSlot(slot, true);
-    this.selectedKey = undefined;
-    this.paintSelected(true);
   }
 
   setLayout(layout: CaseLayout): void {
@@ -833,7 +832,7 @@ export class CaseAlbumInfo {
     this.selectedBadgeMaterial.uniformsNeedUpdate = true;
   }
 
-  /** Give an outgoing group a private label map/material and an independent badge shader. */
+  /** Freeze the outgoing number and its print generation, not the live selection. */
   snapshot(group: THREE.Group): void {
     if (this.disposed) return;
     group.traverse(object => {
@@ -845,7 +844,11 @@ export class CaseAlbumInfo {
           : undefined;
         const activeTexture = this.activeSelectedLabelTexture();
         let material: THREE.MeshBasicMaterial;
-        if (lease) {
+        if (this.glyphs && activeTexture === this.glyphs.paper) {
+          material = this.createLabelMaterial(activeTexture, false, undefined, this.glyphs);
+          object.userData.rhineInfoOwnedTexture = false;
+          object.userData.releaseRhineInfoTexture = this.glyphs.retain();
+        } else if (lease) {
           material = this.createLabelMaterial(lease.value, false);
           material.userData.rhineInfoOwnedTexture = false;
           object.userData.rhineInfoOwnedTexture = false;
@@ -885,10 +888,13 @@ export class CaseAlbumInfo {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.paperUploads.dispose();
+    this.glyphs?.release();
+    this.paperUploads?.dispose();
     this.labelPrints.clear();
     for (const mesh of [this.arrayLabel, this.arrayBadge, this.selectedLabel, this.selectedBadge])
       mesh.removeFromParent();
+    this.arrayLabel.dispose();
+    this.arrayBadge.dispose();
     this.arrayLabel.geometry.dispose();
     this.arrayBadge.geometry.dispose();
     this.selectedLabel.geometry.dispose();

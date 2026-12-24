@@ -1,6 +1,7 @@
 import { escapeHtml as esc } from "./html";
 import { uiLanguage } from "./i18n";
 import type { GenreRules, MusicAlbum } from "./music-types";
+import { isEditableAlbum } from "./music-source.mjs";
 import {
   parseGenreRulesJson, removeGenreRule, renameGenreRule,
   setAlbumGenreOverride, validateGenreRules,
@@ -34,6 +35,15 @@ export function setupGenreRulesEditor(host: HTMLElement, options: Options) {
   let saving = false, destroyed = false;
   const events = new AbortController();
   const albums = new Map(options.albums.map(album => [album.id, album]));
+  const editable = new Map(options.albums.filter(isEditableAlbum).map(album => [album.id, album]));
+  const readonlyMessage = () => t("仅可更改当前曲库中的可编辑本地专辑。", "Only writable local albums in this library can be changed.");
+  function checked(next: GenreRules) {
+    const before = draft.albumOverrides, after = next.albumOverrides;
+    for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      if (before[id] !== after[id] && !editable.has(id)) throw new Error(readonlyMessage());
+    }
+    return next;
+  }
   host.innerHTML = `<section class="genre-rules-editor" aria-label="${t("本地分类规则", "Local classification rules")}">
     <p class="panel-intro">${t("管理展示流派、标签别名和专辑人工分类。保存后重新归并本地索引，不扫描音乐，也不修改音频标签。", "Manage display genres, tag aliases and album overrides. Saving reclassifies the cached library without scanning music or changing audio tags.")}</p>
     <fieldset class="genre-rules-form"><legend class="genre-rules-sr-only">${t("图形规则编辑", "Visual rule editor")}</legend></fieldset>
@@ -78,7 +88,7 @@ export function setupGenreRulesEditor(host: HTMLElement, options: Options) {
     return `${automatic ? `<option value=""${selected === "" ? " selected" : ""}>${t("自动归类", "Automatic")}</option>` : ""}${draft.genres.map(genre => `<option value="${esc(genre.id)}"${genre.id === selected ? " selected" : ""}>${esc(genre.name || t("未命名流派", "Unnamed genre"))} · ${esc(genre.id)}</option>`).join("")}`;
   }
   function albumOptions(selected = "") {
-    return `<option value="">${t("选择曲库中的专辑…", "Choose a library album…")}</option>${options.albums.map(album => `<option value="${esc(album.id)}"${selected === album.id ? " selected" : ""}>${esc(album.title)} · ${esc(album.artist)}</option>`).join("")}`;
+    return `<option value="">${t("选择本地专辑…", "Choose a local album…")}</option>${Array.from(editable.values(), album => `<option value="${esc(album.id)}"${selected === album.id ? " selected" : ""}>${esc(album.title)} · ${esc(album.artist)}</option>`).join("")}`;
   }
   function aliasConflicts() {
     const seen = new Map<string, string>();
@@ -108,10 +118,12 @@ export function setupGenreRulesEditor(host: HTMLElement, options: Options) {
       const aliasCount = genre.aliases?.length ?? 0;
       return `<article class="genre-rule" data-genre-index="${index}"><div class="genre-rule-header"><button type="button" class="genre-rule-toggle" data-genre-action="toggle-genre" aria-expanded="${isExpanded}" aria-controls="${panelId}"><strong>${String(index + 1).padStart(2, "0")}</strong><span class="genre-rule-title">${esc(genre.name || t("未命名流派", "Unnamed genre"))}</span><small>${aliasCount} ${t("个别名", "aliases")}</small></button><div class="genre-rule-row-actions"><button type="button" data-genre-action="genre-up" aria-label="${t("上移流派", "Move genre up")}"${index === 0 ? " disabled" : ""}>↑</button><button type="button" data-genre-action="genre-down" aria-label="${t("下移流派", "Move genre down")}"${index === draft.genres.length - 1 ? " disabled" : ""}>↓</button><button type="button" data-genre-action="delete-genre"${genre.id === "unclassified" ? " disabled" : ""}>${t("删除流派", "Remove genre")}</button></div></div><div class="genre-rule-panel" id="${panelId}"${isExpanded ? "" : " hidden"}><div class="genre-rule-fields"><label class="genre-rule-field">${t("显示名称", "Display name")}<input type="text" data-genre-field="name" value="${esc(genre.name)}" aria-label="${t("流派名称", "Genre name")} ${index + 1}"></label><label class="genre-rule-field">${t("分类标识", "Genre ID")}<input type="text" data-genre-field="id" value="${esc(genre.id)}" maxlength="100" spellcheck="false"${genre.id === "unclassified" ? " readonly" : ""} aria-label="${t("流派标识", "Genre ID")} ${index + 1}"><small>${genre.id === "unclassified" ? t("未分类保留项；可调整名称和别名。", "Reserved fallback; its name and aliases remain editable.") : t("字母、数字、下划线或短横线；修改时同步更新专辑指定分类。", "Letters, digits, underscores or hyphens. Renaming also updates album overrides.")}</small></label></div><div class="genre-rule-aliases"><span>${t("标签别名", "Tag aliases")}</span>${(genre.aliases ?? []).map((alias, aliasIndex) => `<div class="genre-rule-alias" data-alias-index="${aliasIndex}"><input type="text" data-genre-field="alias" value="${esc(alias)}" aria-label="${t("流派", "Genre")} ${index + 1} ${t("别名", "alias")} ${aliasIndex + 1}"><div class="genre-rule-row-actions"><button type="button" data-genre-action="alias-up" aria-label="${t("上移别名", "Move alias up")}"${aliasIndex === 0 ? " disabled" : ""}>↑</button><button type="button" data-genre-action="alias-down" aria-label="${t("下移别名", "Move alias down")}"${aliasIndex === (genre.aliases?.length ?? 0) - 1 ? " disabled" : ""}>↓</button><button type="button" data-genre-action="delete-alias" aria-label="${t("删除别名", "Remove alias")}">−</button></div></div>`).join("")}<button type="button" data-genre-action="add-alias">${t("＋ 添加别名", "+ Add alias")}</button></div>${pendingDelete === genre.id ? `<div class="genre-rule-delete"><p>${t("此流派被以下数量的专辑指定分类使用：", "Album overrides using this genre: ")}${references}${t("。删除前请选择接收这些专辑的流派。", ". Choose a replacement before removing it.")}</p><select data-keep-native-select data-delete-replacement aria-label="${t("删除后的接收流派", "Replacement genre")}">${draft.genres.filter(other => other.id !== genre.id).map(other => `<option value="${esc(other.id)}"${other.id === "unclassified" ? " selected" : ""}>${esc(other.name)} · ${esc(other.id)}</option>`).join("")}</select><button type="button" data-genre-action="confirm-delete">${t("删除并迁移指定分类", "Remove and reassign overrides")}</button><button type="button" data-genre-action="cancel-delete">${t("取消", "Cancel")}</button></div>` : ""}</div></article>`;
     }).join("")}</div></section>
-    <section class="genre-rules-section"><div class="genre-rules-heading"><h3>${t("专辑指定分类", "Album overrides")}</h3><small>${Object.keys(draft.albumOverrides).length}</small></div><p>${t("指定分类优先于自动匹配。删除一项即可恢复自动归类；未在当前曲库中找到的专辑规则也会保留，并可在这里编辑。", "Overrides take priority over automatic matching. Remove an override to restore automatic classification. Rules for albums absent from this library are also retained and editable.")}</p><div class="genre-overrides-list">${Object.entries(draft.albumOverrides).map(([id, genreId], index) => {
+    <section class="genre-rules-section"><div class="genre-rules-heading"><h3>${t("专辑指定分类", "Album overrides")}</h3><small>${Object.keys(draft.albumOverrides).length}</small></div><p>${t("指定分类优先于自动匹配。移除本地专辑的指定分类即可恢复自动归类。网络和未确认来源的旧规则保留为只读。", "Overrides take priority. Remove a local override to restore automatic matching. Network and unverified overrides remain read-only.")}</p><div class="genre-overrides-list">${Object.entries(draft.albumOverrides).map(([id, genreId], index) => {
       const album = albums.get(id);
+      if (!editable.has(id)) return `<div class="genre-override"><strong>${esc(album ? `${album.title} · ${album.artist}` : id)}</strong>
+        <span>${esc(draft.genres.find(g => g.id === genreId)?.name ?? genreId)}</span><small>${t("只读", "Read only")}</small></div>`;
       return `<div class="genre-override" data-override-index="${index}"><div class="genre-override-album"><strong>${esc(album ? `${album.title} · ${album.artist}` : t("未在当前曲库中找到的专辑", "Album absent from this library"))}</strong><label class="genre-rule-field">${t("从曲库选择专辑", "Choose a library album")}<select data-keep-native-select data-override-field="album">${albumOptions(id)}</select></label><details${!album ? " open" : ""}><summary>${t("专辑标识", "Album ID")}</summary><label class="genre-rule-field">${t("编辑专辑标识", "Edit album ID")}<input type="text" data-override-field="id" value="${esc(id)}" spellcheck="false"></label></details></div><label class="genre-rule-field">${t("指定流派", "Genre override")}<select data-keep-native-select data-override-field="genre">${genreOptions(genreId, true)}</select></label><button type="button" data-genre-action="delete-override">${t("恢复自动分类", "Restore automatic")}</button></div>`;
-    }).join("") || `<p>${t("尚未指定专辑分类，当前使用自动归类。", "No overrides. Albums use automatic classification.")}</p>`}</div><div class="genre-override-add"><label class="genre-rule-field">${t("选择专辑", "Select album")}<select data-keep-native-select data-add-album>${albumOptions(newOverride.album)}</select></label><label class="genre-rule-field">${t("或输入专辑标识", "Or enter an album ID")}<input type="text" data-add-id value="${esc(newOverride.id)}" spellcheck="false" placeholder="${t("可管理尚未入库的专辑", "Also supports albums not yet in the library")}"></label><label class="genre-rule-field">${t("指定流派", "Genre override")}<select data-keep-native-select data-add-genre>${genreOptions(newOverride.genre)}</select></label><button type="button" data-genre-action="add-override">${t("添加指定分类", "Add override")}</button></div></section>`;
+    }).join("") || `<p>${t("尚未指定专辑分类，当前使用自动归类。", "No overrides. Albums use automatic classification.")}</p>`}</div><div class="genre-override-add"><label class="genre-rule-field">${t("选择专辑", "Select album")}<select data-keep-native-select data-add-album>${albumOptions(newOverride.album)}</select></label><label class="genre-rule-field">${t("或输入本地专辑标识", "Or enter a local album ID")}<input type="text" data-add-id value="${esc(newOverride.id)}" spellcheck="false"></label><label class="genre-rule-field">${t("指定流派", "Genre override")}<select data-keep-native-select data-add-genre>${genreOptions(newOverride.genre)}</select></label><button type="button" data-genre-action="add-override">${t("添加指定分类", "Add override")}</button></div></section>`;
     renderWarnings();
     syncControls();
   }
@@ -131,7 +143,7 @@ export function setupGenreRulesEditor(host: HTMLElement, options: Options) {
     if (Object.hasOwn(draft.albumOverrides, newId)) throw new Error(t("该专辑已有指定分类，请编辑现有条目。", "This album already has an override. Edit the existing entry."));
     const genre = draft.albumOverrides[oldId];
     const next = setAlbumGenreOverride(draft, oldId, undefined);
-    draft = setAlbumGenreOverride(next, newId, genre);
+    draft = checked(setAlbumGenreOverride(next, newId, genre));
   }
   async function save() {
     if (saving || jsonError) return;
@@ -167,7 +179,7 @@ export function setupGenreRulesEditor(host: HTMLElement, options: Options) {
     const input = event.target as HTMLInputElement | HTMLTextAreaElement;
     if (input === json) {
       try {
-        draft = parseGenreRulesJson(json.value); jsonError = ""; pendingDelete = undefined;
+        draft = checked(parseGenreRulesJson(json.value)); jsonError = ""; pendingDelete = undefined;
         if (!draft.genres.some(genre => genre.id === expandedGenreId)) expandedGenreId = draft.genres[0]?.id;
         render(); report(t("JSON 已同步到图形界面；保存后生效。", "JSON synchronized to the visual editor. Save to apply."));
       } catch (error) { jsonError = errorText(error); report(`${t("JSON 未应用：", "JSON not applied: ")}${jsonError}`, true); }
@@ -195,7 +207,7 @@ export function setupGenreRulesEditor(host: HTMLElement, options: Options) {
     const oldId = Object.keys(draft.albumOverrides)[overrideIndex];
     try {
       if (input.dataset.genreField === "id") {
-        draft = renameGenreRule(draft, draft.genres[index].id, input.value.trim());
+        draft = checked(renameGenreRule(draft, draft.genres[index].id, input.value.trim()));
         expandedGenreId = draft.genres[index].id;
       } else if (input.dataset.overrideField === "id" || input.dataset.overrideField === "album") {
         if (!input.value.trim()) throw new Error(t("请选择专辑或填写专辑标识。", "Choose an album or enter its ID."));
@@ -269,7 +281,7 @@ export function setupGenreRulesEditor(host: HTMLElement, options: Options) {
         if (Object.values(draft.albumOverrides).includes(id)) { pendingDelete = id; expandedGenreId = id; render(); focus("[data-delete-replacement]"); return; }
         draft = removeGenreRule(draft, id);
       } else if (action === "confirm-delete") {
-        draft = removeGenreRule(draft, draft.genres[index].id, form.querySelector<HTMLSelectElement>("[data-delete-replacement]")!.value);
+        draft = checked(removeGenreRule(draft, draft.genres[index].id, form.querySelector<HTMLSelectElement>("[data-delete-replacement]")!.value));
         pendingDelete = undefined;
       } else if (action === "cancel-delete") { pendingDelete = undefined; render(); return; }
       else if (action === "add-alias") {
@@ -289,7 +301,7 @@ export function setupGenreRulesEditor(host: HTMLElement, options: Options) {
         const id = form.querySelector<HTMLInputElement>("[data-add-id]")!.value.trim();
         if (!id) throw new Error(t("请选择专辑或填写专辑标识。", "Choose an album or enter its ID."));
         if (Object.hasOwn(draft.albumOverrides, id)) throw new Error(t("该专辑已有指定分类，请编辑现有条目。", "This album already has an override. Edit the existing entry."));
-        draft = setAlbumGenreOverride(draft, id, form.querySelector<HTMLSelectElement>("[data-add-genre]")!.value);
+        draft = checked(setAlbumGenreOverride(draft, id, form.querySelector<HTMLSelectElement>("[data-add-genre]")!.value));
         newOverride = { album: "", id: "", genre: "unclassified" };
       } else return;
       render(); changed();

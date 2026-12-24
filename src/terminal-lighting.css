@@ -1,3 +1,16 @@
+/* Receiver-local inputs and the composed shadow must not invalidate a whole
+   settings/panel subtree. Universal syntax keeps the var() fallbacks intact. */
+@property --terminal-light-level { syntax: "*"; inherits: false; }
+@property --terminal-light-edge { syntax: "*"; inherits: false; }
+@property --terminal-light-highlight { syntax: "*"; inherits: false; }
+@property --terminal-light-shadow { syntax: "*"; inherits: false; }
+@property --terminal-light-halo { syntax: "*"; inherits: false; }
+@property --terminal-light-control-halo { syntax: "*"; inherits: false; }
+@property --terminal-light-spread { syntax: "*"; inherits: false; }
+@property --terminal-light-x { syntax: "*"; inherits: false; }
+@property --terminal-light-y { syntax: "*"; inherits: false; }
+@property --terminal-receiver-shadow { syntax: "*"; inherits: false; }
+
 /* Future terminal response is layered over the shared warm-white/night tokens. */
 html
   .music-app[data-design="rhine"][data-terminal-lighting="local"]

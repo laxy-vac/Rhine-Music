@@ -1,5 +1,6 @@
-import { escapeHtml, containsCjk } from "./html";
-import { createTitleReels, type TitleGlyph } from "./music-title-reels";
+import { escapeHtml, containsCjk } from "./html.ts";
+import { createTitleReels, type TitleGlyph } from "./music-title-reels.ts";
+import { archiveGraphemes, archiveReelFrame } from "./music-archive-reels.ts";
 
 /** Treat a trailing English translation as a subtitle, preserving the tagged title. */
 export function albumTitleParts(title: string) {
@@ -52,6 +53,7 @@ function sameLayout(a: TitleLayout | undefined, b: TitleLayout) {
 
 /** Native wrapping is measured in isolation; the visible glyph pool is write-only. */
 export function setupMusicTitleLayout(root: HTMLElement) {
+  const frame = archiveReelFrame(root);
   const title = root.querySelector<HTMLElement>("#selection-title")!;
   const callout = root.querySelector<HTMLElement>(".album-callout")!;
   const navigation = root.querySelector<HTMLElement>(".music-navigation")!;
@@ -72,19 +74,17 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   callout.append(probe);
   const candidates: Candidate[] = [];
   const cache = new Map<string, TitleLayout>();
-  const segmenter =
-    typeof Intl.Segmenter === "function"
-      ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
-      : undefined;
   const canvas = document.createElement("canvas").getContext("2d")!;
   let text = "",
     displayed = "",
     enabled = false,
     animateNext = false;
-  let scheduled = 0,
-    destroyed = false,
+  let destroyed = false,
     bottomGap = -1,
     fontsVersion = 0;
+  let parts = albumTitleParts(text);
+  let previousBase = 0, previousBudget = 0, probeWidth = -1;
+  let hiRes: string | undefined, dsd: string | undefined;
   let appliedKey = "";
   let appliedViewport = "";
   let appliedLayout: TitleLayout | undefined;
@@ -107,17 +107,16 @@ export function setupMusicTitleLayout(root: HTMLElement) {
 
   const stageCandidate = (index: number, size: number) => {
     const candidate = ensureCandidate(index);
-    const parts = albumTitleParts(text);
     if (candidate.main.textContent !== parts.main)
       candidate.main.textContent = parts.main;
     if (candidate.translation.textContent !== parts.translation)
       candidate.translation.textContent = parts.translation;
-    candidate.translation.hidden = !parts.translation;
+    if (candidate.translation.hidden !== !parts.translation) candidate.translation.hidden = !parts.translation;
     if (candidate.size !== size) {
       candidate.size = size;
       candidate.root.style.fontSize = `${size}px`;
     }
-    candidate.root.style.display = "block";
+    if (candidate.root.style.display === "none") candidate.root.style.display = "block";
     return candidate;
   };
 
@@ -139,28 +138,18 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       const style = getComputedStyle(element);
       const lineHeight = Number.parseFloat(style.lineHeight);
       const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const letterSpacing = style.letterSpacing;
       const elementRect = element.getBoundingClientRect();
       const node = element.firstChild;
       const source = node.textContent!;
-      let offset = 0;
-      const segments = segmenter
-        ? [...segmenter.segment(source)].map((part) => ({
-            text: part.segment,
-            index: part.index,
-          }))
-        : [...source].map((character) => {
-            const index = offset;
-            offset += character.length;
-            return { text: character, index };
-          });
       const range = document.createRange();
       const lines: TitleGlyph[][] = [];
       let firstTop: number | undefined;
       // One read pass over native grapheme boxes; the reel renderer consumes
       // these positions directly and never measures another glyph subtree.
-      for (const segment of segments) {
-        range.setStart(node, segment.index);
-        range.setEnd(node, segment.index + segment.text.length);
+      for (const { segment, index } of archiveGraphemes(source)) {
+        range.setStart(node, index);
+        range.setEnd(node, index + segment.length);
         const rect = range.getBoundingClientRect();
         firstTop ??= rect.top;
         const line = Math.max(
@@ -168,17 +157,18 @@ export function setupMusicTitleLayout(root: HTMLElement) {
           Math.round((rect.top - firstTop) / lineHeight),
         );
         const row = (lines[line] ||= []);
+        if (overflow && line >= 2) break;
         if (!rect.width) continue;
         row.push({
           key: `${kind}:${line}:${row.length}`,
-          text: segment.text,
+          text: segment,
           kind,
           x: rect.left - elementRect.left,
           y: 0,
           width: rect.width,
           height: lineHeight,
           font,
-          letterSpacing: style.letterSpacing,
+          letterSpacing,
         });
       }
       const visible = overflow ? lines.slice(0, 2) : lines;
@@ -188,7 +178,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
         // that would overflow with an ellipsis. The full name stays accessible.
         if (lines.length > visible.length && line === visible.length - 1) {
           canvas.font = font;
-          const spacing = Number.parseFloat(style.letterSpacing) || 0;
+          const spacing = Number.parseFloat(letterSpacing) || 0;
           const width = canvas.measureText("…").width + spacing;
           while (
             row.length &&
@@ -205,7 +195,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
             width,
             height: lineHeight,
             font,
-            letterSpacing: style.letterSpacing,
+            letterSpacing,
           });
         }
         for (const glyph of row) {
@@ -224,9 +214,10 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     base: number,
     lineRatio: number,
   ) => {
-    if (probe.style.width !== `${width}px`) probe.style.width = `${width}px`;
-    // Extra probes from a previous long tag stay dormant for ordinary titles.
-    for (const candidate of candidates) candidate.root.style.display = "none";
+    if (probeWidth !== width) {
+      probeWidth = width;
+      probe.style.width = `${width}px`;
+    }
     const first = stageCandidate(0, base);
     if (fits(first, budget, lineRatio)) return snapshot(first, budget, false);
     const min = Math.min(base, innerWidth <= 700 ? 18 : 20);
@@ -251,9 +242,8 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   };
 
   const layout = () => {
-    scheduled = 0;
     if (destroyed) return;
-    if (!text) {
+    if (!text) return () => {
       reels.render([], 0, enabled && animateNext);
       displayed = "";
       appliedKey = "";
@@ -261,48 +251,43 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       appliedLayout = undefined;
       animateNext = false;
       return;
-    }
+    };
     const archive = root.dataset.design === "archive";
+    const panel = root.dataset.albumPanel === "true";
     const titleStyle = getComputedStyle(title);
     const titlePadding = archive
       ? Number.parseFloat(titleStyle.paddingLeft) + Number.parseFloat(titleStyle.paddingRight)
       : 0;
     const width = title.getBoundingClientRect().width - titlePadding;
-    if (!width) return;
-    const nextBottomGap =
-      root.getBoundingClientRect().bottom -
-      navigation.getBoundingClientRect().top +
-      28;
-    if (bottomGap !== nextBottomGap) {
-      bottomGap = nextBottomGap;
-      root.style.setProperty("--callout-bottom", `${bottomGap}px`);
+    if (!(width > 0)) return;
+    if (!panel || root.dataset.layout === "portrait") {
+      const nextBottomGap = root.getBoundingClientRect().bottom - navigation.getBoundingClientRect().top + 28;
+      if (bottomGap !== nextBottomGap) {
+        bottomGap = nextBottomGap;
+        root.style.setProperty("--callout-bottom", `${bottomGap}px`);
+      }
     }
-    const calloutStyle = getComputedStyle(callout);
-    const outside = [...callout.children].reduce((sum, element) => {
-      if (element === title || element === probe) return sum;
-      const style = getComputedStyle(element);
-      if (style.display === "none") return sum;
-      return (
-        sum +
-        element.getBoundingClientRect().height +
-        Number.parseFloat(style.marginTop) +
-        Number.parseFloat(style.marginBottom)
-      );
-    }, 0);
     const style = getComputedStyle(probe);
     const base = Number.parseFloat(style.fontSize);
     const lineRatio = Number.parseFloat(style.lineHeight) / base;
     // The archive information pane scrolls independently on short windows.
     // Its natural content height must not feed back into the title's budget.
-    const budget = archive || root.dataset.albumPanel === "true" ? base * lineRatio * 3.4 : Math.max(
-      28,
-      callout.clientHeight -
-        outside -
-        Number.parseFloat(calloutStyle.paddingTop) -
-        Number.parseFloat(calloutStyle.paddingBottom) -
-        Number.parseFloat(titleStyle.marginTop) -
-        Number.parseFloat(titleStyle.marginBottom),
-    );
+    let budget = base * lineRatio * 3.4;
+    if (!archive && !panel) {
+      const calloutStyle = getComputedStyle(callout);
+      const outside = [...callout.children].reduce((sum, element) => {
+        if (element === title || element === probe) return sum;
+        const style = getComputedStyle(element);
+        if (style.display === "none") return sum;
+        return sum + element.getBoundingClientRect().height +
+          Number.parseFloat(style.marginTop) + Number.parseFloat(style.marginBottom);
+      }, 0);
+      budget = Math.max(28, callout.clientHeight - outside -
+        Number.parseFloat(calloutStyle.paddingTop) - Number.parseFloat(calloutStyle.paddingBottom) -
+        Number.parseFloat(titleStyle.marginTop) - Number.parseFloat(titleStyle.marginBottom));
+    }
+    previousBase = base;
+    previousBudget = budget;
     const viewport = JSON.stringify([
       width,
       base,
@@ -325,11 +310,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       cache.set(key, result);
       if (cache.size > 96) cache.delete(cache.keys().next().value!);
     }
-    if (archive) {
-      const textWidth = Math.max(0, ...result.glyphs.map(glyph => glyph.x + glyph.width));
-      title.style.setProperty("--foobar-title-width", `${Math.min(width, textWidth) + titlePadding}px`);
-      callout.style.setProperty("--foobar-badge-top", `${title.offsetTop}px`);
-    }
+    const badgeTop = archive ? title.offsetTop : 0;
     // Metadata may finish wrapping one frame after selection. If its revised
     // budget yields identical glyph geometry, keep the current reel animation.
     if (displayed === text && sameLayout(appliedLayout, result)) {
@@ -344,25 +325,46 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       enabled &&
       ((animateNext && displayed !== text) ||
         (displayed === text && viewport === appliedViewport && reels.moving));
-    title.style.setProperty("--album-title-size", `${result.size}px`);
-    reels.render(result.glyphs, result.height, animated, archive ? "scramble" : "roll");
-    displayed = text;
-    animateNext = false;
-    appliedKey = key;
-    appliedLayout = result;
-    appliedViewport = viewport;
+    return () => {
+      if (archive) {
+        const textWidth = Math.max(0, ...result.glyphs.map(glyph => glyph.x + glyph.width));
+        title.style.setProperty("--foobar-title-width", `${Math.min(width, textWidth) + titlePadding}px`);
+        callout.style.setProperty("--foobar-badge-top", `${badgeTop}px`);
+      }
+      if (appliedLayout?.size !== result.size)
+        title.style.setProperty("--album-title-size", `${result.size}px`);
+      reels.render(result.glyphs, result.height, animated, archive ? "scramble" : "roll");
+      displayed = text;
+      animateNext = false;
+      appliedKey = key;
+      appliedLayout = result;
+      appliedViewport = viewport;
+    };
   };
   const schedule = () => {
-    if (!destroyed && !scheduled) scheduled = requestAnimationFrame(layout);
+    if (!destroyed) frame.schedule(layout);
   };
-  const resize = new ResizeObserver(schedule);
+  let observedWidth = -1;
+  const resize = new ResizeObserver((entries) => {
+    let changed = false;
+    for (const entry of entries) {
+      // The panel has an independent height budget. Animated spacer heights
+      // and wrapping below it cannot change that budget or title typography.
+      if (entry.target === title) {
+        if (entry.contentRect.width === observedWidth) continue;
+        observedWidth = entry.contentRect.width;
+      } else if (root.dataset.albumPanel === "true" && entry.target !== root && entry.target !== navigation) continue;
+      changed = true;
+    }
+    if (changed) schedule();
+  });
   resize.observe(root);
   resize.observe(navigation);
   resize.observe(title);
   for (const id of ["selection-artist", "selection-meta"])
     resize.observe(root.querySelector<HTMLElement>(`#${id}`)!);
   const changes = new MutationObserver(schedule);
-  changes.observe(root, { attributes: true, attributeFilter: ["data-layout", "data-design", "data-style-text-scale"] });
+  changes.observe(root, { attributes: true, attributeFilter: ["data-layout", "data-design", "data-style-text-scale", "data-album-panel"] });
   const fontsChanged = () => {
     fontsVersion++;
     cache.clear();
@@ -371,19 +373,30 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   document.fonts.addEventListener("loadingdone", fontsChanged);
   void document.fonts.ready.then(fontsChanged);
   return {
-    flushPending() {
-      if (!scheduled || destroyed) return;
-      cancelAnimationFrame(scheduled);
-      layout();
-    },
+    flushPending: frame.flush,
     update(next: string, animated: boolean) {
-      title.dataset.cjk = probe.dataset.cjk = String(containsCjk(next));
       enabled = animated;
+      const badgeChanged = hiRes !== title.dataset.hiRes || dsd !== title.dataset.dsd;
+      hiRes = title.dataset.hiRes;
+      dsd = title.dataset.dsd;
       if (next === text) {
         if (!enabled) reels.finish();
+        if (badgeChanged) schedule();
         return;
       }
       text = next;
+      parts = albumTitleParts(text);
+      const script = String(containsCjk(next));
+      if (title.dataset.cjk !== script) title.dataset.cjk = script;
+      if (probe.dataset.cjk !== script) probe.dataset.cjk = script;
+      // Stage at the previous base size before the shared read pass. The real
+      // width/font are checked again in layout; only a miss or a long title
+      // needs more probe writes. Never resize the live glyph pool to fit text.
+      for (let i = 1; i < candidates.length; i++) {
+        if (candidates[i].root.style.display !== "none") candidates[i].root.style.display = "none";
+      }
+      if (text && previousBase && !cache.has(JSON.stringify([text, previousBudget, appliedViewport])))
+        stageCandidate(0, previousBase);
       animateNext = animated && !!displayed;
       title.title = next;
       title.setAttribute("aria-label", next);
@@ -396,7 +409,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     },
     destroy() {
       destroyed = true;
-      cancelAnimationFrame(scheduled);
+      frame.remove(layout);
       resize.disconnect();
       changes.disconnect();
       document.fonts.removeEventListener("loadingdone", fontsChanged);

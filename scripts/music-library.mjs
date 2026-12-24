@@ -6,7 +6,10 @@ import { readAudioMetadata as parseFile, AUDIO_METADATA_VERSION } from './read-a
 import { normalizeReplayGainTags } from './replaygain-tags.mjs'
 import { AlbumIntroductionProvider } from './album-introductions.mjs'
 import { readTrackArtworkOverride } from './track-artwork-overrides.mjs'
+import { IndexedArtwork } from './indexed-artwork.mjs'
 import { MusicLibraryLookup } from './music-library-lookup.mjs'
+import { resolveRootKind } from './network-root.mjs'
+import { isEditableAlbum, normalizeNetworkRoot, rootSourceKind, sourceKindOf } from '../src/music-source.mjs'
 import { splitMusicMetadataValues } from '../src/music-metadata-values.mjs'
 import { validateGenreRules as validateRules } from '../src/music-genre-rules.mjs'
 export { validateRules }
@@ -29,6 +32,19 @@ const hasAttributedDescription = (album) => !!text(album?.description) && (
 )
 const hasManualInformation = (album) => Object.hasOwn(album?._userInfo ?? {}, 'description') || Object.hasOwn(album?._userInfo ?? {}, 'sourceOverride')
 const sameJson = (left, right) => JSON.stringify(left) === JSON.stringify(right)
+const trackCover = (override, embedded) => override?.mode === 'sidecar' ? override : override?.mode === 'embedded' ? embedded : undefined
+const sourceReadError = error => /^E[A-Z0-9]+$/.test(error?.code) || ['TimeoutError', 'AbortError'].includes(error?.name)
+
+// Node cannot cancel every filesystem call on a disconnected Windows share.
+// Race individual reads only: late completions never publish a scan or edit.
+async function boundedRead(operation, timeoutMs) {
+  let timer
+  try {
+    return await Promise.race([operation, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error('读取音乐目录超时，请检查连接后重新扫描。'), { code: 'ETIMEDOUT' })), timeoutMs)
+    })])
+  } finally { clearTimeout(timer) }
+}
 const METADATA_VERSION = AUDIO_METADATA_VERSION
 const nativeArtists = (metadata, album = false) => {
   const pattern = album ? /^(?:ALBUMARTIST|ALBUM ARTIST|TPE2|aART)$/i : /^(?:ARTIST|TPE1|©ART)$/i
@@ -68,7 +84,7 @@ async function readJson(file, fallback) {
   catch (error) { if (error.code === 'ENOENT') return structuredClone(fallback); throw new Error(`无法读取 ${file}: ${error.message}`) }
 }
 
-function genreAliases(rules) {
+export function genreAliases(rules) {
   const aliases = new Map()
   for (const genre of rules.genres) for (const alias of [genre.name, genre.id, ...(genre.aliases ?? [])]) {
     const key = normalized(alias)
@@ -88,12 +104,26 @@ export function resolveGenre(album, rules, aliases = genreAliases(rules)) {
   return inputs.length ? `source-${hash(normalized(inputs[0]))}` : 'unclassified'
 }
 
-export function safeRootList(input) {
+function validateNetworkPath(root) {
+  const kind = rootSourceKind(root)
+  if (kind !== 'local') normalizeNetworkRoot(kind, root)
+}
+
+export function safeRootList(input, { existing = false } = {}) {
   const roots = Array.isArray(input) ? input.map(cleanRootInput) : input
   if (!Array.isArray(roots) || roots.length > 64 || roots.some((root) => typeof root !== 'string' || !isFullyQualified(root))) throw new Error('音乐目录必须是绝对路径数组（最多 64 个）')
   // Windows paths are case-insensitive: D:\Music and d:\music are the same root.
   const distinct = []
-  for (const root of roots.map((root) => path.resolve(root))) if (!distinct.some((seen) => samePath(seen, root))) distinct.push(root)
+  for (const raw of roots) {
+    let root = raw
+    try {
+      // Validate before resolve() folds traversal segments. A legacy root may
+      // still show its saved index, but never contact it if validation fails.
+      validateNetworkPath(raw)
+      root = path.resolve(raw)
+    } catch (error) { if (!existing) throw error }
+    if (!distinct.some((seen) => samePath(seen, root))) distinct.push(root)
+  }
   // Nested roots would scan the same album twice; keep the highest selected root.
   return distinct.filter((root) => !distinct.some((parent) => parent !== root && isInside(parent, root)))
 }
@@ -107,19 +137,17 @@ export function imageMime(file) {
 }
 
 /** Enumerate source folders; these boundaries are only a fallback for missing album tags. */
-export async function walkAlbums(root) {
+export async function walkAlbums(root, read = operation => operation) {
   const folders = []
   const visit = async (folder) => {
-    let entries
-    try { entries = await fs.readdir(folder, { withFileTypes: true }) } catch (error) {
-      // An unreadable subfolder (permissions, removed meanwhile) must not abort the whole scan.
-      if (folder !== root && ['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR'].includes(error.code)) return
-      throw error
-    }
+    // A child listed by its parent but no longer readable is an incomplete
+    // enumeration, not a confirmed deletion. The caller retains this root.
+    const entries = await read(fs.readdir(folder, { withFileTypes: true }))
     entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
     const files = entries.filter((entry) => entry.isFile() && !isIgnoredFile(entry.name))
     const tracks = files.filter((entry) => AUDIO_EXTENSIONS.has(path.extname(entry.name).toLowerCase())).map((entry) => path.join(folder, entry.name))
     if (tracks.length) {
+      const hasOverrides = entries.some(entry => entry.isDirectory() && entry.name.toLowerCase() === '.rhine-artwork')
       const images = files.filter((entry) => /\.(png|jpe?g|webp)$/i.test(entry.name))
       const preferred = ['cover', 'folder', 'front']
       images.sort((a, b) => {
@@ -127,13 +155,18 @@ export async function walkAlbums(root) {
         return rank(a) - rank(b) || a.name.localeCompare(b.name)
       })
       if (folder === root) {
+        const stem = file => path.parse(file).name.normalize('NFC').toLocaleLowerCase()
+        const byStem = new Map()
+        for (const image of images) {
+          const name = stem(image.name)
+          if (!byStem.has(name)) byStem.set(name, image)
+        }
         for (const file of tracks) {
-          const name = path.parse(file).name.normalize('NFC').toLocaleLowerCase()
-          const image = images.find((entry) => path.parse(entry.name).name.normalize('NFC').toLocaleLowerCase() === name)
-          folders.push({ folder, tracks: [file], singleFile: file, cover: image ? path.join(folder, image.name) : undefined })
+          const image = byStem.get(stem(file))
+          folders.push({ folder, tracks: [file], singleFile: file, cover: image ? path.join(folder, image.name) : undefined, hasOverrides })
         }
       } else {
-        folders.push({ folder, tracks, cover: images[0] ? path.join(folder, images[0].name) : undefined })
+        folders.push({ folder, tracks, cover: images[0] ? path.join(folder, images[0].name) : undefined, hasOverrides })
       }
     }
     for (const entry of entries) if (entry.isDirectory() && !isIgnoredDirectory(entry.name)) await visit(path.join(folder, entry.name))
@@ -224,9 +257,13 @@ function albumFromTracks(root, entry, sourceTracks, previous) {
 }
 
 export class MusicLibraryStore {
-  constructor({ dataDir, defaultRoots = [], metadataParser = parseFile, fetcher = globalThis.fetch, musicBrainzContact = process.env.MUSICBRAINZ_CONTACT, introductionProvider, onChange = () => {} }) {
+  constructor({ dataDir, defaultRoots = [], metadataParser = parseFile, rootKindResolver = resolveRootKind, sourceTimeoutMs = 30_000,
+    fetcher = globalThis.fetch, musicBrainzContact = process.env.MUSICBRAINZ_CONTACT, introductionProvider, onChange = () => {} }) {
     this.dataDir = path.resolve(dataDir)
     this.lookup = new MusicLibraryLookup(this.dataDir)
+    this.artwork = new IndexedArtwork(this.dataDir)
+    this.rootKindResolver = rootKindResolver
+    this.sourceTimeoutMs = sourceTimeoutMs
     this.catalogRevision = 0
     this.defaultRoots = defaultRoots
     this.parseFile = metadataParser
@@ -250,12 +287,16 @@ export class MusicLibraryStore {
     await fs.mkdir(this.dataDir, { recursive: true })
     this.config = await readJson(path.join(this.dataDir, 'config.json'), { ...this.config, roots: safeRootList(this.defaultRoots) })
     this.musicBrainzContact = this.config.musicBrainzContact || this.environmentContact
-    this.config.roots = safeRootList(this.config.roots)
+    this.config.roots = safeRootList(this.config.roots, { existing: true })
     this.index = await readJson(path.join(this.dataDir, 'library-index.json'), this.index)
     if (this.index.version !== 1 || !Array.isArray(this.index.albums)) throw new Error('曲库索引版本或格式不受支持，已保留原文件')
+    this.index.roots ??= []
+    // Only the local cache is enumerated at startup. An unavailable cache must
+    // not prevent opening an otherwise valid catalog.
+    try { await this.artwork.inventory() } catch (error) { this.scanStatus.error = error.message }
     this.rules = validateRules(await readJson(path.join(this.dataDir, 'genre-rules.json'), DEFAULT_RULES))
     if (!(await exists(path.join(this.dataDir, 'genre-rules.json')))) await writeJsonAtomic(path.join(this.dataDir, 'genre-rules.json'), this.rules)
-    await writeJsonAtomic(path.join(this.dataDir, 'config.json'), this.config)
+    if (!(await exists(path.join(this.dataDir, 'config.json')))) await writeJsonAtomic(path.join(this.dataDir, 'config.json'), this.config)
     this.lookup.bind(this.index.albums)
     return this
   }
@@ -266,7 +307,12 @@ export class MusicLibraryStore {
     // Serialize snapshots so an enrichment finishing during a scan cannot leave
     // an older snapshot on disk after a newer one has been written.
     const snapshot = structuredClone(this.index)
-    this.saveChain = this.saveChain.catch(() => {}).then(() => writeJsonAtomic(path.join(this.dataDir, 'library-index.json'), snapshot))
+    this.saveChain = this.saveChain.catch(() => {}).then(async () => {
+      // A failed publish must be retried even if the next walk is unchanged.
+      this.indexWriteFailed = true
+      await writeJsonAtomic(path.join(this.dataDir, 'library-index.json'), snapshot)
+      this.indexWriteFailed = false
+    })
     return this.saveChain
   }
 
@@ -308,6 +354,7 @@ export class MusicLibraryStore {
         next.foobarBaseUrl = url.origin
       }
     }
+    if (sameJson(this.config, next)) return this.config
     await writeJsonAtomic(path.join(this.dataDir, 'config.json'), next)
     if (!sameJson(this.config.roots, next.roots)) this.catalogRevision++
     this.config = next
@@ -315,7 +362,63 @@ export class MusicLibraryStore {
     return next
   }
 
-  snapshot() {
+  indexedRootKind(root, record = this.index.roots.find(entry => entry.path === root)) {
+    const direct = rootSourceKind(root)
+    return direct === 'local' ? record?.sourceKind ?? direct : direct
+  }
+
+  albumSourceKind(album) {
+    if (!album) return
+    const kind = this.indexedRootKind(album._root)
+    return kind === 'local' ? sourceKindOf(album) : kind
+  }
+
+  canEditAlbum(album) {
+    if (!album || !this.config.roots.includes(album._root) || this.albumSourceKind(album) !== 'local') return false
+    // Legacy drive-letter roots may really be network mappings. Do not resolve
+    // them while browsing, and never grant writes before a successful probe.
+    if (/^[a-z]:[\\/]/i.test(album._root) && !this.index.roots.some(entry => entry.path === album._root && entry.sourceKind === 'local' && entry.status === 'online')) return false
+    return isEditableAlbum(album)
+  }
+
+  currentEditableAlbum(identity) {
+    const album = this.findAlbum(identity.id)
+    return album && album.title === identity.title && album.artist === identity.artist && album.year === identity.year && this.canEditAlbum(album) ? album : undefined
+  }
+
+  projectAlbum(album, genreId, compact) {
+    const sourceKind = this.albumSourceKind(album)
+    const access = this.canEditAlbum(album) ? {} : { editable: false }
+    const manual = Object.hasOwn(album._userInfo ?? {}, 'description')
+    const attributed = !manual && hasAttributedDescription(album)
+    const description = manual ? album._userInfo.description : attributed ? album.description : undefined
+    const cover = this.artwork.key(album._userInfo?.cover ?? album._defaultCover ?? album._cover)
+    const coverVersion = cover && this.artwork.version(cover)
+    return {
+      id: album.id, title: album.title, artist: album.artist, artists: album.artists, year: album.year, discCount: album.discCount,
+      sourceKind, ...access,
+      ...(compact ? { hasDescription: !!text(description), detailsDeferred: true, producers: [] } : {
+        description, descriptionSource: manual ? album._userInfo.descriptionSource : attributed ? album.descriptionSource : undefined,
+        automaticSelection: album.automaticSelection, localNote: album.localNote, introduction: album.introduction,
+        producers: album.producers ?? [], online: album.online ?? { status: 'unqueried' },
+      }),
+      genreId, rawGenres: unique([...(album._onlineGenres ?? []), ...(album._localGenres ?? [])]),
+      folder: album.folder, coverUrl: coverVersion ? `/api/artwork/${album.id}?v=${coverVersion}` : undefined,
+      tracks: album.tracks.map(({ _path, _fingerprint, _common, _embeddedCover, _artwork, _metadataVersion, _coverOverride, coverUrl, ...track }) => {
+        const key = this.artwork.key(trackCover(_coverOverride, _embeddedCover))
+        const version = key && this.artwork.version(key)
+        return { ...track, sourceKind, ...access, ...(version && version !== coverVersion ? { coverUrl: `/api/track-info/cover/${track.id}?v=${version}` } : {}) }
+      }),
+      offline: !!album.offline,
+    }
+  }
+
+  albumSnapshot(id) {
+    const album = this.findAlbum(id)
+    return album && this.projectAlbum(album, resolveGenre(album, this.rules), false)
+  }
+
+  snapshot({ compact = false } = {}) {
     const counts = new Map()
     const generated = new Map()
     const aliases = genreAliases(this.rules)
@@ -323,20 +426,7 @@ export class MusicLibraryStore {
       const genreId = resolveGenre(album, this.rules, aliases)
       counts.set(genreId, (counts.get(genreId) ?? 0) + 1)
       if (genreId.startsWith('source-')) generated.set(genreId, { id: genreId, name: album._onlineGenres?.[0] ?? album._localGenres?.[0] ?? album.rawGenres[0] })
-      return {
-        id: album.id, title: album.title, artist: album.artist, artists: album.artists, year: album.year, discCount: album.discCount,
-        description: album._userInfo && Object.hasOwn(album._userInfo, 'description') ? album._userInfo.description : hasAttributedDescription(album) ? album.description : undefined,
-        descriptionSource: album._userInfo && Object.hasOwn(album._userInfo, 'description') ? album._userInfo.descriptionSource : hasAttributedDescription(album) ? album.descriptionSource : undefined,
-        localNote: album.localNote,
-        introduction: album.introduction,
-        genreId, rawGenres: unique([...(album._onlineGenres ?? []), ...(album._localGenres ?? [])]),
-        folder: album.folder, coverUrl: (album._userInfo?.cover ?? album._defaultCover ?? album._cover) ? `/api/artwork/${album.id}?v=${(album._userInfo?.cover ?? album._defaultCover ?? album._cover).version}` : undefined,
-        tracks: album.tracks.map(({ _path, _fingerprint, _common, _embeddedCover, _artwork, _metadataVersion, _coverOverride, ...track }) => ({ ...track,
-          ...(_coverOverride && _coverOverride.mode !== 'inherit' ? { coverUrl: `/api/track-info/cover/${track.id}?v=${_coverOverride.version ?? _embeddedCover?.version ?? _fingerprint}` } : {}),
-        })),
-        producers: album.producers ?? [], offline: !!album.offline,
-        online: album.online ?? { status: 'unqueried' },
-      }
+      return this.projectAlbum(album, genreId, compact)
     })
     const genres = [...this.rules.genres, ...generated.values()].filter((genre) => counts.has(genre.id)).map((genre) => ({ ...genre, albumCount: counts.get(genre.id) ?? 0 }))
     return { ...this.statusSnapshot(), albums, genres }
@@ -345,7 +435,11 @@ export class MusicLibraryStore {
   statusSnapshot() {
     return {
       version: 1,
-      roots: this.config.roots.map((root) => this.index.roots.find((entry) => entry.path === root) ?? { path: root, status: 'unscanned' }),
+      roots: this.config.roots.map(root => {
+        const record = this.index.roots.find(entry => entry.path === root)
+        return { path: root, status: 'unscanned', ...record, sourceKind: this.indexedRootKind(root, record),
+          ...(record?.status === 'online' && !record.sourceKind ? { needsRescan: true } : {}) }
+      }),
       scan: { ...this.scanStatus }, onlineEnabled: !!this.config.onlineEnabled, enrich: { ...this.enrichStatus },
       introductions: { ...this.introductionsStatus },
     }
@@ -354,28 +448,48 @@ export class MusicLibraryStore {
   async scan({ roots } = {}) {
     if (this.metadataWrites) throw new Error('正在写入歌曲标签，请保存完成后再扫描音乐库。')
     if (this.scanPromise) return this.scanPromise
-    this.scanStatus = { running: true, startedAt: timestamp() }
+    this.scanStatus = { running: true, startedAt: timestamp(), removedTracks: 0 }
     this.scanPromise = (async () => {
       try {
         if (roots !== undefined) await this.updateConfig({ roots })
         await this.reloadRules()
+        const priorFiles = this.artwork.files
+        await this.artwork.inventory()
         const nextAlbums = []
         const nextRoots = []
+        const driveTypes = new Map()
         let migratedRules = false
         for (const root of this.config.roots) {
           const previous = this.index.albums.filter((album) => album._root === root)
+          const record = this.index.roots.find(entry => entry.path === root)
+          let sourceKind = rootSourceKind(root) === 'local' ? record?.sourceKind : rootSourceKind(root)
+          const read = operation => boundedRead(operation, this.sourceTimeoutMs)
           try {
-            const stat = await fs.stat(root)
-            if (!stat.isDirectory()) throw new Error('根目录不是文件夹')
+            validateNetworkPath(root)
+            sourceKind = await read(this.rootKindResolver(root, sourceKind, { driveTypes }))
+            const context = { read, root, reclassify: !record?.sourceKind }
             // Finish enumeration before replacing anything: partial permission
             // failures must never masquerade as deletions.
-            const folders = await walkAlbums(root)
+            const folders = await walkAlbums(root, read)
             const cachedTracks = new Map(previous.flatMap((album) => album.tracks.map((track) => [track._path, track])))
             const batches = []
-            for (const entry of folders) batches.push({ entry, tracks: await this.readTracks(root, entry, cachedTracks) })
-            const rootAlbums = groupAlbumTracks(root, batches, previous).map((group) => {
+            let changed = previous.some(album => album.offline || !album._groupKey)
+            for (const entry of folders) {
+              const tracks = await this.readTracks(root, entry, cachedTracks, context)
+              for (const track of tracks) {
+                if (cachedTracks.get(track._path) !== track) changed = true
+                cachedTracks.delete(track._path)
+              }
+              batches.push({ entry, tracks })
+            }
+            // Only a successful complete walk can confirm a path disappeared.
+            const rootAlbums = !changed && !cachedTracks.size ? previous : groupAlbumTracks(root, batches, previous).map((group) => {
               const album = albumFromTracks(root, group.entry, group.tracks, group.previous)
               album._groupKey = group.key
+              if (album._defaultCover && !album._defaultCover.embedded && !this.artwork.key(album._defaultCover)) {
+                const match = album.tracks.find(track => track._artwork?.path === album._defaultCover.path)
+                if (match) album._defaultCover = match._artwork
+              }
               const overrides = unique([...group.owners].map((owner) => this.rules.albumOverrides[owner.id]))
               const ambiguousSplit = [...group.splitOwners].some((owner) => Object.hasOwn(this.rules.albumOverrides, owner.id))
               if (!Object.hasOwn(this.rules.albumOverrides, album.id)) {
@@ -389,11 +503,12 @@ export class MusicLibraryStore {
               }
               return album
             })
+            this.scanStatus.removedTracks += cachedTracks.size
             nextAlbums.push(...rootAlbums)
-            nextRoots.push({ path: root, status: 'online' })
+            nextRoots.push({ path: root, status: 'online', sourceKind })
           } catch (error) {
-            nextRoots.push({ path: root, status: 'offline', error: error.message })
-            nextAlbums.push(...previous.map((album) => ({ ...album, offline: true })))
+            nextRoots.push({ path: root, status: 'offline', sourceKind, error: error.message })
+            nextAlbums.push(...previous.map(album => album.offline ? album : { ...album, offline: true }))
           }
         }
         // A concurrent online request may have updated the prior objects.
@@ -401,6 +516,7 @@ export class MusicLibraryStore {
         for (const entry of this.index.albums) if (!byId.has(entry.id)) byId.set(entry.id, entry)
         for (const album of nextAlbums) {
           const current = byId.get(album.id)
+          if (current === album) continue
           if (current && current.title === album.title && current.artist === album.artist && current.year === album.year && current._userInfo) {
             // Preserve a user edit that completed while this scan was rebuilding its snapshot.
             album._userInfo = structuredClone(current._userInfo)
@@ -424,13 +540,20 @@ export class MusicLibraryStore {
             album.automaticSelection = current.automaticSelection
           }
         }
-        this.index = { version: 1, albums: nextAlbums, roots: nextRoots, scannedAt: timestamp() }
         if (migratedRules) await writeJsonAtomic(path.join(this.dataDir, 'genre-rules.json'), this.rules)
-        await this.saveIndex()
-        this.scanStatus.finishedAt = timestamp()
+        const sameAlbums = nextAlbums.length === this.index.albums.length && nextAlbums.every((album, i) => album === this.index.albums[i])
+        if (!sameAlbums || !sameJson(this.index.roots, nextRoots) || migratedRules || this.indexWriteFailed) {
+          this.index = { version: 1, albums: sameAlbums ? this.index.albums : nextAlbums, roots: nextRoots, scannedAt: timestamp() }
+          await this.saveIndex()
+        } else if (priorFiles.size !== this.artwork.files.size || [...priorFiles].some(key => !this.artwork.files.has(key))) {
+          // A manually removed/restored cache entry changes the public URLs,
+          // but not the authoritative JSON index or its SQLite layout.
+          this.catalogRevision++
+        }
       } catch (error) {
         this.scanStatus.error = error.message
       } finally {
+        this.scanStatus.finishedAt = timestamp()
         this.scanStatus.running = false
         this.scanPromise = null
         this.onChange()
@@ -447,37 +570,67 @@ export class MusicLibraryStore {
     return this.scanPromise
   }
 
-  async readTracks(root, entry, cachedTracks = new Map()) {
+  async readTracks(root, entry, cachedTracks = new Map(), context = { read: operation => operation, root }) {
+    const { read } = context
     const id = albumEntryId(entry)
     let fileCover
-    if (entry.cover) {
-      const stat = await fs.stat(entry.cover)
-      fileCover = { path: entry.cover, mime: imageMime(entry.cover), version: hash(`${entry.cover}:${stat.size}:${stat.mtimeMs}`), embedded: false }
+    const artworkFor = async embedded => {
+      if (entry.singleFile && embedded) return embedded
+      if (entry.cover && !fileCover) {
+        const previousFile = entry.tracks.find(file => cachedTracks.get(file)?._artwork?.path === entry.cover)
+        const previous = cachedTracks.get(previousFile)?._artwork
+        fileCover = await this.artwork.external(context, { path: entry.cover, mime: imageMime(entry.cover) }, previous)
+      }
+      return fileCover ?? embedded
     }
     // Each track needs its own artwork: a physical folder can contain several
     // tagged albums. Never let the first album's picture suppress later ones.
-    const folderHasCover = !entry.singleFile && !!fileCover
+    const folderHasCover = !entry.singleFile && !!entry.cover
     const tracks = []
     for (const file of entry.tracks) {
-      const stat = await fs.stat(file)
+      const stat = await read(fs.lstat(file))
+      if (!stat.isFile()) throw new Error('歌曲在扫描期间已移走或变为链接，请重新扫描。')
       const fingerprint = `${stat.size}:${stat.mtimeMs}`
       const old = cachedTracks.get(file)
-      const coverOverride = await readTrackArtworkOverride(file)
+      let coverOverride = Object.hasOwn(entry, 'coverOverride') ? entry.coverOverride
+        : entry.hasOverrides === false ? undefined : await read(readTrackArtworkOverride(file))
+      if (!coverOverride && old?._coverOverride && entry.hasOverrides) {
+        // The tolerant reader treats invalid/inaccessible manifests like a
+        // missing one. Only discard a known override on confirmed removal.
+        const manifest = path.join(path.dirname(file), '.rhine-artwork', `track-${hash(path.basename(file))}.json`)
+        const manifestStat = await read(fs.lstat(manifest)).catch(error => { if (error.code !== 'ENOENT') throw error })
+        if (manifestStat) throw new Error('曲目封面关联无法读取，已保留原索引，请检查后重试。')
+      }
+      if (coverOverride?.mode === 'sidecar') {
+        const images = context.sidecars ??= new Map()
+        const key = `${coverOverride.path}:${coverOverride.mime}`
+        if (!images.has(key)) images.set(key, await this.artwork.external(context, coverOverride, old?._coverOverride))
+        coverOverride = images.get(key)
+      }
       // A directory image can replace default artwork, but must not suppress
       // a user's per-song embedded cover when its tag cache is rebuilt.
       const skipCovers = folderHasCover && coverOverride?.mode !== 'embedded'
-      if (old?._fingerprint === fingerprint && old._metadataVersion === METADATA_VERSION && typeof old._common?.compilation === 'boolean' && (skipCovers || old._embeddedCover !== undefined)) {
-        tracks.push({ ...old, artists: splitMusicMetadataValues('ARTIST', old.artists?.length ? old.artists : [old.artist]),
-          _common: { ...old._common,
-            albumArtists: splitMusicMetadataValues('ALBUMARTIST', old._common.albumArtists?.length ? old._common.albumArtists : [old._common.albumartist]),
-            genres: splitMusicMetadataValues('GENRE', old._common.genres) }, _coverOverride: coverOverride,
-          _artwork: entry.singleFile ? old._embeddedCover ?? fileCover : fileCover ?? old._embeddedCover })
+      if (old?._fingerprint === fingerprint && old._metadataVersion === METADATA_VERSION && typeof old._common?.compilation === 'boolean' &&
+        (skipCovers || old._embeddedCover === null || this.artwork.key(old._embeddedCover))) {
+        const artwork = await artworkFor(old._embeddedCover)
+        if (!context.reclassify && sameJson(old._coverOverride, coverOverride) && (old._artwork === artwork || sameJson(old._artwork, artwork))) {
+          tracks.push(old)
+        } else {
+          tracks.push({ ...old, artists: splitMusicMetadataValues('ARTIST', old.artists?.length ? old.artists : [old.artist]),
+            _common: { ...old._common,
+              albumArtists: splitMusicMetadataValues('ALBUMARTIST', old._common.albumArtists?.length ? old._common.albumArtists : [old._common.albumartist]),
+              genres: splitMusicMetadataValues('GENRE', old._common.genres) }, _coverOverride: coverOverride, _artwork: artwork })
+        }
         continue
       }
       let metadata
       let metadataError
-      try { metadata = await this.parseFile(file, { duration: true, skipCovers }) }
-      catch (error) { metadataError = error.message; metadata = { common: {}, format: {} } }
+      try { metadata = await read(this.parseFile(file, { duration: true, skipCovers })) }
+      catch (error) {
+        if (sourceReadError(error)) throw error
+        metadataError = error.message
+        metadata = { common: {}, format: {} }
+      }
       const common = metadata.common ?? {}
       const rawArtists = nativeArtists(metadata), rawAlbumArtists = nativeArtists(metadata, true)
       const artists = splitMusicMetadataValues('ARTIST', rawArtists), albumArtists = splitMusicMetadataValues('ALBUMARTIST', rawAlbumArtists)
@@ -486,14 +639,7 @@ export class MusicLibraryStore {
         const picture = common.picture?.find((image) => /front/i.test(image.type ?? '')) ?? common.picture?.[0]
         if (picture?.data?.length && picture.data.length < 30 * 1024 * 1024) {
           const mime = picture.format === 'image/jpg' ? 'image/jpeg' : picture.format
-          const extension = ({ 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' })[mime]
-          if (extension) {
-            const version = hash(picture.data)
-            const target = path.join(this.dataDir, 'artwork', `${version}${extension}`)
-            await fs.mkdir(path.dirname(target), { recursive: true })
-            if (!(await exists(target))) await fs.writeFile(target, picture.data, { mode: 0o600 })
-            embedded = { path: target, mime, version, embedded: true }
-          }
+          embedded = await this.artwork.store(picture.data, mime)
         }
       }
       const extension = path.extname(file).toLowerCase()
@@ -525,7 +671,7 @@ export class MusicLibraryStore {
         },
         _embeddedCover: embedded,
         _coverOverride: coverOverride,
-        _artwork: entry.singleFile ? embedded ?? fileCover : fileCover ?? embedded,
+        _artwork: await artworkFor(embedded),
       })
     }
     return tracks
@@ -548,34 +694,43 @@ export class MusicLibraryStore {
 
   trackFile(id) {
     const hit = this.findTrack(id)
-    return hit ? { path: hit.track._path, mime: audioMime(hit.track._path), allowedRoot: hit.album._root } : null
+    if (!hit || !isInside(hit.album._root, hit.track._path)) return null
+    try { validateNetworkPath(hit.album._root) } catch { return null }
+    return { path: hit.track._path, mime: audioMime(hit.track._path), allowedRoot: hit.album._root,
+      sourceKind: this.albumSourceKind(hit.album), sourceTimeoutMs: this.sourceTimeoutMs }
   }
 
   artworkFile(id) {
     const album = this.findAlbum(id)
-    const cover = album?._userInfo?.cover ?? album?._defaultCover ?? album?._cover
-    return cover ? { ...cover, allowedRoot: cover.embedded ? this.dataDir : album._root } : null
+    return this.artwork.file(album?._userInfo?.cover ?? album?._defaultCover ?? album?._cover)
   }
 
   trackArtworkFile(id) {
     const hit = this.findTrack(id)
     if (!hit) return null
     const { album, track } = hit
-    const override = track._coverOverride
-    const cover = override?.mode === 'sidecar' ? override : override?.mode === 'embedded' ? track._embeddedCover : undefined
-    return cover ? { ...cover, allowedRoot: cover.embedded ? this.dataDir : album._root } : this.artworkFile(album.id)
+    const cover = trackCover(track._coverOverride, track._embeddedCover)
+    return cover ? this.artwork.file(cover) : this.artworkFile(album.id)
   }
 
   /** Refresh and regroup cached entries after one explicit tag edit. No directory scan. */
   async refreshEditedTrack(id, { coverOverride, freezeCover = false } = {}) {
-    const owner = this.index.albums.find(album => album.tracks.some(track => track.id === id))
-    if (!owner || !this.config.roots.includes(owner._root)) throw new Error('保存后歌曲已移出当前曲库。')
-    const old = owner.tracks.find(track => track.id === id)
-    const [fresh] = await this.readTracks(owner._root, { folder: path.dirname(old._path), singleFile: old._path, tracks: [old._path] })
+    const { album: owner, track: old } = this.findTrack(id) ?? {}
+    if (!owner) throw new Error('保存后歌曲已移出当前曲库。')
+    if (!this.canEditAlbum(owner)) throw Object.assign(new Error('仅允许刷新已确认的本地歌曲标签。'), { status: 403 })
+    const context = { root: owner._root, read: operation => boundedRead(operation, this.sourceTimeoutMs) }
+    const [fresh] = await this.readTracks(owner._root, {
+      folder: path.dirname(old._path), singleFile: old._path, tracks: [old._path], coverOverride,
+    }, new Map(), context)
     if (fresh._common.metadataError) throw new Error(fresh._common.metadataError)
-    fresh._coverOverride = coverOverride
-    fresh._artwork = old._artwork ?? fresh._artwork
-    if (freezeCover && !owner._defaultCover && owner._cover) owner._defaultCover = owner._cover
+    const original = old._artwork
+    if (original && !original.embedded && (!this.artwork.key(original) || coverOverride?.mode === 'inherit') && isInside(owner._root, original.path)) {
+      fresh._artwork = await this.artwork.external(context, original, original)
+      if (owner._defaultCover?.path === original.path) owner._defaultCover = fresh._artwork
+    } else fresh._artwork = original ?? fresh._artwork
+    if (freezeCover && !owner._defaultCover && owner._cover) {
+      owner._defaultCover = owner._cover.path === original?.path ? fresh._artwork : owner._cover
+    }
     const previous = this.index.albums.filter(album => album._root === owner._root)
     const batches = previous.map(album => {
       let key
@@ -660,16 +815,17 @@ export class MusicLibraryStore {
   async enrich({ albumIds, force = false } = {}) {
     if (this.enrichPromise) return this.enrichPromise
     if (albumIds !== undefined && (!Array.isArray(albumIds) || albumIds.some((id) => typeof id !== 'string'))) throw new Error('albumIds 必须是专辑 ID 数组')
-    const selected = this.index.albums.filter((album) => !album.offline && (!albumIds || albumIds.includes(album.id)) && (force || !album.online?.checkedAt))
+    const requested = albumIds && new Set(albumIds)
+    const selected = this.index.albums.filter(album => !album.offline && (!requested || requested.has(album.id)) && (force || !album.online?.checkedAt) && this.canEditAlbum(album))
     this.enrichStatus = { running: true, completed: 0, total: selected.length }
     this.enrichPromise = (async () => {
       // Yield once even for an empty queue so finally clears the assigned promise.
       await Promise.resolve()
       try {
         for (const album of selected) {
-          await this.enrichAlbum(album)
+          const updated = await this.enrichAlbum(album)
           this.enrichStatus.completed += 1
-          await this.saveIndex()
+          if (updated) await this.saveIndex()
           this.onChange()
         }
       } catch (error) { this.enrichStatus.error = error.message }
@@ -685,8 +841,9 @@ export class MusicLibraryStore {
     if (albumIds !== undefined && (!Array.isArray(albumIds) || albumIds.length > 10000 || albumIds.some((id) => typeof id !== 'string'))) throw new Error('albumIds 必须是专辑 ID 数组')
     if (typeof force !== 'boolean') throw new Error('force 必须为布尔值')
     if (typeof overwriteManual !== 'boolean') throw new Error('overwriteManual 必须为布尔值')
+    const requested = albumIds && new Set(albumIds)
     const selected = this.index.albums.filter((album) => {
-      if (!this.config.roots.includes(album._root) || (albumIds && !albumIds.includes(album.id))) return false
+      if ((requested && !requested.has(album.id)) || !this.canEditAlbum(album)) return false
       if (!overwriteManual && hasManualInformation(album)) return false
       if (force) return true
       if (hasAttributedDescription(album)) return false
@@ -713,8 +870,7 @@ export class MusicLibraryStore {
           this.onChange()
           let result
           try {
-            const current = this.index.albums.find((entry) => entry.id === album.identity.id)
-            if (!current || current.title !== album.identity.title || current.artist !== album.identity.artist || current.year !== album.identity.year) {
+            if (!this.currentEditableAlbum(album.identity)) {
               this.introductionsStatus.completed += 1
               continue
             }
@@ -725,7 +881,7 @@ export class MusicLibraryStore {
           }
           catch (error) { result = { status: 'error', checkedAt: timestamp(), error: error.message } }
           if (!['matched', 'not-found', 'uncertain', 'error'].includes(result?.status)) result = { status: 'error', checkedAt: timestamp(), error: '专辑介绍来源返回无效状态' }
-          const current = this.index.albums.find((entry) => entry.id === album.identity.id)
+          const current = this.currentEditableAlbum(album.identity)
           const currentManual = current ? {
             hasDescription: Object.hasOwn(current._userInfo ?? {}, 'description'),
             description: current._userInfo?.description,
@@ -733,8 +889,7 @@ export class MusicLibraryStore {
             hasSourceOverride: Object.hasOwn(current._userInfo ?? {}, 'sourceOverride'),
             sourceOverride: current._userInfo?.sourceOverride,
           } : undefined
-          if (current && current.title === album.identity.title && current.artist === album.identity.artist && current.year === album.identity.year &&
-            current._userInfo?.revision === album.revision && sameJson(currentManual, album.manual) &&
+          if (current && current._userInfo?.revision === album.revision && sameJson(currentManual, album.manual) &&
             (overwriteManual || !hasManualInformation(current))) {
             current.introduction = { status: result.status, checkedAt: result.checkedAt ?? timestamp(), ...(result.error ? { error: result.error } : {}), ...(result.candidateUrl ? { candidateUrl: result.candidateUrl } : {}) }
             const automaticSelection = result.automaticSelection && typeof result.automaticSelection.sourceId === 'string'
@@ -763,13 +918,13 @@ export class MusicLibraryStore {
               current.introduction.error ||= '来源未提供可用的专辑介绍'
               this.introductionsStatus.failed += 1
             } else this.introductionsStatus.notFound += 1
+            await this.saveIndex()
           }
           this.introductionsStatus.completed += 1
           if (result.status === 'error') {
             consecutiveFailures += 1
             this.introductionsStatus.error = result.error
           } else consecutiveFailures = 0
-          await this.saveIndex()
           this.onChange()
           if (consecutiveFailures >= 3 && this.introductionsStatus.completed < selected.length) {
             this.introductionsStatus.error = `资料来源连续 3 次访问失败，已暂停剩余 ${selected.length - this.introductionsStatus.completed} 张，避免重复超时。${result.error ?? ''}`
@@ -789,6 +944,7 @@ export class MusicLibraryStore {
   }
 
   async enrichAlbum(album) {
+    if (!this.currentEditableAlbum(album)) return false
     const checkedAt = timestamp()
     try {
       let releaseId = album.online?.releaseId
@@ -802,8 +958,10 @@ export class MusicLibraryStore {
           (!album.year || !candidate.date || candidate.date.startsWith(String(album.year))) && Number(candidate.score ?? 0) >= 95)
         // Multiple pressings are not interchangeable for production credits.
         if (candidates.length !== 1) {
-          album.online = { ...album.online, status: found.releases?.length ? 'uncertain' : 'not-found', checkedAt }
-          return
+          const current = this.currentEditableAlbum(album)
+          if (!current) return false
+          current.online = { ...current.online, status: found.releases?.length ? 'uncertain' : 'not-found', checkedAt }
+          return true
         }
         releaseId = candidates[0].id
       }
@@ -833,16 +991,19 @@ export class MusicLibraryStore {
         }
       }
       // Commit after all awaited requests, to the current record after any scan.
-      const current = this.index.albums.find((entry) => entry.id === album.id)
-      if (!current || current.title !== album.title || current.artist !== album.artist || current.year !== album.year) return
+      const current = this.currentEditableAlbum(album)
+      if (!current) return false
       current._onlineGenres = unique(genres)
       current.producers = uniqueProducers([...(current.producers ?? []).filter((person) => person.source !== 'MusicBrainz'), ...producers])
       current.online = online
       if (introduction && !hasManualInformation(current)) Object.assign(current, introduction)
-      Object.assign(album, { _onlineGenres: current._onlineGenres, producers: current.producers, online: current.online, description: current.description, descriptionSource: current.descriptionSource, automaticSelection: current.automaticSelection })
+      return true
     } catch (error) {
-      album.online = { ...album.online, status: 'error', checkedAt, error: error.message }
+      const current = this.currentEditableAlbum(album)
+      if (!current) return false
+      current.online = { ...current.online, status: 'error', checkedAt, error: error.message }
       this.enrichStatus.error = error.message
+      return true
     }
   }
 }

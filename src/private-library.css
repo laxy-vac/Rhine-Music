@@ -1,0 +1,51 @@
+.music-app #music-settings .network-folder {
+  margin-block: 10px;
+  color: var(--panel-secondary);
+  font-size: 12px;
+}
+.music-app #music-settings .network-folder summary {
+  width: fit-content;
+  padding-block: 8px;
+  color: var(--panel-ink);
+  cursor: pointer;
+}
+.music-app #music-settings .network-folder small {
+  margin-inline-start: 8px;
+  font: 11px var(--access-mono);
+  color: var(--muted);
+}
+.music-app #network-folder-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 10px;
+  max-width: 720px;
+  padding-block: 4px 8px;
+}
+.music-app #network-folder-form :is(label, p) { grid-column: 1 / -1; margin: 0; }
+.music-app #network-folder-form input { width: 100%; min-width: 0; box-sizing: border-box; }
+.music-app #network-folder-form [role="alert"] { color: var(--panel-danger); }
+.music-app #network-folder-form button { padding: 8px 12px; }
+.music-app .library-path-row .source-kind { margin-right: 8px; font: 11px var(--access-mono); }
+.music-app .indexed-track { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: stretch; }
+.music-app .indexed-track .indexed-track-info {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: 0;
+  color: var(--panel-secondary);
+  border-bottom: 1px solid var(--line);
+}
+.music-app .indexed-track-info svg { width: 16px; height: 16px; }
+.music-app .indexed-track-info:is(:focus-visible,[aria-expanded="true"]) { color: var(--panel-accent-text); background: var(--glass-hover); }
+.music-app .indexed-track > div:not([hidden]) {
+  display: grid;
+  grid-column: 1 / -1;
+  padding: 10px 8px 14px 30px;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--panel-secondary);
+}
+.music-app .indexed-track code { font: 11px/1.5 var(--access-mono); }
+.music-app [data-indexed-details] > [role="status"] { font-size: 12px; color: var(--panel-secondary); }
