@@ -171,6 +171,28 @@
   font-size: 8px;
   letter-spacing: .08em;
 }
+/* The shadow gutter must not extend the scrollport over the logo. Keep the
+   navigation, clock and palette accessible as one row on narrow desktops. */
+@container access-header (max-width: 1140px) {
+  html .music-app[data-design="rhine"]:not([data-layout="portrait"]) .music-header .music-topnav {
+    gap: 5px;
+    padding-inline: 8px;
+    margin-inline: -8px;
+    > button { justify-content: center; padding-inline: 8px; }
+    > .foobar-clock { min-width: 92px; padding-inline: 9px 4px; }
+    .header-appearance { padding-left: 8px; }
+    .future-appearance-switch { flex-basis: 166px; width: 166px; }
+  }
+}
+@container access-header (max-width: 1010px) {
+  html .music-app[data-design="rhine"]:not([data-layout="portrait"]) .music-header .music-topnav {
+    > button:has(svg) { min-width: 20px; }
+    > :is([data-action="online"], [data-action="search"], [data-action="settings"]) > span { display: none; }
+  }
+}
+@container access-header (max-width: 875px) {
+  html .music-app[data-design="rhine"]:not([data-layout="portrait"]) .music-header .music-topnav > button:has(svg) > span { display: none; }
+}
 /* Archive typography floats over the scene; the existing field layout stays shared. */
 @media (min-width: 721px) {
   .music-app[data-design="rhine"] .library-status { top: 116px; left: 42px; }

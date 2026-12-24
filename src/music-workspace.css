@@ -1,3 +1,21 @@
+/* The dock can wrap. Reserve its measured height only while it is on screen. */
+html .music-app[data-design="rhine"] {
+  --deck-bottom: 14px;
+  --workspace-bottom: 20px;
+}
+html .music-app[data-design="rhine"][data-playback-visible="true"] {
+  --workspace-bottom: calc(var(--playback-height, 78px) + var(--deck-bottom) + 14px);
+}
+html .music-app[data-design="rhine"] :is(#music-theme-page, #music-lyrics-page, #music-eq-page) {
+  bottom: var(--workspace-bottom);
+}
+html .music-app[data-design="rhine"] #music-theme-page {
+  container: style-body / size;
+}
+html .music-app[data-design="rhine"]:not([data-layout="portrait"]) :is(#music-theme-page, #music-lyrics-page, #music-eq-page, #music-settings) {
+  top: clamp(112px, 14vh, 132px);
+}
+
 /* Existing page controllers share a single Audio Lab and a single player room. */
 html .music-app #music-eq-page.music-audio-lab:not([hidden]) {
   display: grid;
@@ -78,6 +96,17 @@ html .music-app #music-eq-page > [hidden],
 html .music-app #music-lyrics-page > [hidden] { display: none !important; }
 html .music-app #music-lyrics-page.music-player-room:not([hidden]) { grid-template-rows: minmax(0, 1fr); gap: 0; }
 
+@media (max-height: 820px) {
+  html .music-app[data-design="rhine"] #music-eq-page.music-audio-lab:not([hidden]) { padding-block: 8px; gap: 5px; }
+  html .music-app #music-eq-page > .audio-lab-heading { padding-bottom: 5px; }
+  html .music-app #music-eq-page .audio-lab-heading > div small { display: none; }
+  html .music-app #music-eq-page .audio-lab-heading h1 { font-size: 23px; }
+  html .music-app #music-eq-page .audio-lab-tabs button {
+    display: flex; align-items: center; justify-content: center;
+    min-height: 36px; min-width: 0; padding-block: 6px;
+  }
+}
+
 /* Popovers live outside pages so a hidden/inert content pane cannot clip them. */
 .music-app .music-player-style-picker {
   position: fixed;
@@ -126,8 +155,8 @@ html .music-app #music-lyrics-page.music-player-room:not([hidden]) { grid-templa
 @media (max-width: 760px) {
   html .music-app[data-design="rhine"] #music-eq-page.music-audio-lab { padding: 8px 10px; gap: 5px; }
   /* Only the single-row header frees this space. Portrait keeps its own nav row. */
-  html .music-app[data-design="rhine"]:not([data-layout="portrait"]) #music-eq-page.music-audio-lab { top: 80px; }
-  html .music-app[data-design="rhine"][data-layout="portrait"] #music-eq-page.music-audio-lab { top: 132px; }
+  html .music-app[data-design="rhine"]:not([data-layout="portrait"]) :is(#music-theme-page, #music-lyrics-page, #music-eq-page, #music-settings) { top: 80px; }
+  html .music-app[data-design="rhine"][data-layout="portrait"] :is(#music-theme-page, #music-lyrics-page, #music-eq-page, #music-settings) { top: 132px; }
   html .music-app #music-eq-page > .audio-lab-heading { flex-direction: row; gap: 6px; padding-bottom: 5px; }
   html .music-app #music-eq-page .audio-lab-tabs { flex: 1; gap: 3px; }
   html .music-app #music-eq-page .audio-lab-tabs button {

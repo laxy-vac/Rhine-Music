@@ -16,8 +16,8 @@
   z-index: 7;
   left: max(42px, calc((100% - 1280px) / 2));
   right: max(42px, calc((100% - 1280px) / 2));
-  bottom: 32px;
-  min-height: 80px;
+  bottom: var(--deck-bottom, 14px);
+  min-height: 78px;
   display: grid;
   grid-template-columns:
     auto minmax(108px, 0.72fr) minmax(170px, 1.2fr) auto auto
@@ -26,7 +26,7 @@
   gap: 20px;
   padding: 12px 18px 12px 14px;
   border: 1px solid var(--glass-edge);
-  border-radius: 999px;
+  border-radius: 16px;
   box-shadow:
     0 12px 32px var(--glass-shadow),
     0 2px 7px rgb(0 0 0 / 0.06),
@@ -588,11 +588,6 @@
   .music-app:not([data-layout="portrait"]) .playback-order select {
     max-width: 112px;
     padding-inline: 6px;
-  }
-}
-@media (max-width: 760px) {
-  #playback-state {
-    display: none;
   }
 }
 @media (max-width: 560px) {

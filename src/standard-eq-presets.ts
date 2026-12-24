@@ -48,23 +48,31 @@ export function createStandardEqPresetState(): StandardEqPresetState {
 }
 
 export function standardEqPresetMarkup() {
+  const en = uiLanguage() === "en";
   return ui`<div class="processing-presets standard-eq-presets" id="standard-eq-presets">
-    <div class="standard-eq-folder"><span data-standard-eq-directory></span><button type="button" data-standard-eq-action="choose-directory">选择预设文件夹</button><button type="button" data-standard-eq-action="open-directory">打开文件夹</button><button type="button" data-standard-eq-action="refresh">刷新</button></div>
     <div class="processing-preset-fields">
       <label class="settings-row"><span>入门预设</span><select data-standard-eq-select aria-label="入门预设"><option value="">当前设置</option></select></label>
-      <label class="settings-row"><span>预设名称<small>名称对应预设文件名</small></span><input type="text" maxlength="120" data-standard-eq-name aria-label="入门预设名称"></label>
+      <label class="settings-row"><span>${en ? "File name" : "预设文件名"}</span><input type="text" maxlength="120" data-standard-eq-name aria-label="入门预设名称"></label>
     </div>
     <div class="processing-preset-actions">
       <button type="button" data-standard-eq-action="save">保存</button>
-      <button type="button" data-standard-eq-action="save-copy">另存</button>
-      <button type="button" data-standard-eq-action="save-as">另存为</button>
+      <button type="button" data-standard-eq-action="save-copy">${en ? "Save a copy here" : "在当前文件夹存副本"}</button>
+      <button type="button" data-standard-eq-action="save-as">${en ? "Save to…" : "选择位置另存…"}</button>
+    </div>
+    <div class="processing-preset-actions eq-preset-tools">
       <button type="button" data-standard-eq-action="rename">重命名</button>
       <button type="button" data-standard-eq-action="import">导入预设</button>
-      <button type="button" data-standard-eq-action="restore">恢复默认</button>
       <button type="button" data-standard-eq-action="undo">撤销</button>
+      <button type="button" data-standard-eq-action="restore">恢复默认</button>
     </div>
     <p class="processing-preset-status" data-standard-eq-status role="status" aria-live="polite"></p>
-    <details class="standard-eq-legacy" hidden><summary>旧入门预设</summary><select data-standard-eq-legacy-select aria-label="旧入门预设"></select><button type="button" data-standard-eq-action="load-legacy">载入旧预设</button><p>载入后可通过“另存”保存为独立的本机预设文件，原预设保留。</p></details>
+    <div class="standard-eq-folder">
+      <span data-standard-eq-directory></span>
+      <button type="button" data-standard-eq-action="choose-directory">${en ? "Choose folder…" : "选择文件夹…"}</button>
+      <button type="button" data-standard-eq-action="open-directory">打开文件夹</button>
+      <button type="button" data-standard-eq-action="refresh">刷新</button>
+    </div>
+    <details class="standard-eq-legacy" hidden><summary>旧入门预设</summary><select data-standard-eq-legacy-select aria-label="旧入门预设"></select><button type="button" data-standard-eq-action="load-legacy">载入旧预设</button><p>${en ? "Save a copy to keep the original preset unchanged." : "载入后可另存副本，原预设保留。"}</p></details>
   </div>`;
 }
 
@@ -106,6 +114,7 @@ export function setupStandardEqPresets(root: HTMLElement, state: StandardEqPrese
   };
   const sync = () => {
     if (destroyed) return;
+    root.setAttribute("aria-busy", String(busy));
     const directory = root.querySelector<HTMLElement>("[data-standard-eq-directory]")!;
     directory.textContent = state.directory || trUi("尚未选择预设文件夹");
     directory.title = state.directory;
@@ -184,7 +193,7 @@ export function setupStandardEqPresets(root: HTMLElement, state: StandardEqPrese
         state.selected = undefined;
         state.name = hooks.getSettings().eq.name;
         persistSelection();
-        show(trUi("旧预设已载入，可通过“另存”保存为本机预设文件。"));
+        show(uiLanguage() === "en" ? "Legacy preset loaded. Save a copy to keep it as a local file." : "旧预设已载入，保存副本即可生成本机预设文件。");
         return;
       }
       if (action === "refresh") {

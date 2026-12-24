@@ -40,10 +40,10 @@ export const playbackMarkup = () => ui`
     <button class="playback-cover-toggle" data-action="player-toggle" aria-label="展开歌词与封面" aria-expanded="false" title="展开歌词与封面">
       <span class="playback-cover" aria-hidden="true">${glyph('<path d="M15 5v11a3 3 0 1 1-2-2.83V7l6-1v8a3 3 0 1 1-2-2.83V5"/>')}<img class="playback-cover-image" alt=""><img class="playback-cover-image" alt=""></span>
       <span class="playback-cover-action playback-cover-open-icon" aria-hidden="true">${icon('<path d="M7 17 17 7M8 7h9v9"/>')}</span>
-      <span class="playback-cover-action playback-cover-close-icon" aria-hidden="true">${icon('<path d="M7 7 17 17M8 17h9V8"/>')}</span>
+      <span class="playback-cover-action playback-cover-close-icon" aria-hidden="true">${icon('<path d="m5 9 7 7 7-7"/>')}</span>
     </button>
     <div class="playback-track-copy">
-      <span class="playback-track-kicker"><i aria-hidden="true"></i><span id="playback-state"></span></span>
+      <span class="playback-track-kicker"><span id="playback-state"></span></span>
       <button class="playback-song" data-action="locate-playing" aria-label="定位当前歌曲"><strong id="playback-title"></strong></button>
       <span class="playback-subtitle"><small id="playback-artist"></small></span>
     </div>
@@ -654,11 +654,10 @@ export function setupMusicPlayback(
       const coverToggle = query<HTMLButtonElement>(".playback-cover-toggle");
       host.dataset.expanded = String(expanded);
       coverToggle.setAttribute("aria-expanded", String(expanded));
-      coverToggle.setAttribute(
-        "aria-label",
-        expanded ? "收起播放视图" : "展开歌词与封面",
-      );
-      coverToggle.title = expanded ? "收起播放视图" : "展开歌词与封面";
+      const label = expanded ? playbackOrderText("收起播放视图", "Collapse player view")
+        : playbackOrderText("展开歌词与封面", "Expand lyrics and cover");
+      coverToggle.setAttribute("aria-label", label);
+      coverToggle.title = label;
       coverToggle.classList.toggle("expanded", expanded);
     },
     setViewStyle(style: "cover" | "2d" | "3d" | "classic") {

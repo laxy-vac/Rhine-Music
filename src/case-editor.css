@@ -5,7 +5,8 @@
   --ce-accent: var(--accent, #b97843);
   --ce-panel: var(--panel, rgba(250, 248, 244, 0.92));
   --ce-surface: var(--surface, var(--well, #f2eee8));
-  --ce-radius: 13px;
+  --ce-radius: var(--panel-radius);
+  height: 100%;
   min-width: 0;
   color: var(--ce-ink);
   font: inherit;
@@ -46,37 +47,6 @@
   outline-offset: 2px;
 }
 
-.case-editor__heading {
-  display: flex;
-  align-items: end;
-  justify-content: space-between;
-  gap: 18px;
-  margin: 0 0 17px;
-}
-
-.case-editor__heading small,
-.case-editor__section-heading small,
-.case-editor__preview-heading small {
-  display: block;
-  color: var(--ce-muted);
-  font:
-    600 9px/1.4 "Archive Mono", "Microsoft YaHei UI", MiSans, monospace;
-  letter-spacing: 0.13em;
-}
-
-.case-editor__heading h2 {
-  margin: 5px 0 3px;
-  font-size: clamp(20px, 2.2vw, 28px);
-  font-weight: 500;
-  letter-spacing: -0.035em;
-}
-
-.case-editor__heading p {
-  margin: 0;
-  color: var(--ce-muted);
-  font-size: 12px;
-}
-
 .case-editor__reset,
 .case-editor__views button {
   border: 1px solid var(--ce-line);
@@ -101,35 +71,43 @@
 
 .case-editor__workspace {
   display: grid;
-  grid-template-columns: minmax(300px, 0.94fr) minmax(320px, 1.06fr);
-  align-items: start;
-  gap: 17px;
+  grid-template-columns: clamp(324px, 39%, 540px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  gap: clamp(10px, 1.5cqw, 24px);
 }
 
 .case-editor__controls {
-  display: grid;
+  align-self: start;
+  max-height: 100%;
   min-width: 0;
-  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  scroll-padding-block: 12px;
+  padding: 0 clamp(12px, 1.5cqw, 20px) 14px;
+  border: 1px solid var(--border-rim);
+  border-radius: var(--ce-radius);
+  background: var(--overlay-tint);
+  box-shadow: var(--inner-highlight);
 }
 
 .case-editor__section {
   min-width: 0;
-  padding: 14px;
-  border: 1px solid var(--ce-line);
-  border-radius: var(--ce-radius);
-  background: var(--ce-panel);
+  padding-top: clamp(12px, 2.5cqh, 22px);
 }
 
 .case-editor__section-heading {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 10px;
 }
 
-.case-editor__section-heading h3 {
-  margin: 3px 0 0;
+.case-editor__section-heading :is(h2, h3) {
+  margin: 0;
   font-size: 14px;
   font-weight: 550;
 }
@@ -169,47 +147,17 @@
     color 120ms ease;
 }
 
-.case-editor__structure {
-  min-height: 74px;
-  padding: 9px 8px;
-  text-align: left;
+html .music-app[data-design="rhine"] #music-theme-page .case-editor button.case-editor__structure {
+  padding-inline: 4px;
+  overflow-wrap: anywhere;
 }
 
-.case-editor__structure small,
-.case-editor__structure span {
-  display: block;
-  overflow: hidden;
-  color: var(--ce-muted);
-  font:
-    8px/1.35 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  letter-spacing: 0.04em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.case-editor__structure strong {
-  display: block;
-  overflow: hidden;
-  margin: 6px 0 4px;
-  font-size: 11px;
-  font-weight: 550;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.case-editor__structure span {
-  min-height: 11px;
-  color: var(--ce-accent);
-}
-
-.case-editor__structure[aria-pressed="true"],
-.case-editor__preset[aria-pressed="true"],
+html .music-app[data-design="rhine"] #music-theme-page .case-editor button:is(.case-editor__structure, .case-editor__preset, [data-view])[aria-pressed="true"],
 .case-editor__part[aria-selected="true"] {
-  border-color: var(--ce-accent);
-  background: color-mix(in srgb, var(--ce-accent) 13%, var(--ce-surface));
+  border-color: var(--panel-indicator);
+  background: var(--carrier-bg);
+  box-shadow: var(--carrier-shadow);
+  font-weight: 600;
 }
 
 .case-editor__enabled {
@@ -474,7 +422,7 @@
 
 .case-editor__range-row {
   display: grid;
-  grid-template-columns: minmax(82px, 0.75fr) minmax(36px, auto);
+  grid-template-columns: minmax(0, 1fr) 76px;
   align-items: center;
   gap: 2px 10px;
   font-size: 11px;
@@ -482,14 +430,43 @@
 
 .case-editor__range-row input[type="range"] {
   grid-column: 1 / -1;
+  grid-row: 2;
+  min-width: 0;
   width: 100%;
   margin: 2px 0 0;
   accent-color: var(--ce-accent);
 }
 
+html .music-app[data-design="rhine"] #music-theme-page .case-editor__range-row > :is(.editable-range-value, input.editable-range-number) {
+  grid-column: -2;
+  grid-row: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 3px 6px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.case-editor__range-row > output { grid-column: -2; grid-row: 1; }
+
+.case-editor :is([data-rhine-optics-section], [data-minimal-glass-section]) .case-editor__range-row {
+  grid-template-columns: minmax(0, 26%) minmax(0, 1fr) 66px;
+  overflow-wrap: anywhere;
+}
+
+.case-editor__range-row input:is([data-rhine-optics], [data-minimal-glass]) {
+  grid-column: 2;
+  grid-row: 1;
+}
+
 .case-editor__preview-panel {
-  position: sticky;
-  top: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  min-height: 0;
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--ce-line);
@@ -502,14 +479,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 58px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--ce-line);
+  padding: 8px 12px;
 }
 
 .case-editor__preview-heading strong {
   display: block;
-  max-width: 32ch;
+  min-width: 0;
   overflow: hidden;
   margin-top: 3px;
   font-size: 12px;
@@ -539,8 +514,9 @@
 
 .case-editor__preview-stage {
   position: relative;
-  min-height: 380px;
-  height: min(60vh, 640px);
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
   background: var(--ce-surface);
 }
 
@@ -566,6 +542,9 @@
 .case-editor__preview-error {
   position: absolute;
   inset: auto 12px 12px;
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
   margin: 0;
   padding: 10px 12px;
   border: 1px solid var(--ce-line);
@@ -574,13 +553,21 @@
   font-size: 11px;
 }
 
-.case-editor__preview-note {
-  min-height: 34px;
-  margin: 0;
+.case-editor__preview-tools {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   padding: 9px 12px;
-  border-top: 1px solid var(--ce-line);
   color: var(--ce-muted);
-  font-size: 10px;
+  font-size: 11px;
+}
+
+.case-editor__preview-note {
+  margin: 0;
+  padding: 0 12px 10px;
+  color: var(--ce-muted);
+  font-size: 11px;
   line-height: 1.5;
 }
 
@@ -588,22 +575,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px 0;
   color: var(--ce-ink);
-  font-size: 10px;
-}
-
-.case-editor__cover-toggle input {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  accent-color: var(--ce-accent);
-}
-
-.case-editor__cover-toggle small {
-  color: var(--ce-muted);
-  font-size: 9px;
+  cursor: pointer;
 }
 
 .case-editor[data-design="archive"] .case-editor__preview-panel {
@@ -612,7 +585,9 @@
 }
 
 .case-editor[data-design="rhine"] .case-editor__preview-panel {
-  box-shadow: 0 14px 36px color-mix(in srgb, var(--ce-ink) 7%, transparent);
+  background: var(--overlay-tint);
+  border-color: var(--border-rim);
+  box-shadow: var(--inner-highlight);
 }
 
 .case-editor .case-editor__help {
@@ -690,45 +665,28 @@
 .case-editor .case-editor__delete-preset span { flex: 1 1 100%; font-size: 11px; overflow-wrap: anywhere; }
 .case-editor .case-editor__user-preset .case-editor__preset span { white-space: normal; overflow-wrap: anywhere; }
 
-@container (max-width: 760px) {
+@container (max-width: 620px) {
   .case-editor__workspace {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 55fr) minmax(0, 45fr);
   }
 
-  .case-editor__preview-panel {
-    position: relative;
-    top: auto;
-  }
-
-  .case-editor__preview-stage {
-    min-height: 300px;
-    height: min(56vh, 500px);
-  }
+  .case-editor__preview-panel { grid-row: 1; }
 }
 
-@media (max-width: 560px) {
-  .case-editor__heading {
-    align-items: start;
-  }
+@container (max-width: 960px) {
+  .case-editor__part-source { grid-template-columns: minmax(0, 1fr); }
+  .case-editor__section { padding-top: 10px; }
+  .case-editor__section-heading { margin-bottom: 6px; }
+}
 
-  .case-editor__heading p {
-    max-width: 34ch;
-  }
+@container style-body (max-height: 500px) or (max-width: 700px) {
+  .case-editor__preview-note { display: none; }
+  .case-editor__preview-heading { padding: 5px 9px; }
+  .case-editor__preview-tools { padding: 6px 9px; }
+}
 
-  .case-editor__reset {
-    padding-inline: 8px;
-    font-size: 10px;
-  }
-
-  .case-editor__section {
-    padding: 11px;
-  }
-
-  .case-editor__structure {
-    min-height: 69px;
-    padding: 7px 6px;
-  }
-
+@container (max-width: 560px) {
   .case-editor__preset {
     gap: 5px;
     padding-inline: 5px;
@@ -739,16 +697,8 @@
     height: 19px;
   }
 
-  .case-editor__part-source {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .case-editor__transform-vector {
     grid-template-columns: minmax(48px, 0.45fr) repeat(3, minmax(0, 1fr));
     gap: 4px;
-  }
-
-  .case-editor__cover-toggle {
-    align-items: start;
   }
 }

@@ -6,16 +6,9 @@ html .music-app[data-design="rhine"] #music-eq-page {
   --future-eq-edge: var(--line);
   --future-eq-edge-hi: var(--optical-line);
   --eq-control-shadow: inset 0 1px 0 var(--border-rim), 0 1px 2px #00000008;
-  --eq-switch-fill: #44484a;
-  --eq-switch-thumb: #fff;
-  --future-eq-shadow: var(--future-shadow, var(--ink));
   --future-eq-instrument: var(--future-instrument, var(--ink));
   --future-eq-label: var(--future-label, var(--ink));
   color: var(--future-eq-instrument);
-}
-html .music-app[data-design="rhine"][data-theme="night"] #music-eq-page {
-  --eq-switch-fill: #D3D7D8;
-  --eq-switch-thumb: #171819;
 }
 
 html .music-app[data-design="rhine"] #music-eq-page .settings-page-heading {
@@ -31,36 +24,46 @@ html .music-app[data-design="rhine"] #music-eq-page .settings-page-heading h1 {
 }
 
 html .music-app[data-design="rhine"] #music-eq-page #eq-page-content {
+  container: lab / inline-size;
   padding: 3px 8px 24px 1px;
   scrollbar-color: var(--future-edge-hi) transparent;
 }
 
 html .music-app[data-design="rhine"] #music-eq-page #tone-settings {
   border: 0;
-  border-top: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
-  padding: 14px 4px 0;
-  margin-top: 14px;
+  padding: 0 4px;
+  margin-top: 24px;
   color: var(--future-eq-instrument);
   container: tone / inline-size;
   .tone-controls { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; }
   .tone-controls > p { margin: 0; font-size: 11px; color: var(--panel-secondary); }
-  .tone-filter-grid { flex: 0 0 100%; min-width: 0; gap: 16px; }
-  .tone-filter-card { padding: 9px 0; gap: 12px; border: 0; background: transparent; align-items: center; }
-  .tone-filter-card .processing-number-row { display: flex; align-items: baseline; gap: 6px; }
+  .tone-filter-grid { flex: 0 0 100%; min-width: 0; gap: 10px 28px; }
+  .tone-filter-card {
+    min-width: 0; padding: 12px 0; gap: 12px 18px; align-items: center;
+    border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tone-filter-card h4, .processing-range-row { grid-column: 1 / -1; }
+  .tone-filter-card .processing-number-row { grid-template-columns: minmax(0, 1fr) auto; gap: 5px; }
+  .processing-number-row > span { grid-column: 1 / -1; }
   .processing-number-row small { min-width: 0; font: 11px var(--access-mono); }
 }
 
-@container tone (min-width: 520px) {
-  #music-eq-page #tone-settings .tone-filter-card { grid-template-columns: auto auto auto minmax(145px, 1fr); }
+@container tone (min-width: 490px) {
+  html .music-app[data-design="rhine"] #music-eq-page #tone-settings .tone-filter-card {
+    grid-template-columns: auto 110px 96px minmax(0, 1fr);
+    h4, .processing-range-row { grid-column: auto; }
+  }
 }
-@container tone (max-width: 1120px) {
+@container tone (max-width: 1020px) {
   #music-eq-page #tone-settings .tone-filter-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 html .music-app[data-design="rhine"] #music-eq-page #tone-settings input[type="number"] {
-  width: 74px;
+  width: 100%;
+  min-width: 0;
   min-height: 32px;
   border: 1px solid var(--line);
   border-radius: var(--control-radius);
@@ -89,7 +92,7 @@ html .music-app[data-design="rhine"] #music-eq-page .eq-engine-choice button {
   color: var(--future-eq-label);
   font-size: 12px;
   min-height: 30px;
-  padding: 5px 13px;
+  padding: 5px 10px;
   font-weight: 450;
   background: transparent;
 }
@@ -102,11 +105,6 @@ html .music-app[data-design="rhine"] #music-eq-page .eq-engine-choice button[ari
   box-shadow: var(--carrier-shadow);
 }
 
-
-html .music-app[data-design="rhine"] #music-eq-page .eq-preset-disclosure > summary:focus-visible {
-  outline-color: var(--future-eq-accent);
-}
-
 html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor .eq-controls:not([data-eq-engine="lsp"]) .eq-control-error {
   color: var(--panel-danger);
 }
@@ -116,7 +114,7 @@ html .music-app[data-design="rhine"] #music-eq-page {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 20px;
+    gap: 5px 14px;
     margin: 0 0 8px;
   }
   .eq-session > [data-processing-apply-status] {
@@ -127,17 +125,6 @@ html .music-app[data-design="rhine"] #music-eq-page {
     overflow-wrap: anywhere;
   }
   .eq-session > [data-processing-apply-status]:empty { display: none; }
-  .eq-preset-disclosure {
-    margin: 0;
-    border: 1px solid var(--line);
-    background: var(--glass-face);
-    border-radius: var(--control-radius);
-    max-width: 100%;
-  }
-  .eq-preset-disclosure[open] { flex: 0 0 100%; }
-  .eq-preset-disclosure > summary { min-height: 32px; padding: 4px 10px; font-weight: 550; }
-  .eq-preset-disclosure:not([open]) #eq-preset-summary { max-width: min(44vw, 360px); }
-  #eq-preset-summary { font-size: 12px; color: var(--panel-secondary); font-weight: 400; }
   .eq-power, .eq-preamp, .eq-bandwidth, .eq-preamp > span, .eq-actions {
     display: inline-flex;
     align-items: center;
@@ -150,12 +137,11 @@ html .music-app[data-design="rhine"] #music-eq-page {
 }
 
 html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
-  container: lab / inline-size;
   .eq-head-controls {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px clamp(12px, 1.45cqw, 26px);
+    gap: 8px clamp(10px, 1cqw, 22px);
     padding-inline: 4px;
   }
   .eq-head-controls > label { min-width: 0; }
@@ -173,7 +159,7 @@ html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
     box-shadow: var(--eq-control-shadow);
   }
   .eq-head-controls .eq-add-band::before { content: "+"; font: 15px var(--access-mono); margin-right: 7px; }
-  .eq-head-controls .eq-mode .settings-select-trigger { gap: 22px; }
+  .eq-head-controls .eq-mode .settings-select-trigger { gap: 12px; }
   .eq-bandwidth { margin-inline-start: auto; }
   .eq-bandwidth input[type="range"] { width: clamp(76px, 8cqw, 158px); height: 28px; margin: 0; }
   .eq-bandwidth :is(.editable-range-value,.editable-range-number) {
@@ -195,8 +181,10 @@ html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
   .eq-control-error { margin: 0; }
   .eq-controls[aria-busy="true"] .eq-engine-choice { opacity: .65; cursor: progress; }
   .eq-workspace {
-    --eq-chart-height: clamp(150px, 100cqh - 344px, 420px);
-    --eq-fader-height: clamp(62px, 12cqh, 118px);
+    /* Reserve real travel even with the transport visible. Secondary controls
+       can scroll below the fold instead of shrinking the working surfaces. */
+    --eq-chart-height: clamp(226px, 100cqh - 290px, 560px);
+    --eq-fader-height: clamp(132px, 28cqh, 280px);
     --eq-text: color-mix(in srgb, var(--panel-secondary) 80%, var(--muted));
     min-width: 0;
     background: linear-gradient(124deg, var(--glass-face), transparent 53%, var(--clear-edge));
@@ -205,11 +193,11 @@ html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
     box-shadow: var(--inner-highlight);
     overflow: clip;
   }
-  [data-eq-mode="graphic"] .eq-workspace { --eq-chart-height: clamp(132px, 100cqh - 330px - var(--eq-fader-height), 380px); }
+  [data-eq-mode="graphic"] .eq-workspace { --eq-chart-height: clamp(178px, 100cqh - 280px - var(--eq-fader-height), 480px); }
   .eq-response-figure { padding: 0; margin: 0; }
   .eq-response-figure figcaption {
     display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px;
-    min-height: 38px; padding: 8px 18px; color: var(--eq-text); font-size: 11px;
+    min-height: 32px; padding: 6px 18px; color: var(--eq-text); font-size: 11px;
   }
   figcaption strong { font: 600 11px/1.3 var(--access-mono); letter-spacing: .1em; color: var(--panel-ink); }
   [data-eq-preview] { padding: 1px 6px; border: 1px solid var(--optical-line); border-radius: 4px; font-size: 10px; }
@@ -220,7 +208,7 @@ html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
     display: block;
     height: var(--eq-chart-height);
     width: calc(100% - 24px);
-    margin: 0 12px 9px;
+    margin: 0 12px 5px;
     overflow: visible;
     touch-action: pan-y;
     user-select: none;
@@ -283,14 +271,16 @@ html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
   .eq-index::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--band-color); }
   .eq-index small { font-size: 9px; }
   .eq-index small:empty { display: none; }
+  [data-eq-mode="graphic"] .eq-index:has(small:not(:empty)) { gap: 2px; font-size: 9px; }
+  [data-eq-mode="graphic"] .eq-index small { font-size: 8px; letter-spacing: -.04em; }
   .eq-column button { cursor: pointer; }
   .eq-column strong { color: var(--panel-ink); font-size: 14px; font-weight: 550; }
   .eq-column.is-muted :is(strong, .eq-db, .eq-q) { opacity: .56; }
   .eq-column.is-selected :is(.eq-index, strong) { color: var(--panel-accent-text); font-weight: 650; }
   .eq-column.is-selected .eq-index::before { background: var(--accent-primary); }
   .eq-column button:focus-visible { outline: 2px solid var(--panel-focus); outline-offset: -2px; }
-  .eq-graphic-gain { display: grid; place-items: center; padding: 1px 0 6px; }
-  .eq-graphic-gain input[type="range"] { margin: 0; width: 32px; min-width: 0; min-height: 0; height: var(--eq-fader-height); }
+  .eq-graphic-gain { display: grid; place-items: center; padding: 4px 0 8px; }
+  .eq-graphic-gain input[type="range"] { margin: 0; width: 44px; min-width: 0; min-height: 0; height: var(--eq-fader-height); }
 
   #eq-inspector {
     display: grid;
@@ -345,8 +335,32 @@ html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
   }
 }
 
+/* Keep the preset outside the engine's replaceable subtree. Only the wrappers
+   disappear from layout; the controls and status retain their DOM semantics. */
+@container eq-body (min-width: 1080px) {
+  html .music-app[data-design="rhine"] #music-eq-page #eq-page-content {
+    display: grid;
+    grid-template-columns: fit-content(18%) minmax(0, 1fr);
+    align-content: start;
+    gap: 6px 10px;
+    .eq-session, #eq-page-editor, #eq-page-editor .eq-controls, #eq-page-editor .eq-controls-main { display: contents; }
+    .eq-session > .eq-preset-trigger { grid-area: 1 / 1; align-self: center; min-width: 0; max-width: 100%; }
+    .eq-session > [data-processing-apply-status], .eq-controls-main > *, #tone-settings { grid-column: 1 / -1; }
+    .eq-session > [data-processing-apply-status] { line-height: 1.25; }
+    .eq-controls-main > .eq-head-controls { grid-area: 1 / 2; min-width: 0; }
+  }
+}
+
+@container lab (min-width: 740px) {
+  html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor [data-eq-mode="graphic"] #eq-inspector {
+    grid-template-columns: auto minmax(115px, 160px) minmax(156px, 240px) minmax(142px, 200px) minmax(max-content, 1fr);
+    .eq-current, .eq-readout { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+    .eq-actions { justify-self: end; }
+  }
+}
+
 @container lab (max-width: 920px) {
-  html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor .eq-controls[data-eq-mode] #eq-inspector {
+  html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor .eq-controls[data-eq-mode="parametric"] #eq-inspector {
     grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px 14px;
     .eq-current, .eq-actions { grid-column: 1 / -1; display: flex; align-items: center; }
     .eq-current { grid-row: 1; justify-self: start; }
@@ -354,10 +368,17 @@ html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
   }
   #music-eq-page #eq-page-editor .eq-plot-hint { display: none; }
 }
+@container lab (width < 740px) {
+  html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor .eq-controls[data-eq-mode="graphic"] #eq-inspector {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    .eq-current { grid-column: 1 / 3; display: flex; align-items: center; }
+    .eq-actions { grid-area: 1 / 3; justify-self: end; }
+  }
+}
 @container lab (max-width: 470px) {
   html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor .eq-controls[data-eq-mode] #eq-inspector {
     grid-template-columns: repeat(2, minmax(0,1fr));
-    .eq-current, .eq-actions { grid-row: auto; justify-self: start; }
+    .eq-current, .eq-actions { grid-area: auto / 1 / auto / -1; justify-self: start; }
     .eq-current + .eq-readout { grid-column: 1 / -1; }
   }
   html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
@@ -369,15 +390,52 @@ html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
     .eq-bandwidth, [data-eq-mode="parametric"] .eq-preamp { margin-left: 0; }
   }
 }
-@container eq-body (max-height: 540px) {
+@container eq-body (max-height: 590px) {
   html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor {
     .eq-controls-main { gap: 6px; }
-    .eq-workspace { --eq-chart-height: clamp(125px, 100cqh - 309px, 265px); }
-    [data-eq-mode="graphic"] .eq-workspace { --eq-chart-height: clamp(115px, 100cqh - 292px - var(--eq-fader-height), 240px); }
     .eq-response-figure figcaption { min-height: 30px; padding-block: 5px; }
     .eq-bank { padding-block: 3px; }
     .eq-axes, .eq-column button { padding-block: 2px; }
     #eq-inspector { padding-block: 8px; }
+    [data-eq-mode="parametric"] .eq-workspace { --eq-chart-height: max(226px, 100cqh - 278px); }
+  }
+}
+
+/* A short, wide window has room across the desk, not below it. Keep the
+   plot and the long faders usable together without shrinking their targets. */
+@container eq-body (min-width: 1000px) and (max-height: 590px) {
+  html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor [data-eq-mode="graphic"] .eq-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 39fr) minmax(0, 61fr);
+    --eq-fader-height: clamp(146px, 100cqh - 218px, 352px);
+    --eq-chart-height: calc(var(--eq-fader-height) + 46px);
+    .eq-response-figure { min-width: 0; }
+    .eq-plot-hint { display: none; }
+    .eq-bank { min-width: 0; border: 0; border-left: 1px solid var(--line); }
+    .eq-axes, .eq-column button { padding-inline: 0; }
+    .eq-index { gap: 2px; font-size: 9px; }
+    #eq-inspector { grid-column: 1 / -1; border-top: 1px solid var(--line); }
+  }
+}
+@container eq-body (min-width: 1000px) and (max-height: 520px) {
+  html .music-app[data-design="rhine"] #music-eq-page #eq-page-editor [data-eq-mode="parametric"] .eq-workspace:has(#eq-inspector) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(280px, 26cqw, 360px);
+    --eq-chart-height: clamp(198px, 100cqh - 209px, 320px);
+    .eq-response-figure { min-width: 0; }
+    .eq-bank { grid-column: 1 / -1; border-bottom: none; }
+    #eq-inspector {
+      grid-area: 1 / 2;
+      grid-template-columns: repeat(2, minmax(0,1fr));
+      align-content: space-evenly;
+      padding: 8px 13px;
+      gap: 6px 12px;
+      border-left: 1px solid var(--line);
+    }
+    .eq-current { display: flex; align-items: center; justify-content: space-between; }
+    .eq-actions { grid-area: 1 / 2; justify-content: end; }
+    .eq-actions button { padding-inline: 5px; }
+    .eq-readout:has([data-eq-adjust="frequency"]) { grid-column: 1 / -1; }
   }
 }
 
@@ -543,49 +601,8 @@ html .music-app[data-design="rhine"] #music-eq-page #tone-settings .processing-r
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--panel-danger) 20%, transparent);
 }
 
-/* Compact rounded switches preserve the existing checkbox inputs and states. */
-html .music-app[data-design="rhine"] #music-eq-page :is(.eq-power, .eq-current) input[type="checkbox"][role="switch"] {
-  appearance: none;
-  width: 30px;
-  min-width: 30px;
-  height: 18px;
-  min-height: 18px;
-  flex-basis: 30px;
-  border: 1px solid var(--future-edge-hi);
-  border-radius: 999px;
-  background: var(--glass-face);
-  transition: none;
-  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--future-eq-shadow) 6%, transparent);
-}
-
-html .music-app[data-design="rhine"] #music-eq-page :is(.eq-power, .eq-current) input[type="checkbox"][role="switch"]::after {
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border: 1px solid var(--optical-rail);
-  box-sizing: border-box;
-  border-radius: 50%;
-  background: var(--lens-face), var(--elevated);
-  box-shadow: var(--lens-shadow);
-  transition: transform var(--feedback-duration) var(--motion-ease);
-}
-
-html .music-app[data-design="rhine"] #music-eq-page :is(.eq-power, .eq-current) input[type="checkbox"][role="switch"]:checked {
-  border-color: var(--eq-switch-fill);
-  background: var(--eq-switch-fill);
-}
-
-html .music-app[data-design="rhine"] #music-eq-page :is(.eq-power, .eq-current) input[type="checkbox"][role="switch"]:checked::after {
-  background: var(--eq-switch-thumb);
-  border-color: transparent;
-  box-shadow: 0 1px 3px #0003;
-  transform: translateX(12px);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  html .music-app[data-design="rhine"] #music-eq-page .eq-engine-choice button,
-  html .music-app[data-design="rhine"] #music-eq-page .eq-preset-disclosure > summary::after {
+  html .music-app[data-design="rhine"] #music-eq-page .eq-engine-choice button {
     transition: none;
   }
 }

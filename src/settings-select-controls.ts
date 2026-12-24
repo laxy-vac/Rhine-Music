@@ -138,7 +138,8 @@ export function enhanceSettingsSelectControls(container: HTMLElement, options: {
   const positionMenu = (control: SelectControl) => {
     if (!control.open) return;
     const rect = control.trigger.getBoundingClientRect();
-    const content = control.trigger.closest(".settings-page-content");
+    // A floating editor has its own scrollport outside the page's clip.
+    const content = control.trigger.closest("[popover], .settings-page-content");
     const contentBox = content?.getBoundingClientRect();
     if (contentBox && (rect.bottom <= contentBox.top || rect.top >= contentBox.bottom)) {
       closeControl(control);

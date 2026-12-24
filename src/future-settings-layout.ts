@@ -1,9 +1,5 @@
 import { trUi } from "./i18n";
 
-function twoDigits(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
 function directChild<T extends HTMLElement>(parent: HTMLElement, selector: string): T | null {
   for (const child of Array.from(parent.children)) {
     if (child instanceof HTMLElement && child.matches(selector)) return child as T;
@@ -11,7 +7,7 @@ function directChild<T extends HTMLElement>(parent: HTMLElement, selector: strin
   return null;
 }
 
-function annotateSettings(root: HTMLElement): void {
+function linkSettingsNavigation(root: HTMLElement): void {
   const settingsPage = root.matches("#music-settings")
     ? root
     : root.closest<HTMLElement>("#music-settings");
@@ -22,14 +18,8 @@ function annotateSettings(root: HTMLElement): void {
 
   const nav = settingsPage?.querySelector<HTMLElement>(".settings-page-nav")
     ?? root.querySelector<HTMLElement>(".settings-page-nav");
-  if (nav) nav.dataset.settingsCount = twoDigits(categories.length);
-
-  categories.forEach((category, categoryIndex) => {
-    const categoryNumber = twoDigits(categoryIndex + 1);
+  for (const category of categories) {
     const categoryId = category.dataset.settingsCategory;
-    category.dataset.settingsIndex = categoryNumber;
-    const categoryHeading = directChild<HTMLHeadingElement>(category, "h2");
-    if (categoryHeading) categoryHeading.dataset.settingsIndex = categoryNumber;
 
     if (categoryId && !category.id) category.id = `settings-category-panel-${categoryId}`;
     if (categoryId) {
@@ -41,22 +31,23 @@ function annotateSettings(root: HTMLElement): void {
         button.setAttribute("aria-controls", category.id);
       }
     }
+  }
+}
 
-    const panels = Array.from(category.querySelectorAll<HTMLElement>(
-      ".panel-section, .quality-settings, .future-window-settings, .gpu-settings, .lyrics-settings-card",
-    )).filter((panel) => !panel.matches("#graphics-display-settings, #lyrics-global-settings")
-      && panel.closest(".settings-category") === category
-      && !panel.parentElement?.closest(".panel-section:not(#graphics-display-settings):not(#lyrics-global-settings)"));
-    let panelIndex = 0;
-    for (const panel of panels) {
-      const heading = panel.querySelector<HTMLHeadingElement>(
-        ":scope > h3, :scope > .gpu-settings-heading > h3, :scope > .quality-heading > h3, :scope > .graphics-window-settings > .window-aspect-settings > h3",
-      );
-      if (!heading) continue;
-      panelIndex += 1;
-      heading.dataset.settingsSectionIndex = `${categoryNumber}.${twoDigits(panelIndex)}`;
-    }
-  });
+function groupAudioHelp(root: HTMLElement): void {
+  // Only move static explanations. Live summaries, device notices and errors stay visible.
+  for (const paragraph of root.querySelectorAll<HTMLParagraphElement>(
+    "#audio-decode-summary + p:not([id]), #resampling-settings > h3 + p, #output-settings > p:last-child:not([data-output-backend])",
+  )) {
+    const panel = paragraph.parentElement;
+    if (!panel?.matches(".panel-section") || paragraph.attributes.length || paragraph.children.length) continue;
+    const help = document.createElement("details");
+    help.className = "processing-help";
+    const summary = document.createElement("summary");
+    summary.textContent = trUi("设置说明");
+    help.append(summary, paragraph);
+    panel.append(help);
+  }
 }
 
 function enhanceInterfaceSettings(root: HTMLElement): void {
@@ -203,5 +194,6 @@ export function enhanceFutureSettings(root: HTMLElement): void {
   enhanceFeedbackSettings(root);
   enhanceDisplaySettings(root);
   enhanceFtpSettings(root);
-  annotateSettings(root);
+  linkSettingsNavigation(root);
+  groupAudioHelp(root);
 }

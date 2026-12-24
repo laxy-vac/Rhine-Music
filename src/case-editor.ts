@@ -78,11 +78,6 @@ export type CaseEditorOptions = {
 
 export type CaseEditorHandle = { refresh: () => void; destroy: () => void };
 
-const STRUCTURE_DETAILS: Record<CaseStructure, string> = {
-  minimal: "ESSENTIAL",
-  rhine: "RHINE LAB",
-  punk: "CUSTOM",
-};
 const SURFACE_LIMITS: Record<SurfaceNumericField, [number, number]> = {
   roughness: [0, 1],
   transmission: [0, 1],
@@ -122,19 +117,12 @@ function rangeMarkup(
   max: number,
   step: number,
 ) {
-  return `<label class="case-editor__range-row"><span>${label(title)}</span><output data-value="${field}">0.00</output><input type="range" data-surface-field="${field}" min="${min}" max="${max}" step="${step}" aria-label="${label(title)}"></label>`;
+  return `<div class="case-editor__range-row"><span>${label(title)}</span><input type="range" data-surface-field="${field}" min="${min}" max="${max}" step="${step}" aria-label="${label(title)}"></div>`;
 }
 
 function editorMarkup() {
-  const structures = CASE_STRUCTURES.map(
-    (
-      structure,
-      index,
-    ) => `<button type="button" class="case-editor__structure" data-structure="${structure}" aria-pressed="false">
-      <small>0${index + 1} / ${escapeHtml(STRUCTURE_DETAILS[structure])}</small>
-      <strong>${label(caseStructureLabels[structure])}</strong>
-      <span data-structure-note="${structure}"></span>
-    </button>`,
+  const structures = CASE_STRUCTURES.map(structure =>
+    `<button type="button" class="case-editor__structure" data-structure="${structure}" aria-pressed="false">${label(caseStructureLabels[structure])}</button>`,
   ).join("");
   const presets = Object.entries(caseAppearancePresets)
     .map(
@@ -183,18 +171,17 @@ function editorMarkup() {
     </fieldset>`;
 
   return `<section class="case-editor" aria-label="${label("唱片盒体编辑器")}" data-design="rhine" data-theme="day">
-    <header class="case-editor__heading">
-      <div><small>CASE SYSTEM / 3D EDITOR</small><h2>${label("可调唱片盒体")}</h2><p data-structure-description></p></div>
-      <button type="button" class="case-editor__reset" data-action="reset">${label("重置当前外观")}</button>
-    </header>
     <div class="case-editor__workspace">
       <div class="case-editor__controls">
         <section class="case-editor__section" aria-labelledby="case-structure-heading">
-          <div class="case-editor__section-heading"><small>01 / STRUCTURE</small><h3 id="case-structure-heading">${label("盒体结构")}</h3></div>
+          <div class="case-editor__section-heading">
+            <h2 id="case-structure-heading">${label("盒体结构")}</h2>
+            <button type="button" class="case-editor__reset text-button" data-action="reset">${label("重置当前外观")}</button>
+          </div>
           <div class="case-editor__structures">${structures}</div>
         </section>
         <section class="case-editor__section" aria-labelledby="case-preset-heading" data-preset-section>
-          <div class="case-editor__section-heading"><small>02 / FINISH STUDIES</small><h3 id="case-preset-heading">${label("外观预设")}</h3></div>
+          <div class="case-editor__section-heading"><h3 id="case-preset-heading">${label("外观预设")}</h3></div>
           <p class="case-editor__help" data-builtin-help hidden>${label("内置预设用于切换整盒颜色与材质，部件位置保持不变。")}</p>
           <div class="case-editor__presets">${presets}</div>
           <p class="case-editor__preset-note" data-preset-note></p>
@@ -216,7 +203,7 @@ function editorMarkup() {
           </div>
         </section>
         <section class="case-editor__section" aria-labelledby="case-part-heading">
-          <div class="case-editor__section-heading"><small>03 / SURFACE</small><h3 id="case-part-heading">${label("盒体部件")}</h3></div>
+          <div class="case-editor__section-heading"><h3 id="case-part-heading">${label("盒体部件")}</h3></div>
           <div class="case-editor__parts" role="tablist" aria-label="${label("盒体部件")}">${parts}</div>
           <p class="case-editor__part-note" data-part-note hidden></p>
           <div class="case-editor__part-source">
@@ -252,27 +239,27 @@ function editorMarkup() {
           </details>
         </section>
         <section class="case-editor__section" data-rhine-optics-section hidden aria-labelledby="case-rhine-optics-heading">
-          <div class="case-editor__section-heading"><small>02 / RHINE OPTICS</small><h3 id="case-rhine-optics-heading">${label("精细盒体 · 透光设置")}</h3></div>
+          <div class="case-editor__section-heading"><h3 id="case-rhine-optics-heading">${label("精细盒体 · 透光设置")}</h3></div>
           <p class="case-editor__help">${label("透光率控制光穿过材质的程度；透明度控制部件本身淡出的程度。")}</p>
           <label class="case-editor__field-row"><span>${label("调整哪个部件")}</span><select data-rhine-optics-part aria-label="${label("调整哪个部件")}">${casePartsForStructure("rhine").map(part => `<option value="${part}">${label(casePartLabels[part])}</option>`).join("")}</select></label>
-          <label class="case-editor__range-row"><span>${label("透光率")}</span><output data-rhine-optics-value="transmission">0%</output><input type="range" data-rhine-optics="transmission" min="0" max="1" step="0.01" aria-label="${label("透光率")}"></label>
-          <label class="case-editor__range-row"><span>${label("透明度")}</span><output data-rhine-optics-value="transparency">0%</output><input type="range" data-rhine-optics="transparency" min="0" max="1" step="0.01" aria-label="${label("透明度")}"></label>
+          <div class="case-editor__range-row"><span>${label("透光率")}</span><input type="range" data-rhine-optics="transmission" min="0" max="100" step="1" data-range-unit="%" aria-label="${label("透光率")} (%)"></div>
+          <div class="case-editor__range-row"><span>${label("透明度")}</span><input type="range" data-rhine-optics="transparency" min="0" max="100" step="1" data-range-unit="%" aria-label="${label("透明度")} (%)"></div>
         </section>
         <section class="case-editor__section" data-minimal-glass-section hidden aria-labelledby="case-minimal-glass-heading">
-          <div class="case-editor__section-heading"><small>02 / ESSENTIAL OPTICS</small><h3 id="case-minimal-glass-heading">${label("简单粗糙 · 玻璃设置")}</h3></div>
+          <div class="case-editor__section-heading"><h3 id="case-minimal-glass-heading">${label("简单粗糙 · 玻璃设置")}</h3></div>
           <p class="case-editor__help">${label("只调整玻璃主体与背板，专辑封面和金色边缘保持不变。")}</p>
           <label class="case-editor__range-row"><span>${label("透光率")}</span><output data-minimal-glass-value="transmission">0%</output><input type="range" data-minimal-glass="transmission" data-editable-range="false" min="0" max="1" step="0.01" aria-label="${label("透光率")}"></label>
           <label class="case-editor__range-row"><span>${label("磨砂度")}</span><output data-minimal-glass-value="roughness">0%</output><input type="range" data-minimal-glass="roughness" data-editable-range="false" min="0" max="1" step="0.01" aria-label="${label("磨砂度")}"></label>
         </section>
         <section class="case-editor__section" data-punk-material-section hidden aria-labelledby="case-material-heading">
-          <div class="case-editor__section-heading"><small>04 / FINISH</small><h3 id="case-material-heading">${label("颜色与材质")}</h3></div>
+          <div class="case-editor__section-heading"><h3 id="case-material-heading">${label("颜色与材质")}</h3></div>
           <p class="case-editor__help" data-material-part></p>
           <label class="case-editor__field-row"><span>${label("调整哪个部件")}</span><select data-finish-part aria-label="${label("调整哪个部件")}">${casePartsForStructure("punk").map(part => `<option value="${part}">${label(casePartLabels[part])}</option>`).join("")}</select></label>
           <div data-material-controls></div>
         </section>
       </div>
       <aside class="case-editor__preview-panel" aria-label="${label("盒体三维预览")}">
-        <div class="case-editor__preview-heading"><div><small>LIVE SPECIMEN</small><strong data-cover-title>${label("唱片盒体预览")}</strong></div>
+        <div class="case-editor__preview-heading"><strong data-cover-title>${label("唱片盒体预览")}</strong>
           <div class="case-editor__views" role="group" aria-label="${label("预览视角")}">
             <button type="button" data-view="display" aria-pressed="true">${label("陈列")}</button>
             <button type="button" data-view="front" aria-pressed="false">${label("正面")}</button>
@@ -282,20 +269,14 @@ function editorMarkup() {
           <div class="case-editor__canvas" data-canvas-host></div>
           <p class="case-editor__preview-error" data-preview-error role="status" hidden></p>
         </div>
-        <label class="case-editor__cover-toggle"><input type="checkbox" data-field="show-cover" checked><span>${label("显示专辑封面")}</span><small>${label("仅控制此预览，用来检查被封面遮住的壳体细节。")}</small></label>
-        <p class="case-editor__preview-note" data-cover-note>${label("拖动可旋转盒体。当前专辑封面仅作为独立表面预览。")}</p>
+        <div class="case-editor__preview-tools">
+          <label class="case-editor__cover-toggle" title="${label("仅控制此预览，用来检查被封面遮住的壳体细节。")}"><input type="checkbox" role="switch" data-field="show-cover" checked aria-describedby="case-cover-note"><span>${label("显示专辑封面")}</span></label>
+          <span>${label("拖动旋转")}</span>
+        </div>
+        <p class="case-editor__preview-note" id="case-cover-note" data-cover-note>${label("拖动可旋转盒体。当前专辑封面仅作为独立表面预览。")}</p>
       </aside>
     </div>
   </section>`;
-}
-
-function rangeText(field: SurfaceField, value: unknown) {
-  if (field === "color" || field === "secondaryColor")
-    return typeof value === "string" ? value.toUpperCase() : "";
-  if (typeof value === "boolean") return value ? "是" : "否";
-  return typeof value === "number" && Number.isFinite(value)
-    ? value.toFixed(2)
-    : "";
 }
 
 export function setupCaseEditor(
@@ -345,10 +326,7 @@ export function setupCaseEditor(
   function configureLayout() {
     if (layoutConfigured) return;
     layoutConfigured = true;
-    root.querySelector("h2")!.textContent = trUi("唱片盒体");
     root.querySelector("#case-preset-heading")!.textContent = trUi("内置预设");
-    presetSection.querySelector("small")!.textContent = "02 / PRESETS";
-    materialSection.querySelector("small")!.textContent = "03 / FINISH";
     root.querySelector<HTMLElement>("[data-builtin-help]")!.hidden = false;
     personalSection.before(materialSection);
     transformEditor.open = false;
@@ -486,16 +464,10 @@ export function setupCaseEditor(
         const structure = button.dataset.structure as CaseStructure;
         button.hidden = !allowed.includes(structure);
         button.disabled = button.hidden;
-        button.querySelector("strong")!.textContent = trUi(caseStructureLabels[structure]);
-        button.querySelector("small")!.textContent = `0${CASE_STRUCTURES.indexOf(structure) + 1} / ${STRUCTURE_DETAILS[structure]}`;
         button.setAttribute(
           "aria-pressed",
           String(structure === settings.structure),
         );
-        const note = button.querySelector<HTMLElement>("[data-structure-note]");
-        if (note)
-          note.textContent =
-            structure === settings.structure ? trUi("当前结构") : "";
       });
   }
 
@@ -544,11 +516,9 @@ export function setupCaseEditor(
           const row = control.closest<HTMLElement>(".case-editor__range-row");
           if (row) row.hidden = surface.pattern !== "gradient";
         }
-        const output = root.querySelector<HTMLOutputElement | HTMLInputElement>(
-          `[data-value="${field}"]`,
-        );
-        if (output) output.value = rangeText(field, value);
-        if (output instanceof HTMLInputElement && output.dataset.colorCode) {
+        const output = root.querySelector<HTMLInputElement>(`[data-color-code="${field}"]`);
+        if (output) {
+          output.value = typeof value === "string" ? value.toUpperCase() : "";
           output.disabled = control.disabled;
           output.removeAttribute("aria-invalid");
           root.querySelector<HTMLElement>(`[data-color-code-error="${field}"]`)!.hidden = true;
@@ -589,8 +559,7 @@ export function setupCaseEditor(
       transparency: 1 - (surface.opacityOverride ?? baseOpacity),
     };
     for (const field of ["transmission", "transparency"] as const) {
-      root.querySelector<HTMLInputElement>(`[data-rhine-optics=${field}]`)!.value = String(values[field]);
-      root.querySelector<HTMLOutputElement>(`[data-rhine-optics-value=${field}]`)!.value = `${Math.round(values[field] * 100)}%`;
+      root.querySelector<HTMLInputElement>(`[data-rhine-optics=${field}]`)!.value = String(Math.round(values[field] * 100));
     }
   }
 
@@ -626,9 +595,6 @@ export function setupCaseEditor(
     root.dataset.design = options.getDesign();
     root.dataset.theme = options.getTheme();
     previewStage.dataset.caseStructure = settings.structure;
-    root.querySelector<HTMLElement>("[data-structure-description]")!.textContent = trUi(
-      "简单粗糙款可调玻璃透光与磨砂度；精细款可调透光与透明度；自定义拓展可深度定制并保存预设。",
-    );
     coverVisibility.checked = showAlbumCover;
     syncStructureButtons();
     syncSurfaceControls();
@@ -933,6 +899,8 @@ export function setupCaseEditor(
     renderer.transmissionResolutionScale = quality.transmission;
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
+    // Keep the original square framing on tall panels without moving the orbit target.
+    camera.zoom = Math.min(1, camera.aspect);
     camera.updateProjectionMatrix();
     controls.update();
     render();
@@ -1214,7 +1182,7 @@ export function setupCaseEditor(
       if (options.getDesign() !== "rhine" || settings.structure !== "rhine") return;
       const field = target.dataset.rhineOptics;
       if (field !== "transmission" && field !== "transparency") return;
-      const value = Number(target.value);
+      const value = target.valueAsNumber / 100;
       if (!Number.isFinite(value)) return;
       const next = cloneSettings(settings);
       const surface = next.appearances.rhine.surfaces[selectedPart];

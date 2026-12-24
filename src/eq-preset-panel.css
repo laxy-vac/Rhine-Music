@@ -1,0 +1,158 @@
+/* The trigger stays in the session row. The editor is a single optical plane
+   in the top layer, never a new row above the response plot. */
+#music-eq-page .eq-preset-trigger {
+  display: inline-flex;
+  min-width: 0;
+  min-height: 34px;
+  max-width: min(100%, 260px);
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 5px 10px;
+  border: 1px solid var(--optical-line);
+  border-radius: var(--control-radius);
+  background: var(--glass-face);
+  box-shadow: var(--inner-highlight);
+  color: var(--panel-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#music-eq-page #eq-preset-summary {
+  color: var(--panel-ink);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#music-eq-page :is(.eq-preset-trigger, [data-eq-preset-close]) svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+}
+#music-eq-page .eq-preset-trigger[aria-expanded="true"] {
+  color: var(--panel-ink);
+  background: var(--carrier-bg);
+  box-shadow: var(--carrier-shadow);
+  svg { transform: rotate(180deg); }
+}
+
+#eq-preset-panel[popover]:not(:popover-open) { display: none; }
+#eq-preset-panel[popover] {
+  position: fixed;
+  inset: auto;
+  width: min(536px, 100vw - 24px);
+  margin: 0;
+  padding: 0 18px 16px;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--panel-ink);
+  border: 1px solid var(--carrier-edge);
+  border-radius: 12px;
+  background: linear-gradient(122deg, var(--clear-edge), transparent 68%),
+    color-mix(in srgb, var(--elevated) 80%, var(--overlay-tint));
+  box-shadow: var(--inner-highlight), 0 0 0 1px var(--line), 0 14px 42px #0002, var(--panel-shadow);
+  backdrop-filter: var(--surface-backdrop);
+  > header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    min-height: 50px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  h2 { margin: 0; font-size: 15px; font-weight: 650; }
+  .processing-presets {
+    min-width: 0;
+    gap: 9px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: none;
+  }
+  .processing-preset-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+    gap: 10px 14px;
+    margin-bottom: 4px;
+  }
+  .settings-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+    margin: 0;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    font-size: 12px;
+    color: var(--panel-secondary);
+  }
+  .settings-row > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+  .settings-row > span small { margin: 0; font-size: 10px; }
+  :is(input[type="text"], select:not(.settings-select-native), .settings-select-trigger) {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    min-height: 36px;
+    padding: 7px 10px;
+    background: var(--glass-face);
+    border: 1px solid var(--optical-line);
+    border-radius: var(--control-radius);
+    font-size: 13px;
+    color: var(--panel-ink);
+  }
+  button:not(.settings-select-trigger) {
+    border-radius: var(--control-radius);
+    border: 1px solid transparent;
+    min-height: 32px;
+    padding: 5px 10px;
+    color: var(--panel-secondary);
+    background: transparent;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  button[data-eq-preset-close] { display: grid; place-items: center; width: 32px; padding: 0; margin-right: -6px; }
+  .processing-preset-actions:not(.eq-preset-tools) button { border-color: var(--line); background: var(--glass-face); }
+  .processing-preset-actions:not(.eq-preset-tools) { gap: 6px; }
+  .processing-preset-actions :is([data-standard-eq-action="save"], [data-processing-preset-action="save"]):enabled {
+    color: var(--on-inverse);
+    background: var(--inverse);
+  }
+  button:disabled { opacity: .46; cursor: not-allowed; }
+  .eq-preset-tools, .standard-eq-folder { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+  .eq-preset-tools { margin-inline: -6px; }
+  :is(.eq-preset-tools, .standard-eq-folder) button { padding-inline: 7px; }
+  .standard-eq-folder { border-top: 1px solid var(--line); padding-top: 10px; }
+  [data-standard-eq-directory] {
+    flex: 1 1 150px;
+    min-width: 0;
+    font: 11px/1.55 var(--access-mono);
+    color: var(--panel-secondary);
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .processing-preset-status { margin: 0; color: var(--panel-secondary); overflow-wrap: anywhere; }
+  .processing-preset-status:empty { display: none; }
+  :is([data-error="true"], [data-state="error"], [data-processing-preset-action="delete"]:enabled) { color: var(--panel-danger); }
+  .standard-eq-legacy summary { cursor: pointer; margin-bottom: 5px; }
+}
+#music-eq-page :is(.eq-preset-trigger, #eq-preset-panel :is(button, input, summary)):focus-visible {
+  outline: 2px solid var(--panel-focus);
+  outline-offset: 1px;
+}
+@media (hover: hover) and (pointer: fine) {
+  #music-eq-page :is(.eq-preset-trigger, #eq-preset-panel button:not([data-standard-eq-action="save"], [data-processing-preset-action="save"])):enabled:hover {
+    border-color: var(--optical-line);
+    background: var(--glass-hover);
+    color: var(--panel-ink);
+  }
+}

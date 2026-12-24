@@ -49,8 +49,10 @@ export function setupFutureRangeInteraction(
   const reduced = (range: HTMLInputElement) => range.closest(".music-app")?.getAttribute("data-reduced-motion") === "true"
     || view.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const eligible = (range: HTMLInputElement) => range.isConnected && !range.disabled && !!range.closest('.music-app[data-design="rhine"]')
-    && !!range.closest("#music-settings, #music-theme-page, .music-panel")
-    && !range.closest("#music-eq-page, .eq-controls, .tone-controls")
+    // Workspace rails have dedicated readout columns. Expanding over an
+    // editable value would move its click target out from under the pointer.
+    && !!range.closest(".music-panel")
+    && !range.closest("#music-settings, #music-theme-page, #music-eq-page, .eq-controls, .tone-controls")
     && !range.closest("[hidden], [inert], details:not([open])") && range.getClientRects().length > 0;
   const clearTimers = () => {
     view.clearTimeout(leaveTimer);

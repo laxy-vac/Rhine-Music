@@ -68,7 +68,8 @@ import { playbackMarkup, setupMusicPlayback } from "./music-playback";
 import { setupAudioInfoPopup, audioSourceSummary, audioSignalSummary, audioSonySummary, audioProcessingText, isPlaybackBufferUnavailable, audioPrecisionMarkup, pcmConsistencyStatus } from "./audio-info";
 import { enhanceSettingsSelectControls } from "./settings-select-controls";
 import { renderEqControls, renderToneControls, setupEqControls } from "./eq-controls";
-import { createStandardEqPresetState, standardEqPresetMarkup, setupStandardEqPresets, type StandardEqFileRequest, type StandardEqFileResult } from "./standard-eq-presets";
+import { createStandardEqPresetState, setupStandardEqPresets, type StandardEqFileRequest, type StandardEqFileResult } from "./standard-eq-presets";
+import { eqPresetPanelMarkup, setupEqPresetPanel } from "./eq-preset-panel";
 import { setupEditableRanges } from "./editable-range-controls";
 import { setupLyricsPage } from "./lyrics-page";
 import { setupSignalPage } from "./signal-page";
@@ -545,7 +546,8 @@ let cleanupAlbumInfoSources: (() => void) | undefined;
 let genreRulesEditor: ReturnType<typeof setupGenreRulesEditor> | undefined;
 let processingPresetElement: HTMLElement | undefined;
 let processingApplyMessage = "";
-let eqPageScrollTop = 0, eqPresetsExpanded = false;
+let eqPageScrollTop = 0;
+let eqPresetPanel: ReturnType<typeof setupEqPresetPanel> | undefined;
 let editableRanges: ReturnType<typeof setupEditableRanges> | undefined;
 let processingApplyTimer: ReturnType<typeof setTimeout> | undefined;
 let processingApplyPending = false;
@@ -690,7 +692,7 @@ stage.innerHTML = ui`
   </section>
   <div id="music-empty" class="music-empty" hidden><small>YOUR PRIVATE COLLECTION</small><h1>让音乐进入这座档案馆。</h1><p>在设置中选择本地音乐文件夹，专辑封面会出现在每一张卡片上。</p><button data-action="library-settings">打开音乐库设置 ↗</button><button data-action="demo" class="subtle">先查看演示封面</button></div>
   <section id="music-settings" class="music-settings-page" aria-labelledby="settings-page-title" hidden>
-    <div class="settings-page-heading"><div><small>SYSTEM / SETTINGS</small><h1 id="settings-page-title" tabindex="-1">设置</h1><p>管理界面与交互、显示与性能、歌词、音频、音乐库、音乐来源与关于设置。</p></div></div>
+    <div class="settings-page-heading"><div><small>SYSTEM / SETTINGS</small><h1 id="settings-page-title" tabindex="-1">设置</h1></div></div>
     <div class="settings-page-layout art-panel"><nav class="settings-page-nav" aria-label="设置分类">${settingsNavigationMarkup()}</nav><div id="settings-page-content" class="settings-page-content" role="region" aria-label="设置内容"></div></div>
   </section>
   <section id="music-eq-page" class="music-settings-page music-eq-page art-panel" aria-labelledby="eq-page-title" hidden>
@@ -2056,13 +2058,15 @@ function closeManagementPage(restoreFocus = true) {
   cleanupAlbumInfoSources?.();
   cleanupAlbumInfoSources = undefined;
   if (restoreFocus) effects.play("page-close");
-  if (page === "theme") themePageScrollTop = $("#theme-page-content").scrollTop;
+  if (page === "theme") themePageScrollTop = themeScrollTarget().scrollTop;
   cleanupQualityDetection?.();
   cleanupQualityDetection = undefined;
   cleanupGpuSettings?.();
   cleanupGpuSettings = undefined;
   caseEditor?.destroy();
   caseEditor = undefined;
+  eqPresetPanel?.destroy();
+  eqPresetPanel = undefined;
   settingsSelectControls?.close();
   finishProcessingEdit();
   settingsSelectControls?.destroy();
@@ -2076,10 +2080,7 @@ function closeManagementPage(restoreFocus = true) {
   lyricsPage.setVisible(false);
   signalPage.setVisible(false);
   if (page === "settings") settingsScrollPositions.set(settingsCategory, $("#settings-page-content").scrollTop);
-  if (page === "eq") {
-    eqPageScrollTop = $("#eq-page-content").scrollTop;
-    eqPresetsExpanded = $("#eq-page-content").querySelector<HTMLDetailsElement>(".eq-preset-disclosure")?.open ?? false;
-  }
+  if (page === "eq") eqPageScrollTop = $("#eq-page-content").scrollTop;
   page = "music";
   stage.dataset.page = page;
   delete stage.dataset.workspace;
@@ -2279,9 +2280,14 @@ function openThemePage() {
   pageScan.reveal(preferences.reduced);
 }
 
+function themeScrollTarget() {
+  const content = $("#theme-page-content");
+  return content.querySelector<HTMLElement>(".case-editor__controls") ?? content;
+}
 function renderThemePage() {
   const content = $("#theme-page-content");
-  const scroll = page === "theme" && content.children.length ? content.scrollTop : themePageScrollTop;
+  // On re-entry the old shell remains but destroy() removed its scrollport.
+  const scroll = caseEditor ? themeScrollTarget().scrollTop : themePageScrollTop;
   const focused = document.activeElement as HTMLElement | null;
   const focusDesign = focused?.dataset.styleDesign;
   const focusTheme = focused && content.contains(focused) ? focused.dataset.theme : undefined;
@@ -2328,7 +2334,7 @@ function renderThemePage() {
   });
   settingsSelectControls = enhanceSettingsSelectControls(content);
   editableRanges?.sync();
-  content.scrollTop = scroll;
+  themeScrollTarget().scrollTop = scroll;
   syncFullscreenUI();
   const restored = focusDesign ? content.querySelector<HTMLElement>(`[data-style-design="${focusDesign}"]`) : focusFollowing ? content.querySelector<HTMLElement>("[data-follow-system-theme]") : focusTheme ? content.querySelector<HTMLElement>(`button[data-theme="${focusTheme}"]`) : null;
   restored?.focus({ preventScroll: true });
@@ -3012,6 +3018,8 @@ function processingPresetMarkup() {
       <button type="button" data-processing-preset-action="save" ${editable ? "" : "disabled"}>保存</button>
       <button type="button" data-processing-preset-action="save-as">另存为</button>
       <button type="button" data-processing-preset-action="rename" ${editable ? "" : "disabled"}>重命名</button>
+    </div>
+    <div class="processing-preset-actions eq-preset-tools">
       <button type="button" data-processing-preset-action="delete" ${selected ? "" : "disabled"}>删除本机记录</button>
       <button type="button" data-processing-preset-action="restore">恢复默认</button>
       <button type="button" data-processing-preset-action="undo" ${processingUndoStack.length ? "" : "disabled"}>撤销</button>
@@ -3871,16 +3879,13 @@ function syncEqModePanels() {
 }
 function renderEqPage() {
   const content = $("#eq-page-content");
+  eqPresetPanel?.destroy();
   settingsSelectControls?.destroy();
   void eqControls?.destroy().catch((error: Error) => notify(error.message));
   standardEqPresets?.destroy();
   const selected = Number(content.querySelector<HTMLElement>("#processing-eq-controls")?.dataset.eqSelectedBand);
   content.innerHTML = ui`<div class="eq-session">
-    <details class="eq-preset-disclosure" ${eqPresetsExpanded ? "open" : ""}>
-      <summary>预设与保存 <span id="eq-preset-summary">${esc(processingSettings.eq.name)}</span></summary>
-      <div data-standard-eq-presets-slot ${processingSettings.eq.engine === "standard" ? "" : "hidden"}>${standardEqPresetMarkup()}</div>
-      <div data-processing-presets-slot ${processingSettings.eq.engine === "standard" ? "hidden" : ""}></div>
-    </details>
+    ${eqPresetPanelMarkup(processingSettings.eq.name, processingSettings.eq.engine === "standard")}
     <p class="processing-support-note" data-processing-apply-status role="status">${esc(processingApplyMessage)}</p>
   </div>
   <div id="eq-page-editor">${renderEqControls(processingSettings, selected)}</div>
@@ -3913,6 +3918,7 @@ function renderEqPage() {
     changed: () => syncProcessingPresetUi(),
   });
   settingsSelectControls = enhanceSettingsSelectControls(content);
+  eqPresetPanel = setupEqPresetPanel(content, () => settingsSelectControls?.close());
   eqControls = setupEqControls(
     $("#processing-eq-controls"),
     () => processingSettings,
@@ -3941,14 +3947,14 @@ function renderEqPage() {
 }
 function updateCurrentAudioSummary() {
   const summary = document.querySelector("#current-audio-source");
-  if (summary) summary.textContent = audioSourceSummary(playerState);
+  if (summary) summary.textContent = playerState?.currentTrack ? audioSourceSummary(playerState) : trUi("播放歌曲后显示音频信息。");
   const button = document.querySelector<HTMLButtonElement>('#current-audio-settings [data-action="audio-info"]');
   if (button) button.disabled = !playerState?.currentTrack;
   if (!playerState) return;
   const signal = audioSignalSummary(playerState, nativeStatus);
   for (const [selector, view] of [["#audio-decode-summary", signal.decoder], ["#audio-volume-summary", signal.volume], ["#audio-output-summary", signal.output], ["#audio-device-summary", signal.device], ["#sony-live-path", audioSonySummary(playerState)]] as const) {
     const row = document.querySelector(selector);
-    if (row) row.textContent = playerState.currentTrack ? `${view.value} · ${view.detail}` : trUi("播放歌曲后显示音频信息。");
+    if (row) row.textContent = playerState.currentTrack ? `${view.value} · ${view.detail}` : "";
   }
   const dsdSummary = document.querySelector<HTMLElement>("#dsd-route-summary");
   if (dsdSummary) {

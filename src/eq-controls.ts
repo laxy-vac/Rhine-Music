@@ -175,7 +175,11 @@ export function setupEqControls(
     const card = root.querySelector<HTMLElement>(".eq-column.is-selected");
     const strip = card?.parentElement;
     if (!card || !strip || !strip.clientWidth) return;
-    const columns = Math.max(1, Math.min(strip.childElementCount, Math.floor(strip.clientWidth / 89)));
+    // Fixed graphic bands need no Q row. Keep ten faders beside the plot on
+    // short desktops, but allow extra room for fractional imported centres.
+    const eq = getSettings().eq;
+    const width = eq.mode === "graphic" && eq.bands.every(b => Number.isInteger(b.frequency)) ? 60 : 89;
+    const columns = Math.max(1, Math.min(strip.childElementCount, Math.floor(strip.clientWidth / width)));
     strip.style.setProperty("--eq-columns", String(columns));
     const left = card.offsetLeft, right = left + card.offsetWidth;
     if (left < strip.scrollLeft) strip.scrollLeft = left;

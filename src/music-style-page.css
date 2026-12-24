@@ -1,6 +1,7 @@
 .music-app #music-theme-page #theme-page-content {
   min-width: 0;
   min-height: 0;
+  padding: 4px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -81,7 +82,11 @@
   min-width: 0;
   max-width: 1640px;
   margin: 0 auto;
-  padding: 0 0 42px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: clamp(10px, 2cqh, 20px);
+  height: 100%;
   color: var(--ink);
   font-size: calc(12px * var(--text-scale, 1));
 }
@@ -103,65 +108,8 @@
   outline-offset: 2px;
 }
 
-.music-app[data-design="rhine"] .music-style-page .theme-reserved {
-  color: var(--panel-secondary);
-  font-size: 12px;
-  letter-spacing: .03em;
-}
-
-.music-style-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: end;
-  gap: 24px;
-  margin-bottom: 26px;
-}
-
-.music-style-heading > div > small,
-.style-section-heading small,
-.style-card-kicker {
-  color: var(--muted);
-  font-size: 9px;
-  letter-spacing: 0.17em;
-}
-
-.music-style-heading h1 {
-  margin: 8px 0 5px;
-  font-size: clamp(25px, 2.7vw, 38px);
-  font-weight: 500;
-  letter-spacing: -0.04em;
-  line-height: 1.15;
-}
-
-.music-style-heading p {
-  max-width: 670px;
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.style-mode-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-  padding: 8px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--control-radius);
-  background: var(--glass-face);
-  color: var(--panel-ink);
-  font-size: 12px;
-  letter-spacing: 0.1em;
-}
-
-.style-mode-indicator i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
-}
+.music-style-page #theme-quality-slot:empty { display: none; }
+.music-style-page #theme-case-editor { min-width: 0; min-height: 0; }
 
 .music-style-main {
   display: grid;
@@ -1204,8 +1152,6 @@
 }
 
 @media (max-width: 560px) {
-  .music-style-heading { align-items: start; flex-direction: column; gap: 12px; }
-  .music-style-heading h1 { font-size: 27px; }
   .style-case-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .style-case-card { grid-template-rows: minmax(64px, 1fr) 31px; min-height: 98px; border-radius: 8px; }
   .style-case-name { gap: 4px; padding-inline: 6px; }
