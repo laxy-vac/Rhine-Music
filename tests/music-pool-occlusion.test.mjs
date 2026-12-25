@@ -3,6 +3,8 @@ import test from 'node:test';
 import * as T from 'three';
 import { caseGeometry, flightFixture } from './music-layout-fixture.mjs';
 import { MusicArrayAppearance } from '../src/music-array-appearance.ts';
+import { arrayLaneAppearance } from '../src/music-array-motion.ts';
+import { MUSIC_SHELF_VIEW } from '../src/music-display-layout.ts';
 import { renderAuxiliaryGeometry } from '../src/music-auxiliary-geometry.ts';
 import { MusicInstanceDrawList } from '../src/music-instance-draw-list.ts';
 import { MusicInstanceShadows } from '../src/music-instance-shadows.ts';
@@ -95,7 +97,7 @@ function rayOracle(back, camera) {
     return faces.map(face => face.map(p => p.clone().applyMatrix4(transform)));
   });
   const ray = new T.Ray(camera.position.clone()), hit = new T.Vector3();
-  return corners => panels.some(panel => corners.every(p => {
+  return (corners, witness) => panels.some((panel, i) => (witness === undefined || i === witness) && corners.every(p => {
     ray.direction.subVectors(p, ray.origin).normalize();
     return panel.some(([a,b,c]) => ray.intersectTriangle(a,b,c,true,hit) &&
       hit.distanceTo(ray.origin) + .1 < p.distanceTo(ray.origin) && Math.abs(hit.project(camera).z) < 1);
@@ -479,4 +481,159 @@ test('two opaque neighbours must cover every optical-print slab, including both 
   check(y2+.035, y3+.035, false);
   check(y1+.025, y2-.025, false); // missing middle slab
   k.color.setX(3, 1.6); check(y1+.035, y1-.035, false);
+});
+
+async function shelfFixture(t) {
+  const k = await fixture(t, 'rhine', { sizes: [560], index: 160, fromShelf: true });
+  const { camera, cells, pose, spacing, selected } = k.f.array;
+  const text = k.shells.find(m => m.userData.surface === 'Moulded_Lettering');
+  const list = new MusicInstanceDrawList(); t.after(() => list.dispose());
+  k.setView(camera);
+  const frame = (offset, hero) => {
+    const active = [];
+    for (const [i, cell] of cells.slice(0, 9 * MUSIC_SHELF_VIEW.slots).entries()) {
+      const { alpha, tint } = arrayLaneAppearance(cell.lane, selected.lane + offset);
+      if (alpha < .04 || i === hero) continue;
+      const matrix = pose(cell);
+      matrix.elements[12] -= offset * spacing.column;
+      if (i === hero - 1) matrix.elements[13] += 1.35; // still returning, not at rest
+      k.back.setMatrixAt(i, matrix);
+      k.rows.write(k.shells[0], i, alpha, tint);
+      active.push(i);
+    }
+    for (const m of k.shells) { m.count = 9 * MUSIC_SHELF_VIEW.slots; k.rows.finish(m, false, true); }
+    return active;
+  };
+  const plan = slots => k.parts.shelfLettering(k.shells, slots, camera, k.rows);
+  return { ...k, text, camera, list, frame, plan };
+}
+
+test('ARRAY cross-rack motion culls only moulded lettering behind its actual matching Bayer panel', async t => {
+  const { frame, plan, shells, matrix, color, camera, scene, text, back, list, parts } = await shelfFixture(t);
+  const geometry = shells.map(m => m.geometry), bounds = text.geometry.boundingBox;
+  const ao = () => {
+    let n;
+    renderAuxiliaryGeometry(scene, camera, shells, () => { n = triangles(shells); });
+    return n;
+  };
+  let mixed = 0, saved = 0;
+  for (const [offset, hero] of [[.125, 28], [.5, 41], [.875, 49], [1.375, 62], [1.5, 66], [.75, 31]]) {
+    const slots = frame(offset, hero), order = slots.slice();
+    parts.shelfLetteringEnabled = false;
+    assert.equal(plan(slots), undefined); assert.equal(parts.stats.shelfLetteringTriangles, 0);
+    let original, originalAO;
+    list.render(shells, slots, () => { original = triangles(shells); originalAO = ao(); });
+    parts.shelfLetteringEnabled = true;
+    const only = plan(slots);
+    assert.equal(only.mesh, text); assert.deepEqual(slots, order);
+    assert.deepEqual(only.slots, slots.filter(i => only.slots.includes(i)));
+    assert.ok(only.slots.includes(hero+1), 'the separate hero cannot act as a panel');
+    assert.ok(only.slots.includes(hero-1), 'a returning part can rise out of the shadow');
+    list.render(shells, slots, () => {
+      const covered = rayOracle(back, camera);
+      for (const mesh of shells) {
+        if (mesh === text) continue;
+        assert.equal(mesh.count, slots.length); assert.equal(mesh.instanceMatrix, back.instanceMatrix);
+        assert.equal(mesh.instanceColor, back.instanceColor);
+      }
+      for (const [j,i] of slots.entries()) {
+        assert.deepEqual(back.instanceMatrix.array.slice(16*j,16*j+16), matrix.array.slice(16*i,16*i+16));
+        if (only.slots.includes(i)) continue;
+        assert.equal(slots[j-1], i-1); assert.notEqual(i % MUSIC_SHELF_VIEW.slots, 0);
+        const a = back.instanceColor.getX(j)-1;
+        if (a < 1) mixed++;
+        assert.equal(a, back.instanceColor.getX(j-1)-1);
+        assert.equal(back.instanceColor.getY(j), back.instanceColor.getY(j-1));
+        for (let k = 0; k < 16; ++k) assert.ok(Math.abs(a - (k+.5)/16) >= 1/64);
+        const transform = new T.Matrix4().fromArray(matrix.array, i*16), { min, max } = bounds;
+        const corners = Array.from({ length: 8 }, (_, n) => new T.Vector3(n&1 ? max.x : min.x,
+          n&2 ? max.y : min.y, n&4 ? max.z : min.z).applyMatrix4(transform));
+        assert.ok(covered(corners, j-1), `slot ${i} at offset ${offset} lacks a common physical witness`);
+      }
+      assert.equal(text.count, only.slots.length);
+      for (const [j,i] of only.slots.entries())
+        assert.deepEqual(text.instanceMatrix.array.slice(16*j,16*j+16), matrix.array.slice(16*i,16*i+16));
+      const removed = original - triangles(shells);
+      assert.equal(removed, parts.stats.shelfLetteringTriangles);
+      assert.equal(ao(), originalAO, 'existing AO proxy is not an additional saving');
+      saved += removed;
+    }, undefined, only);
+    assert.ok(shells.every((m,i) => m.geometry === geometry[i] && m.instanceMatrix === matrix && m.instanceColor === color));
+  }
+  assert.ok(mixed > 0 && saved > 6 * 300_000);
+  t.diagnostic(`${saved} colour triangles saved across 6 poses, ${mixed} fractional-coverage instances`);
+});
+
+test('ARRAY keeps Bayer threshold neighbours, malformed rows, unsupported hooks and custom poses', async t => {
+  const { frame, plan, text, rows, back, color, camera, scene, settings } = await shelfFixture(t);
+  frame(.5, 22);
+  const pair = [46,47], update = a => { for (const i of pair) color.setXYZ(i, 1+a, 1.5, 1); };
+  const keep = why => assert.equal(plan(pair), undefined, why);
+  for (let n = 0; n < 16; n++) {
+    const edge = (n+.5)/16;
+    for (const delta of [-1/128, -1/4096, 0, 1/4096, 1/128]) {
+      update(edge + delta); keep(`unsafe Bayer threshold ${n}, delta ${delta}`);
+    }
+    update((n+1)/16); assert.deepEqual(plan(pair).slots, [46]);
+  }
+  update(.5);
+  for (const [component, value] of [['setX',1.501], ['setY',1.4], ['setZ',2]]) {
+    color[component](46,value); keep(component); update(.5);
+  }
+  for (const slots of [[47], [45,47], [47,46], [46,46], [46,47,999]]) assert.equal(plan(slots), undefined);
+  const pose = new T.Matrix4();
+  for (const [i, slot] of pair.entries()) {
+    back.getMatrixAt(slot, pose); back.setMatrixAt(39+i, pose); color.setXYZ(39+i,1.5,1.5,1);
+  }
+  assert.equal(plan([39,40]), undefined, 'adjacent addresses across two rack blocks');
+  for (const [obj, prop, value] of [[text,'castShadow',true], [text,'instanceColor',color.clone()],
+    [text,'instanceMatrix',text.instanceMatrix.clone()], [back,'visible',false], [back,'frustumCulled',true],
+    [back.material,'visible',false], [back.material,'transmission',.001], [back.material,'opacity',.8],
+    [back.material,'depthWrite',false], [back.material,'alphaTest',.5], [back.material,'onBeforeCompile',()=>{}],
+    [text.material,'transparent',true], [text.material,'onBeforeCompile',()=>{}], [scene,'overrideMaterial',text.material]]) {
+    const old = obj[prop]; obj[prop] = value; keep(prop); obj[prop] = old;
+  }
+  const original = new T.Matrix4(); back.getMatrixAt(46,original);
+  for (const change of [new T.Matrix4().makeRotationY(.001), new T.Matrix4().makeScale(1,1,.9),
+    new T.Matrix4().makeTranslation(.01,0,0), new T.Matrix4().makeTranslation(0,-1.35,0)]) {
+    back.setMatrixAt(46,original.clone().multiply(change)); keep('mismatched panel');
+  }
+  back.setMatrixAt(46,original);
+  const index = back.geometry.index;
+  back.geometry.setIndex([0,1,2]); keep('panel holes'); back.geometry.setIndex(index);
+  back.geometry.setDrawRange(0,3); keep('partial panel'); back.geometry.setDrawRange(0,Infinity);
+  rows.finish(back,true,true); keep('different coverage wrappers');
+  rows.finish(text,true,true); keep('fractional data in solid shader');
+  update(1); assert.deepEqual(plan(pair).slots,[46]);
+  rows.finish(back,true,false); keep('not the shelf wrapper');
+  rows.finish(back,true,true);
+  const x = camera.position.x; camera.position.x += .01; keep('stale camera'); camera.position.x = x;
+  rows.unpatch(text.material);
+  applyCaseMaterials(text,{...settings, transforms:{lettering:{visible:true,offset:[.01,0,0],rotation:[0,0,0],scale:[1,1,1]}}});
+  rows.finish(text,true,true); keep('edited lettering');
+});
+
+test('ARRAY lettering override leaves the shadow slots and logical pools intact on abort', async t => {
+  const { frame, plan, shells, back, text, matrix, color, list, camera, scene } = await shelfFixture(t);
+  const shadows = new MusicInstanceShadows(); t.after(() => shadows.dispose());
+  const slots = frame(.5, 46), casters = [0, ...slots], only = plan(slots);
+  const original = text.geometry;
+  let drewShadow = false;
+  const render = () => {
+    const copy = scene.children.find(m => m.userData.musicInstanceShadowCopy && m.userData.casePart === 'back');
+    assert.equal(copy.count, casters.length);
+    for (const [i,id] of casters.entries()) assert.deepEqual(copy.instanceMatrix.array.slice(i*16,i*16+16),
+      matrix.array.slice(id*16,id*16+16));
+    drewShadow = true;
+  };
+  const renderer = { shadowMap: { enabled: true, needsUpdate: true, render } };
+  assert.throws(() => shadows.render(renderer, scene, shells, casters, () => list.render(shells, slots, () => {
+    assert.ok(text.count < back.count); assert.equal(back.count, slots.length);
+    renderer.shadowMap.render([new T.DirectionalLight()], scene, camera);
+    throw Error('abort shelf draw');
+  }, undefined, only)), /abort shelf draw/);
+  assert.ok(drewShadow); assert.equal(renderer.shadowMap.render, render);
+  assert.equal(text.geometry, original);
+  assert.ok(shells.every(m => m.visible && m.instanceMatrix === matrix && m.instanceColor === color &&
+    m.count === 9 * MUSIC_SHELF_VIEW.slots));
 });

@@ -101,10 +101,11 @@ export class MusicPartDrawSlots {
   /** Diagnostic parity switch: false returns the unfiltered whole-box slot list. */
   enabled = true;
   occlusionEnabled = true;
+  shelfLetteringEnabled = true;
   segmentsEnabled = true;
   refineSegments = true;
   readonly stats = { wholeBoxInstances: 0, submittedInstances: 0, wholeBoxTriangles: 0, submittedTriangles: 0,
-    occludedTriangles: 0, segmentTriangles: 0 };
+    occludedTriangles: 0, segmentTriangles: 0, shelfLetteringTriangles: 0 };
 
   private readonly occlusion = new MusicPoolOcclusion();
   private readonly states = new Map<InstancedMesh, MeshPartState>();
@@ -134,7 +135,7 @@ export class MusicPartDrawSlots {
     this.frustum = frustum;
     this.sortedMatrix = undefined;
     this.occlusion.beginFrame(this.enabled && this.occlusionEnabled && view === camera?.matrixWorldInverse ? camera : undefined, rows, flightHeading);
-    this.stats.occludedTriangles = this.stats.segmentTriangles = 0;
+    this.stats.occludedTriangles = this.stats.segmentTriangles = this.stats.shelfLetteringTriangles = 0;
     // Draw the closest opaque surfaces first so early depth rejection also
     // works across the wrap seam. Never reorder blended, non-writing pools,
     // logical pick slots or light casters. Sort once for all shared matrices.
@@ -171,6 +172,17 @@ export class MusicPartDrawSlots {
     this.states.clear();
     this.sourceSlots = [];
     this.frustum = undefined;
+  }
+
+  /** Optional ARRAY override. Keep the shared list and its upload path for
+   * every other mesh; unlike beginFrame, never sort or cull the entire pool. */
+  shelfLettering(meshes: readonly InstancedMesh[], slots: readonly number[], camera: PerspectiveCamera,
+    rows: MusicArrayAppearance) {
+    this.stats.shelfLetteringTriangles = 0;
+    if (!this.enabled || !this.occlusionEnabled || !this.shelfLetteringEnabled) return;
+    const result = this.occlusion.shelfLettering(meshes, slots, camera, rows);
+    if (result) this.stats.shelfLetteringTriangles = (slots.length - result.slots.length) * result.mesh.geometry.index!.count / 3;
+    return result;
   }
 
   /** Runs inside the temporary camera draw list, after any return append. */

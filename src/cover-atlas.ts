@@ -17,12 +17,16 @@ type SnapshotCover = { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture; 
   decodedImage?: CoverImage; interruptedUpload?: boolean };
 type CoverKeys = { url?: string; title: string; image?: string; pending: string; fallback: string };
 type CoverImageFailure = { retryAt: number; attempts: number };
+type ResidentPrint = { __webglTexture?: WebGLTexture; __version?: number };
+type SelectedUpload = { cover: SnapshotCover; version: number; row: number; storage?: WebGLTexture };
 type CoverPrediction = {
   record: ArchiveRecord;
   keys: CoverKeys;
   valid: () => boolean;
   ready: boolean;
   lease?: CoverSnapshotLease<SnapshotCover>;
+  storage?: WebGLTexture;
+  version?: number;
   row: number;
 };
 const COVER_PAINT_SIZE = 1024;
@@ -152,6 +156,13 @@ export class CoverAtlas {
   private readonly snapshotTextures: CoverSnapshotCache<SnapshotCover>;
   private spareSnapshot?: SnapshotCover;
   private prediction?: CoverPrediction;
+  /** Diagnostic A/B switch: false retains Three's ordinary whole-image upload. */
+  streamSelected = true;
+  private selectedUpload?: SelectedUpload;
+  // Source-only DOM view. Never initialize it on the renderer: r183 switches
+  // a registered source to a framebuffer copy instead of reading its canvas.
+  private readonly selectedStripe = new THREE.CanvasTexture<HTMLCanvasElement | null>(null);
+  private readonly selectedRegion = new THREE.Box2(new THREE.Vector2(), new THREE.Vector2(COVER_PAINT_SIZE, STRIPE));
   private stripe?: THREE.CanvasTexture;
   private readonly stripePosition = new THREE.Vector2();
   private atlasVersion = -1;
@@ -527,6 +538,18 @@ export class CoverAtlas {
     this.selected.material.map = this.loadingTexture;
   }
 
+  private queueSelectedUpload(cover: SnapshotCover, prediction?: CoverPrediction) {
+    if (!this.streamSelected || THREE.REVISION !== "183" || this.selected.material.map !== cover.texture) return;
+    const version = cover.texture.version;
+    if (prediction) {
+      // endPrediction marked the complete CPU canvas dirty exactly once. A
+      // sampler change or replacement after that invalidates the GPU prefix.
+      if (!prediction.storage || prediction.version !== version - 1 || !prediction.valid() ||
+          prediction.keys !== this.keysFor(prediction.record)) return;
+    }
+    this.selectedUpload = { cover, version, row: prediction?.row ?? 0, storage: prediction?.storage };
+  }
+
   private updateSnapshotCover(
     entry: CoverSnapshotLease<SnapshotCover>["entry"],
     url: string,
@@ -558,6 +581,7 @@ export class CoverAtlas {
           this.selectedSnapshotLease = replacement;
           this.syncSnapshotTexture(existing.value.texture);
           this.selected.material.map = existing.value.texture;
+          this.queueSelectedUpload(existing.value);
           this.selectedKey = imageKey;
           this.selectedImageReady = existing.value.imageReady;
           previous.release();
@@ -568,6 +592,7 @@ export class CoverAtlas {
     if (this.snapshotTextures.promote(entry, imageKey) && this.selectedSnapshotLease?.entry === entry) {
       this.syncSnapshotTexture(entry.value.texture);
       this.selected.material.map = entry.value.texture;
+      this.queueSelectedUpload(entry.value);
       this.selectedKey = imageKey;
       this.selectedImageReady = true;
     }
@@ -757,6 +782,7 @@ export class CoverAtlas {
    * Submit every ready tile in this frame, avoiding the large DOM transfers
    * and extra atlas-to-canvas copies of coalesced 1 MiB+ rows. */
   flushUploads(renderer: THREE.WebGLRenderer) {
+    if (this.selectedUpload) this.flushSelectedUpload(renderer);
     if (this.atlasVersion !== this.atlas.version) {
       trackUnpackState(renderer);
       // Account for the allocation made by an empty warmup as well. The first
@@ -861,6 +887,91 @@ export class CoverAtlas {
     lease.release();
   }
 
+  /** Fast wheel input can select a print after only part of its prediction.
+   * Finish the remaining rows now, inside the admitted frame and before the
+   * first draw. Never publish a partially populated texture on failure. */
+  private flushSelectedUpload(renderer: THREE.WebGLRenderer) {
+    const upload = this.selectedUpload!;
+    this.selectedUpload = undefined;
+    const { cover, version, storage } = upload, { texture } = cover;
+    if (!this.streamSelected || !this.selected.visible || this.selected.parent?.visible === false ||
+        this.selectedSnapshotLease?.value !== cover || this.selected.material.map !== texture ||
+        texture.version !== version || !texture.source.dataReady || !renderer.properties?.has(this.atlas) ||
+        renderer.properties.has(this.selectedStripe) || !renderer.properties.get ||
+        cover.canvas !== texture.image || cover.canvas.width !== COVER_PAINT_SIZE || cover.canvas.height !== COVER_PAINT_SIZE ||
+        renderer.getContext().isContextLost()) return;
+    const resident = renderer.properties.get(texture) as ResidentPrint;
+    if (resident.__version === version || (storage && (resident.__webglTexture !== storage ||
+        resident.__version !== version - 1))) return;
+    // r183's DOM copy restores these only on success. Read the same five
+    // mirrored client states as Three so an exception cannot leave a nonzero
+    // skip offset on the ordinary full-image fallback or a later atlas copy.
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    if (gl.UNPACK_SKIP_ROWS === undefined) return;
+    const unpack = [gl.UNPACK_ROW_LENGTH, gl.UNPACK_IMAGE_HEIGHT, gl.UNPACK_SKIP_PIXELS,
+      gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_IMAGES];
+    const previous = unpack.map(key => gl.getParameter(key));
+    try {
+      this.allocatePrint(renderer, texture);
+      if (!resident.__webglTexture || resident.__version !== version ||
+          (storage && resident.__webglTexture !== storage)) {
+        texture.needsUpdate = true;
+        return;
+      }
+      this.selectedStripe.image = cover.canvas;
+      for (let row = upload.row; row < COVER_PAINT_SIZE; row += STRIPE) {
+        this.uploadStripe(renderer, cover, row, this.selectedRegion);
+        if (texture.version !== version) return;
+      }
+    } catch {
+      // initTexture may already have acknowledged the new version. Restore
+      // the full-image upload on the first ordinary material bind this frame.
+      texture.needsUpdate = true;
+      for (let i = 0; i < unpack.length; i++) gl.pixelStorei(unpack[i], previous[i]);
+    } finally {
+      this.selectedStripe.image = null;
+    }
+  }
+
+  private allocatePrint(renderer: THREE.WebGLRenderer, texture: THREE.CanvasTexture) {
+    // r183 allocates the final mip chain without replacing existing level zero.
+    texture.source.dataReady = false;
+    try { renderer.initTexture(texture); }
+    finally { texture.source.dataReady = true; }
+  }
+
+  private uploadStripe(renderer: THREE.WebGLRenderer, { texture, canvas }: SnapshotCover, row: number, region: THREE.Box2 | null = null) {
+    const end = row + STRIPE;
+    this.stripePosition.y = texture.flipY ? COVER_PAINT_SIZE - end : row;
+    let source: THREE.Texture;
+    if (region) {
+      // Chromium applies UNPACK_SKIP_ROWS in the flipped canvas coordinates.
+      // The source and destination offsets must agree for both orientations.
+      region.min.y = this.stripePosition.y;
+      region.max.y = region.min.y + STRIPE;
+      source = this.selectedStripe;
+    } else {
+      if (!this.stripe) {
+        const piece = document.createElement("canvas");
+        piece.width = COVER_PAINT_SIZE; piece.height = STRIPE;
+        this.stripe = new THREE.CanvasTexture(piece);
+        this.stripe.colorSpace = THREE.SRGBColorSpace;
+        this.stripe.generateMipmaps = false;
+      }
+      const ctx = this.stripe.image.getContext("2d", { willReadFrequently: true })!;
+      ctx.clearRect(0, 0, COVER_PAINT_SIZE, STRIPE);
+      ctx.drawImage(canvas, 0, row, COVER_PAINT_SIZE, STRIPE, 0, 0, COVER_PAINT_SIZE, STRIPE);
+      source = this.stripe;
+    }
+    // No draw can sample the partial chain. Keep the flag during allocation,
+    // on a version change and for the last copy, which generates all levels.
+    const resident = renderer.properties.get?.(texture) as ResidentPrint | undefined;
+    const mipmaps = texture.generateMipmaps;
+    if (end < COVER_PAINT_SIZE && resident?.__version === texture.version) texture.generateMipmaps = false;
+    try { renderer.copyTextureToTexture(source, texture, region, this.stripePosition); }
+    finally { texture.generateMipmaps = mipmaps; }
+  }
+
   /** Two smaller DOM uploads per admitted frame keep the original four-frame
    * budget while avoiding the cost of a single 1 MiB transfer on Chromium. */
   advancePrediction(renderer: THREE.WebGLRenderer) {
@@ -872,39 +983,16 @@ export class CoverAtlas {
         job.lease = this.reserveCover(job.record, job.keys);
         if (!job.lease) return this.endPrediction();
         const texture = job.lease.value.texture;
-        // r183: allocate the final mip chain without uploading the whole
-        // canvas. dataReady must be restored even when allocation fails.
-        texture.source.dataReady = false;
-        try { renderer.initTexture(texture); }
-        finally { texture.source.dataReady = true; }
+        this.allocatePrint(renderer, texture);
+        job.storage = (renderer.properties?.get?.(texture) as ResidentPrint | undefined)?.__webglTexture;
+        job.version = texture.version;
         return;
       }
-      const { texture, canvas } = job.lease.value;
-      if (!renderer.properties.has(texture)) return this.endPrediction();
-      if (!this.stripe) {
-        const piece = document.createElement("canvas");
-        piece.width = COVER_PAINT_SIZE; piece.height = STRIPE;
-        this.stripe = new THREE.CanvasTexture(piece);
-        this.stripe.colorSpace = THREE.SRGBColorSpace;
-        this.stripe.generateMipmaps = false;
-      }
-      const ctx = (this.stripe.image as HTMLCanvasElement).getContext("2d", { willReadFrequently: true })!;
+      if (!renderer.properties.has(job.lease.value.texture)) return this.endPrediction();
       for (let i = 0; i < STRIPES_PER_FRAME; i++) {
-        ctx.clearRect(0, 0, COVER_PAINT_SIZE, STRIPE);
-        ctx.drawImage(canvas, 0, job.row, COVER_PAINT_SIZE, STRIPE, 0, 0, COVER_PAINT_SIZE, STRIPE);
-        const end = job.row + STRIPE;
-        this.stripePosition.y = texture.flipY ? COVER_PAINT_SIZE - end : job.row;
-        // r183 generates the entire mip chain after every level-zero copy. No
-        // draw can sample this private lease before the last stripe. Suppress
-        // only redundant rebuilds, never allocation (which uses this flag to
-        // size storage), a version change, or the final complete mip chain.
-        const resident = renderer.properties.get?.(texture) as { __version?: number } | undefined;
-        const mipmaps = texture.generateMipmaps;
-        if (end < COVER_PAINT_SIZE && resident?.__version === texture.version) texture.generateMipmaps = false;
-        try { renderer.copyTextureToTexture(this.stripe, texture, null, this.stripePosition); }
-        finally { texture.generateMipmaps = mipmaps; }
+        this.uploadStripe(renderer, job.lease.value, job.row);
         if (this.prediction !== job) return;
-        job.row = end;
+        job.row += STRIPE;
       }
       if (job.row === COVER_PAINT_SIZE) this.endPrediction(true);
     } catch {
@@ -914,6 +1002,7 @@ export class CoverAtlas {
   }
 
   clearPreparedSelections(): void {
+    this.selectedUpload = undefined;
     this.endPrediction();
     this.clearTileSources();
     this.cacheGeneration++;
@@ -924,6 +1013,7 @@ export class CoverAtlas {
 
   async select(record: ArchiveRecord | undefined) {
     if (this.disposed) return;
+    const prediction = this.prediction;
     this.endPrediction();
     this.selectedRecord = record;
     const key = this.contentKey(record);
@@ -938,6 +1028,7 @@ export class CoverAtlas {
       if (url && this.failedImages.has(url) && !this.imageFailureCoolingDown(url)) await this.loadImage(url);
       return;
     }
+    this.selectedUpload = undefined;
     this.selectedSnapshotLease?.release();
     this.selectedSnapshotLease = undefined;
     const cachedEntry = this.snapshotTextures.get(key);
@@ -948,6 +1039,7 @@ export class CoverAtlas {
       cachedLease.value.interruptedUpload = false;
       this.syncSnapshotTexture(cachedLease.value.texture);
       this.showSelection(cachedLease);
+      if (prediction?.lease?.entry === cachedLease.entry) this.queueSelectedUpload(cachedLease.value, prediction);
       this.selectedKey = cachedLease.entry.key;
       this.selectedImageReady = cachedLease.value.imageReady;
       const cachedImage = url ? this.cachedImage(url) : undefined;
@@ -979,6 +1071,7 @@ export class CoverAtlas {
       this.syncSnapshotTexture(lease.value.texture);
       lease.value.texture.needsUpdate = true;
       this.showSelection(lease);
+      this.queueSelectedUpload(lease.value);
       this.selectedImageReady = lease.value.imageReady;
     } else {
       this.syncSnapshotTexture(this.selectedTexture);
@@ -1072,6 +1165,7 @@ export class CoverAtlas {
   }
 
   reset() {
+    this.selectedUpload = undefined;
     this.endPrediction();
     this.generation++;
     this.setVisibility(false, false);
@@ -1099,8 +1193,10 @@ export class CoverAtlas {
   }
   dispose() {
     this.disposed = true;
+    this.selectedUpload = undefined;
     this.endPrediction();
     this.stripe?.dispose();
+    this.selectedStripe.dispose();
     this.setVisibility(false, false);
     this.selectedSnapshotLease?.release();
     this.selectedSnapshotLease = undefined;

@@ -3079,15 +3079,19 @@ export class ArchiveScene {
     const matrixEnd = this.layoutTransition.active && fullCoverage && this.arrayFade?.frontView &&
       this.layoutTransition.cameraProgress >= MATRIX_RACK_CLEAR;
     const cullParts = separateShadows && !this.displayLayout.grid && (!this.shelfView || matrixEnd);
-    if (cullParts) {
+    const inspectShelf = separateShadows && this.shelfView && !this.displayLayout.grid && !this.layoutTransition.active &&
+      this.arrayFade?.frontView && this.caseSettings.structure === "rhine" && this.renderer.capabilities.precision === "highp";
+    let shelfSubset: ReturnType<MusicPartDrawSlots["shelfLettering"]>;
+    if (cullParts || inspectShelf) {
       const appearance = activeCaseAppearance(this.caseSettings);
       const canOcclude = (this.musicArchiveInteractive || matrixEnd) &&
         !this.targetDetail && this.detail < .001 &&
         !this.renderer.xr.enabled && !this.renderer.clippingPlanes?.length && this.renderer.shadowMap.type !== THREE.VSMShadowMap &&
         appearance.preset !== "custom" && !appearance.transforms;
-      this.partDrawSlots.beginFrame(meshes, slots, this.drawFrustum, this.camera.matrixWorldInverse,
+      if (cullParts) this.partDrawSlots.beginFrame(meshes, slots, this.drawFrustum, this.camera.matrixWorldInverse,
         canOcclude ? this.camera : undefined, this.arrayAppearance,
         matrixEnd && this.layoutTransition.cameraProgress < 1 ? this.layoutTransition.heading : 0);
+      else if (canOcclude) shelfSubset = this.partDrawSlots.shelfLettering(this.instances, slots, this.camera, this.arrayAppearance);
     }
     const returns = cullParts && !this.layoutTransition.active && this.outgoing.some(o => !o.instanced) && this.musicArchiveInteractive && !this.targetDetail &&
       this.detail < .001 && THREE.REVISION === "183" && this.canBatchReturns()
@@ -3103,7 +3107,7 @@ export class ArchiveScene {
     // Shorten a detail draw only after the packer has appended all returning
     // poses. This scope excludes both light casters and the logical pick pool.
     const render = () => this.instanceDrawList.render(meshes, cullParts ? this.partDrawSlots.forMesh : slots,
-      cullParts ? () => this.partDrawSlots.renderPacked(drawPacked) : drawPacked, returns);
+      cullParts ? () => this.partDrawSlots.renderPacked(drawPacked) : drawPacked, returns, shelfSubset);
     if (separateShadows && this.renderer.shadowMap.enabled)
       this.instanceShadows.render(this.renderer, this.scene, meshes, lights => {
         // The swept volume belongs to the key only. A different or additional

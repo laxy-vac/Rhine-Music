@@ -42,6 +42,9 @@ function springEasing(slope: number) {
   return easing;
 }
 const REST_EASING = linearEasing ? springEasing(0) : undefined;
+// A few independent changes are cheap to composite. Whole lines can replace
+// dozens of effects in a single display frame, long before any have finished.
+const SHARED_TRACKS = 24;
 const IDLE_SLOTS = 64;
 const SCRAMBLE_DURATION = 440;
 const SCRAMBLE_GLYPHS = "#%&/\\|=+<>01_-";
@@ -49,7 +52,58 @@ type Sample = { value: number[]; velocity: number[] };
 
 /** The archive's direct reel uses the same critically damped 460 ms curve. */
 export class TitleTrack {
+  private static batch?: { now: number; pending: Set<TitleTrack> };
+  private static readonly playing = new Set<TitleTrack>();
+  private static frame?: number;
+
+  /** Collect only actual movements after the shared geometry read. Once a
+   * dense run starts, keep using the same clock through its last retarget. */
+  static commit(commits: readonly (void | (() => void))[]) {
+    const now = document.timeline?.currentTime;
+    if (typeof now !== "number" || this.batch) {
+      for (const commit of commits) commit?.();
+      return;
+    }
+    const pending = new Set<TitleTrack>();
+    const continuing = this.playing.size > 0;
+    this.batch = { now, pending };
+    try {
+      for (const commit of commits) commit?.();
+    } finally {
+      this.batch = undefined;
+      if (continuing || pending.size >= SHARED_TRACKS) {
+        for (const track of pending) {
+          track.started = now;
+          track.write(track.start);
+          this.playing.add(track);
+        }
+        // The surrounding scene callback requests its next frame on return.
+        // Register after that so its reads precede our writes. The starting
+        // pose above is already visible on this frame, not one frame later.
+        if (this.frame === undefined && this.playing.size) queueMicrotask(this.requestFrame);
+      } else {
+        for (const track of pending) track.playNative();
+      }
+    }
+  }
+
+  private static readonly requestFrame = () => {
+    if (TitleTrack.playing.size && TitleTrack.frame === undefined)
+      TitleTrack.frame = requestAnimationFrame(TitleTrack.tick);
+  };
+  private static readonly tick = (timestamp: number) => {
+    TitleTrack.frame = undefined;
+    const current = document.timeline.currentTime;
+    const now = typeof current === "number" ? current : timestamp;
+    for (const track of TitleTrack.playing) track.draw(now);
+    TitleTrack.requestFrame();
+  };
+
   private animation?: Animation;
+  private started?: number;
+  private completed?: () => void;
+  private readonly output: number[] = [];
+  private written?: string;
   private start: number[] = [];
   private velocity: number[] = [];
   private target: number[] = [];
@@ -75,6 +129,13 @@ export class TitleTrack {
   }
 
   sample(): Sample {
+    // A newly retargeted viewport may be sampled again while constructing its
+    // strip in this same batch. As with WAAPI its local time is still zero.
+    if (TitleTrack.batch?.pending.has(this)) return this.at(0);
+    if (this.started !== undefined) {
+      const now = TitleTrack.batch?.now ?? this.element.ownerDocument.timeline.currentTime;
+      return this.at(typeof now === "number" ? (now - this.started) / DURATION : 0);
+    }
     if (!this.animation)
       return { value: this.target, velocity: this.target.map(() => 0) };
     const time = this.animation.currentTime;
@@ -98,15 +159,44 @@ export class TitleTrack {
     return { value, velocity };
   }
 
+  private write(value: number[]) {
+    const text = this.format(value);
+    if (text !== this.written) {
+      this.element.style.setProperty(this.property, text);
+      this.written = text;
+    }
+  }
+
+  private draw(now: number) {
+    const elapsed = now - this.started!;
+    if (elapsed <= 0) return;
+    if (elapsed >= DURATION) {
+      this.end();
+      return;
+    }
+    // Native display is linear between 49 spring samples, NOT the continuous
+    // function used by sample() for interruption. Interpolate the same two
+    // basis coefficients for every axis (including simultaneous X/Y motion).
+    const step = elapsed / DURATION * STEPS;
+    const i = Math.min(STEPS - 1, Math.floor(step)), fraction = step - i;
+    const a = springPoints[i], b = springPoints[i + 1];
+    const rest = a.rest + (b.rest - a.rest) * fraction;
+    const carry = (a.carry + (b.carry - a.carry) * fraction) * (DURATION / 1000);
+    for (let axis = 0; axis < this.target.length; axis++) {
+      const start = this.start[axis];
+      this.output[axis] = start + (this.target[axis] - start) * rest + this.velocity[axis] * carry;
+    }
+    this.write(this.output);
+  }
+
   set(value: number[]) {
-    this.cancel();
-    if (value.length === this.target.length && value.every((v, i) => v === this.target[i])) return;
+    this.stop();
     this.target = value;
-    this.element.style.setProperty(this.property, this.format(value));
+    if (value.length) this.write(value);
   }
 
   move(target: number[], from = this.sample(), completed?: () => void) {
-    this.cancel();
+    this.stop();
     this.start = from.value.length ? from.value : target;
     this.velocity = target.map((value, index) => {
       const limit =
@@ -114,8 +204,6 @@ export class TitleTrack {
         (DURATION / 1000);
       return Math.max(-limit, Math.min(limit, from.velocity[index] || 0));
     });
-    if (target.some((v, i) => this.target[i] !== v))
-      this.element.style.setProperty(this.property, this.format(target));
     this.target = target;
     if (
       target.every(
@@ -124,9 +212,18 @@ export class TitleTrack {
           Math.abs(this.velocity[index]) < 0.001,
       )
     ) {
+      this.write(target);
       completed?.();
       return;
     }
+    this.completed = completed;
+    if (TitleTrack.batch) TitleTrack.batch.pending.add(this);
+    else this.playNative();
+  }
+
+  private playNative() {
+    const target = this.target;
+    this.write(target);
     let easing = this.velocity.every((speed) => speed === 0) && REST_EASING;
     // Changes in proportional advances often move an entire title row along
     // X. A line change or residual Y velocity still needs both sampled axes.
@@ -151,15 +248,32 @@ export class TitleTrack {
     if (typeof now === "number") animation.startTime = now;
     animation.onfinish = () => {
       if (this.animation !== animation) return;
-      this.cancel();
-      completed?.();
+      this.end();
     };
   }
 
+  private end() {
+    const completed = this.completed;
+    this.finish();
+    completed?.();
+  }
   finish() {
     this.set(this.target);
   }
   cancel() {
+    this.finish();
+  }
+  private stop() {
+    this.completed = undefined;
+    TitleTrack.batch?.pending.delete(this);
+    if (this.started !== undefined) {
+      this.started = undefined;
+      TitleTrack.playing.delete(this);
+      if (!TitleTrack.playing.size && TitleTrack.frame !== undefined) {
+        cancelAnimationFrame(TitleTrack.frame);
+        TitleTrack.frame = undefined;
+      }
+    }
     if (this.animation) {
       this.animation.onfinish = null;
       this.animation.cancel();
@@ -298,7 +412,9 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
         "clip-path",
         ([value]) => `inset(0 0 calc(100% - ${value || 0}px) 0)`,
       ),
-      position: TitleTrack.translation(host, (x, y) => `translate3d(${x || 0}px, ${y || 0}px, 0)`),
+      // Both axes are in the panel plane. A 3D transform promotes every
+      // masked character to its own compositor surface during a fast scroll.
+      position: TitleTrack.translation(host, (x, y) => `translate(${x || 0}px, ${y || 0}px)`),
     };
     slot.roll.set([0]);
     slot.viewport.set([glyph.height]);

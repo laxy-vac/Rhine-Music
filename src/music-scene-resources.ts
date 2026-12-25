@@ -41,7 +41,7 @@ type DeploymentTransform = {
   anchorX: number; anchorY: number; anchorZ: number;
   x: number; y: number; z: number;
 };
-type SlotFrame = { slot?: MusicSceneSlot; alpha: number; tint: number; finite: boolean; valid: boolean };
+type SlotFrame = { alpha: number; tint: number; finite: boolean; valid: boolean; moveOnly: boolean; repaint: boolean };
 type RowLabel = {
   canvas: HTMLCanvasElement;
   context: CanvasRenderingContext2D;
@@ -145,6 +145,7 @@ export class MusicSceneResources {
   private plateEnvironmentFactor = 1;
   private visibleDeployment = 0;
   private lastShelfFrame?: Omit<MusicSceneResourceUpdate, "deployment">;
+  private readonly slotFrames: SlotFrame[] = [];
   private shelfReady = false;
   private readonly flightRig = new THREE.Group();
   private readonly cachedFlightBounds = new THREE.Box3();
@@ -404,8 +405,9 @@ export class MusicSceneResources {
 
     // Browsing and hovering can animate the cases without moving the rack.
     // Compare actual immutable inputs rather than inferring rest from a timer.
-    if (this.shelfReady && this.group.visible && deployment === 1 && this.lastShelfFrame &&
-        sameShelfFrame(this.lastShelfFrame, options)) return;
+    const previous = this.shelfReady && this.group.visible && deployment === 1 && this.lastShelfFrame &&
+      sameShelfConfiguration(this.lastShelfFrame, options) ? this.lastShelfFrame.slots : undefined;
+    if (previous && sameShelfSlots(previous, options.slots)) return;
     // Slot identities can stay unchanged when the shell width, rack finish or
     // deployment changes. Invalidate at the actual geometry update instead.
     this.cachedFlightBounds.makeEmpty();
@@ -456,7 +458,6 @@ export class MusicSceneResources {
     this.prepareShelfGeometry(width, depth, rowSpacing);
 
     const lanes = new Map<number, Lane>();
-    const slotFrames: SlotFrame[] = [];
     let activeSlots = 0;
     for (let index = 0; index < Math.min(this.capacity, options.slots.length); index++) {
       const slot = options.slots[index];
@@ -464,7 +465,14 @@ export class MusicSceneResources {
       const tint = Number.isFinite(slot?.tint) ? clamp01(slot!.tint!) : 0;
       const finite = Boolean(slot && finiteSlot(slot));
       const valid = Boolean(slot?.visible && finite && alpha > 0);
-      slotFrames[index] = { slot, alpha, tint, finite, valid };
+      // Only the previously submitted prefix has initialized matrices. A hole
+      // becoming visible, a new tick row or a different deck needs a full pose.
+      const frame = this.slotFrames[index] ??= { alpha, tint, finite, valid, moveOnly: false, repaint: false };
+      const old = previous && index < this.floorTicks.count ? previous[index] : undefined;
+      frame.moveOnly = !!old && frame.finite && finite && frame.valid === valid && old.row === slot.row &&
+        old.assembly?.floorY === slot.assembly?.floorY;
+      frame.repaint = frame.alpha !== alpha || frame.tint !== tint;
+      frame.alpha = alpha; frame.tint = tint; frame.finite = finite; frame.valid = valid;
       if (!valid) continue;
       activeSlots = index + 1;
       const lane = lanes.get(slot!.lane);
@@ -481,8 +489,18 @@ export class MusicSceneResources {
     const laneList = [...lanes.entries()].sort(([a], [b]) => a - b).slice(0, this.capacity);
     this.floorTicks.count = activeSlots;
     for (let index = 0; index < activeSlots; index++) {
-      const frame = slotFrames[index]!;
-      const slot = frame.slot;
+      const frame = this.slotFrames[index]!;
+      const slot = options.slots[index];
+      if (frame.moveOnly) {
+        if (slot === previous?.[index]) continue;
+        const alpha = frame.valid ? frame.alpha : 0;
+        this.trays.moveSlot(index, slot.x, slot.z, frame.repaint ? alpha : undefined, frame.tint);
+        const ticks = this.floorTicks.instanceMatrix.array;
+        ticks[index * 16 + 12] = slot.x;
+        ticks[index * 16 + 14] = slot.z;
+        if (frame.repaint) this.appearance.write(this.floorTicks, index, alpha, frame.tint);
+        continue;
+      }
       const lane = frame.valid && slot ? lanes.get(slot.lane) : undefined;
       const front = lane ? lane.assembly?.frontZ ?? lane.maxZ + rowSpacing * 1.5 : frame.finite ? slot!.z : 0;
       const span = lane ? Math.max(rowSpacing, lane.maxZ - lane.minZ + rowSpacing * 3) : rowSpacing;
@@ -600,6 +618,7 @@ export class MusicSceneResources {
     });
 
     const labelLanes = [...laneList].sort(([, a], [, b]) => Math.abs(a.x) - Math.abs(b.x)).slice(0, this.rowLabels.length);
+    this.reuseRowImages(labelLanes);
     for (let index = 0; index < this.rowLabels.length; index++) {
       const label = this.rowLabels[index]!;
       const entry = labelLanes[index];
@@ -696,6 +715,29 @@ export class MusicSceneResources {
     }
   }
 
+  /** Distance sorting changes plate ownership, not the text on a given lane.
+   * Match all existing pixels before painting newcomers in either direction.
+   * Keep mesh, material and draw order fixed; the nine images stay one-to-one. */
+  private reuseRowImages(lanes: [number, Lane][]) {
+    if (this.rowLabelFonts?.status === "loading") return;
+    for (let index = 0; index < lanes.length; index++) {
+      const lane = lanes[index][0], label = this.rowLabels[index];
+      if (label.painted?.lane === lane) continue;
+      const source = this.rowLabels.find(other => other.painted?.lane === lane &&
+        other.canvas.width === label.canvas.width && other.canvas.height === label.canvas.height);
+      if (!source) continue;
+      [label.canvas, source.canvas] = [source.canvas, label.canvas];
+      [label.context, source.context] = [source.context, label.context];
+      [label.texture, source.texture] = [source.texture, label.texture];
+      [label.painted, source.painted] = [source.painted, label.painted];
+      label.material.map = label.texture;
+      source.material.map = source.texture;
+      // Revalidate font, size and color in drawRowLabel, including stale pixels
+      // from a plate which was offscreen when a font finished loading.
+      label.lane = source.lane = null;
+    }
+  }
+
   private drawRowLabel(label: RowLabel, lane: number | null, color: string) {
     const fontCount = this.rowLabelFonts?.size ?? 0;
     const fontsReady = this.rowLabelFonts?.status !== "loading";
@@ -769,13 +811,16 @@ export class MusicSceneResources {
   }
 }
 
-function sameShelfFrame(a: MusicSceneResourceUpdate, b: MusicSceneResourceUpdate): boolean {
-  if (a.width !== b.width || a.depth !== b.depth || a.floorY !== b.floorY || a.rowSpacing !== b.rowSpacing ||
-      a.guideOriginX !== b.guideOriginX || a.guideOriginZ !== b.guideOriginZ || a.environment !== b.environment ||
-      a.environmentIntensity !== b.environmentIntensity || a.slots.length !== b.slots.length) return false;
-  if (a.slots === b.slots) return true;
-  for (let i = 0; i < a.slots.length; i++) {
-    const x = a.slots[i], y = b.slots[i];
+function sameShelfConfiguration(a: MusicSceneResourceUpdate, b: MusicSceneResourceUpdate): boolean {
+  return a.width === b.width && a.depth === b.depth && a.floorY === b.floorY && a.rowSpacing === b.rowSpacing &&
+    a.guideOriginX === b.guideOriginX && a.guideOriginZ === b.guideOriginZ && a.environment === b.environment &&
+    a.environmentIntensity === b.environmentIntensity && a.slots.length === b.slots.length;
+}
+
+function sameShelfSlots(a: readonly MusicSceneSlot[], b: readonly MusicSceneSlot[]): boolean {
+  if (a === b) return true;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
     if (x === y) continue;
     if (!x || !y || x.visible !== y.visible || x.x !== y.x || x.y !== y.y || x.z !== y.z ||
         x.row !== y.row || x.lane !== y.lane || x.alpha !== y.alpha || x.tint !== y.tint) return false;

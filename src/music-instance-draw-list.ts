@@ -211,6 +211,7 @@ export class MusicInstanceDrawList {
     slots: readonly number[] | ((mesh: InstancedMesh) => readonly number[]),
     render: () => void,
     returns?: MusicReturnDraws,
+    override?: { mesh: InstancedMesh; slots: readonly number[] },
   ): void {
     if (this.rendering) {
       render();
@@ -232,7 +233,9 @@ export class MusicInstanceDrawList {
     try {
       for (const mesh of uniqueMeshes) {
         if (!mesh.visible) continue;
-        const meshSlots = typeof slots === "function" ? slots(mesh) : slots;
+        // A single proven subset does not require a callback or copying the
+        // common list for every other shell, cover and label on the rack.
+        const meshSlots = mesh === override?.mesh ? override.slots : typeof slots === "function" ? slots(mesh) : slots;
         const logicalCount = mesh.count;
         const kind = classify(meshSlots, logicalCount, mesh.instanceMatrix.count);
         if (kind === "invalid" || (kind === "prefix" && meshSlots.length === logicalCount)) continue;
@@ -267,7 +270,7 @@ export class MusicInstanceDrawList {
         } else {
           copyPackedAttribute(buffers.sourceMatrix, matrix, meshSlots);
           // A callback may return a mutable scratch list for the next mesh.
-          if (!common && !extend) shared.set(buffers.sourceMatrix, {
+          if (!common && !extend && mesh !== override?.mesh) shared.set(buffers.sourceMatrix, {
             slots: typeof slots === "function" ? meshSlots.slice() : meshSlots, buffers,
           });
         }

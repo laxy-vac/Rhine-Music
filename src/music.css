@@ -2398,6 +2398,20 @@
   --rn-blur: 0;
   --rn-edge-fade: 0.08em;
 }
+/* Archive metadata has one common line box. Fade it once, not once per
+   moving glyph. Outgoing slots may extend beyond the new, shorter value.
+   Multiline titles have independent heights and retain their own masks. */
+@supports (mask-clip: no-clip) and (overflow: clip) {
+  :is(.music-rolling-text, .music-rolling-number)[data-rn-ready] > .rn-visual {
+    mask-image: linear-gradient(transparent, #000 var(--rn-edge-fade), #000 calc(100% - var(--rn-edge-fade)), transparent);
+    mask-clip: no-clip;
+    mask-repeat: repeat-x;
+    & > .rn-slot[data-rn-wheel] {
+      mask-image: none;
+      overflow: clip;
+    }
+  }
+}
 #selection-title {
   position: relative;
 }

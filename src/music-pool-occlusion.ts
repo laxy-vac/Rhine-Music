@@ -1,8 +1,8 @@
 import { Box3, BufferAttribute, DoubleSide, FrontSide, Frustum, InstancedMesh, LessEqualDepth, Material, Matrix4,
   MeshPhysicalMaterial, NormalBlending, Object3D, REVISION, Scene, Vector3, WebGLCoordinateSystem,
   type BufferGeometry, type PerspectiveCamera } from "three";
-import type { MusicArrayAppearance } from "./music-array-appearance";
-import { MUSIC_ARRAY_VIEW as layout } from "./music-display-layout.ts";
+import { FULL_ROW_ALPHA, type MusicArrayAppearance } from "./music-array-appearance.ts";
+import { MUSIC_ARRAY_VIEW as layout, MUSIC_SHELF_VIEW as shelf } from "./music-display-layout.ts";
 import { setAffineBounds } from "./music-affine-box.ts";
 import { isPackedDraw } from "./music-instance-draw-list.ts";
 import { isShadingOnly } from "./music-transmission-reuse.ts";
@@ -46,6 +46,7 @@ type Shape = {
   position: BufferAttribute; rest: BufferAttribute; index: BufferAttribute;
   positions: BufferAttribute["array"]; originals: BufferAttribute["array"]; indices: BufferAttribute["array"];
   pv: number; rv: number; iv: number; native: boolean; panel?: Box3;
+  letteringBounds?: Box3;
   tail?: { start: number; bounds: Box3; neighbours: number[]; slabs?: Box3[] } | null;
 };
 const shapes = new WeakMap<BufferGeometry, Shape>();
@@ -102,11 +103,12 @@ function detailTail(surface: string, part: Shape) {
   return { start, bounds, neighbours: lowerRight, slabs: [low, middle, high] };
 }
 
-function supported(mesh: InstancedMesh, camera: PerspectiveCamera, rows: MusicArrayAppearance, opticalRim = false) {
+function supported(mesh: InstancedMesh, camera: PerspectiveCamera, rows: MusicArrayAppearance,
+  mode: "matrix" | "opticalRim" | "shelf" = "matrix") {
   const { material: m, parent: scene, instanceMatrix: matrix, instanceColor: color, userData: u } = mesh;
   if (!(m instanceof MeshPhysicalMaterial) || !m.visible || m.constructor !== MeshPhysicalMaterial ||
       !m.allowOverride || !m.depthTest || m.depthFunc !== LessEqualDepth || !m.colorWrite || m.opacity !== 1 ||
-      (opticalRim ? !preservesDepth || !(m.transmission > 0 && m.transmission <= 1) : m.transmission !== 0) ||
+      (mode === "opticalRim" ? !preservesDepth || !(m.transmission > 0 && m.transmission <= 1) : m.transmission !== 0) ||
       m.alphaMap || m.alphaTest || m.alphaHash || m.alphaToCoverage || m.displacementMap ||
       m.clippingPlanes?.length || m.stencilWrite || m.polygonOffset || m.wireframe || m.precision != null ||
       m.blending !== NormalBlending || (m.side !== DoubleSide && m.side !== FrontSide) ||
@@ -124,12 +126,13 @@ function supported(mesh: InstancedMesh, camera: PerspectiveCamera, rows: MusicAr
       !color || color.itemSize !== 3 || color.meshPerAttribute !== 1 || color.normalized || color.count < mesh.count) return false;
   // At MATRIX departure the flight shader can already pack tint in alpha.
   // Both the witness and the hidden row still require the neutral (2,1,1)
-  // instance colour. Mixed-coverage shaders are never eligible.
-  const wrapper = rows.matrixWrapper(m, true);
+  // instance colour. Only ARRAY has a separate paired Bayer coverage proof.
+  const wrapper = mode === "shelf" ? rows.shelfWrapper(m) : rows.matrixWrapper(m, true);
   if (!wrapper || !isShadingOnly(wrapper.originalHook)) return false;
   // Punk's clear tube may be *behind* an opaque panel; it can never be a panel.
-  return m.transparent ? u.casePart === "optics" && u.caseThinWallTube && !m.depthWrite &&
-    m.userData.caseTransmissionMode === "thin-wall" : m.depthWrite;
+  if (m.transparent ? !(u.casePart === "optics" && u.caseThinWallTube && !m.depthWrite &&
+      m.userData.caseTransmissionMode === "thin-wall") : !m.depthWrite) return false;
+  return wrapper;
 }
 
 function rigid(m: ArrayLike<number>, j: number) {
@@ -161,8 +164,19 @@ function covered(m: ArrayLike<number>, i: number, j: number, eye: Vector3, box: 
   return true;
 }
 
-/** MATRIX only. Consume the actual compact back list before any candidates.
- * Neither the logical pick pool nor the separate light list is modified. */
+// Bayer rejects alpha <= (k + .5)/16. Keep only the middle half of each
+// bin, leaving >= 1/64 on BOTH sides for independent varying interpolation.
+// The two rows must also have exactly the same stored alpha and tint.
+function safeShelfAlpha(stored: number, full: boolean) {
+  const a = stored - 1;
+  if (!(a > 0 && a <= 1)) return false;
+  if (full) return a >= FULL_ROW_ALPHA;
+  const scaled = 16 * a, bin = Math.round(scaled);
+  return bin > 0 && Math.abs(scaled - bin) <= .25;
+}
+
+/** Camera-only proofs. Neither the logical pick pool nor the separate light
+ * list is modified. MATRIX consumes the submitted back list before candidates. */
 export class MusicPoolOcclusion {
   private camera?: PerspectiveCamera;
   private rows?: MusicArrayAppearance;
@@ -186,6 +200,7 @@ export class MusicPoolOcclusion {
   private readonly panels: { inverse: Matrix4; eye: Vector3 }[] = [];
   private readonly relative = new Matrix4();
   private readonly localBounds = new Box3();
+  private readonly shelfSubset: number[] = [];
 
   private aligned(m: ArrayLike<number>, j: number) {
     if (!this.yawSin) return rigid(m, j);
@@ -269,6 +284,51 @@ export class MusicPoolOcclusion {
       this.camera = camera;
       this.projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     }
+  }
+
+  /** Ordinary ARRAY only. The common camera list is authoritative for the
+   * diffuser. Override only the narrow lettering, in its original order. */
+  shelfLettering(meshes: readonly InstancedMesh[], slots: readonly number[], camera: PerspectiveCamera,
+    rows: MusicArrayAppearance) {
+    this.beginFrame(camera, rows);
+    if (!this.camera || "isArrayCamera" in camera || !camera.position.equals(this.eye) ||
+        camera.scale.x !== 1 || camera.scale.y !== 1 || camera.scale.z !== 1 || slots.length < 2) return;
+    let back: InstancedMesh | undefined, mesh: InstancedMesh | undefined;
+    for (const m of meshes) {
+      if (m.userData.surface === "Optical_Diffuser") back = m;
+      if (m.userData.surface === "Moulded_Lettering") mesh = m;
+    }
+    if (!back || !mesh || mesh.castShadow || !mesh.userData.caseRhineOptics || !back.userData.caseRhineOptics ||
+        mesh.userData.casePart !== "lettering" || back.userData.casePart !== "back" ||
+        mesh.geometry.userData.surface !== mesh.userData.surface || back.geometry.userData.surface !== back.userData.surface ||
+        !mesh.geometry.boundingBox || !back.geometry.boundingBox || mesh.parent !== back.parent || mesh.count !== back.count ||
+        mesh.instanceMatrix !== back.instanceMatrix || mesh.instanceColor !== back.instanceColor ||
+        !(mesh.instanceColor?.array instanceof Float32Array)) return;
+    const wall = supported(back, camera, rows, "shelf"), text = supported(mesh, camera, rows, "shelf");
+    if (!wall || !text || wall.fullCoverage !== text.fullCoverage) return;
+    const panel = shape(back.geometry, back.geometry.boundingBox)?.panel;
+    const part = shape(mesh.geometry, mesh.geometry.boundingBox);
+    if (!panel || !part?.native) return;
+    const box = part.letteringBounds ??= new Box3().setFromBufferAttribute(part.position);
+    const m = mesh.instanceMatrix.array, color = mesh.instanceColor.array, eye = this.eye;
+    const view = camera.matrixWorldInverse.elements, keep = this.shelfSubset;
+    keep.length = 0;
+    let previous = -1, valid = false;
+    for (const slot of slots) {
+      if (!Number.isInteger(slot) || slot <= previous || slot >= mesh.count) return;
+      const i = slot * 16, c = slot * 3, j = i - 16;
+      const depth = view[2]*(eye.x - m[i+12]) + view[6]*(eye.y - m[i+13]) + view[10]*(eye.z - m[i+14]);
+      const current = depth > camera.near + 5 && depth < camera.far - 5 && m[i+5] === 1 && m[i+6] === 0 &&
+        rigid(m, i) && color[c+2] === 1 && color[c+1] >= 1 && color[c+1] <= 2 && safeShelfAlpha(color[c], wall.fullCoverage);
+      // A selected/independent return can leave a hole. Never bridge one or
+      // use the last row of another rack; heights come from this frame's lift.
+      if (!current || !valid || previous !== slot - 1 || slot % shelf.slots === 0 ||
+          m[i+12] !== m[j+12] || Math.abs(m[j+14] - m[i+14] - shelf.rowSpacing) > 1e-4 ||
+          color[c] !== color[c-3] || color[c+1] !== color[c-2] || !covered(m, i, j, eye, box, panel)) keep.push(slot);
+      previous = slot;
+      valid = current;
+    }
+    if (keep.length < slots.length) return { mesh, slots: keep };
   }
 
   filter(mesh: InstancedMesh, bounds: Box3, slots: number[]) {
@@ -357,7 +417,7 @@ export class MusicPoolOcclusion {
       for (const [mesh, source] of this.details) {
         const g = mesh.geometry, surface = mesh.userData.surface;
         if (!isPackedDraw(g, source) || !g.boundingBox || mesh.castShadow || mesh.parent !== back.parent ||
-            g.userData.surface !== surface || !supported(mesh, camera, rows, surface === "Optical_Edges")) continue;
+            g.userData.surface !== surface || !supported(mesh, camera, rows, surface === "Optical_Edges" ? "opticalRim" : "matrix")) continue;
         const part = shape(g, g.boundingBox);
         if (!part?.native) continue;
         if (part.tail === undefined) part.tail = detailTail(surface, part);

@@ -243,7 +243,7 @@ test('proportional title advances and interrupted horizontal reversals use the s
   const ink = new Element(), title = createTitleReels(ink, new Element());
   cleanup.push(() => title.destroy());
   const control = new Element();
-  const reference = new TitleTrack(control, 'transform', ([x, y]) => `translate3d(${x}px, ${y}px, 0)`);
+  const reference = new TitleTrack(control, 'transform', ([x, y]) => `translate(${x}px, ${y}px)`);
   reference.set([10, 0]);
   function show(x, y, animate = true) {
     title.render([{ ...glyph('x', 0), width: x }, { ...glyph('y', 1), x, y }], 60, animate);
@@ -261,7 +261,10 @@ test('proportional title advances and interrupted horizontal reversals use the s
     assert.equal(options.duration, 460);
     if (keys.length === control.animation.keys.length) assert.deepEqual(keys, control.animation.keys);
     else {
-      const coord = key => Number(key.transform.slice(12).split('px')[0]);
+      const coord = key => {
+        assert.match(key.transform, /^translate\([^,]+px, 0px\)$/);
+        return Number.parseFloat(key.transform.slice(key.transform.indexOf('(') + 1));
+      };
       const [a, b] = keys.map(coord);
       const points = options.easing.slice(7, -1).split(',').map(Number);
       assert.equal(points.length, 49);

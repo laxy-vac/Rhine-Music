@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { MusicPaperAtlasUploads } from "./music-paper-atlas-upload";
 import { repeatableDrawHook } from "./music-transmission-reuse";
 import type { ArchiveRecord } from "./data.ts";
+import type { MusicAlbum } from "./music-types.ts";
 import { assetUrl } from "./asset-url.ts";
 import { labelMarkSvg } from "./brand.ts";
 import type { CaseLayout } from "./case-layout.ts";
@@ -151,6 +152,7 @@ export class CaseAlbumInfo {
   private readonly slotIndices: (number | undefined)[];
   private readonly slotNumberTexts: string[];
   private readonly slotBadges: RhineSourceBadge[];
+  private badgesByTracks = new WeakMap<MusicAlbum["tracks"], RhineSourceBadge | null>();
   private readonly labelTileCanvas: HTMLCanvasElement;
   private readonly arrayLabelCanvases: HTMLCanvasElement[];
   private readonly selectedCanvas: HTMLCanvasElement;
@@ -532,10 +534,23 @@ export class CaseAlbumInfo {
     this.badgeAtlasTexture.needsUpdate = true;
   }
 
+  /** A shelf shift can rebind 180 TRACKS entries to just a few albums. Cache
+   * both qualifications (including no badge) by source, never slot or ID.
+   * Direct selections also serve standalone editors and must see live edits. */
+  private sourceBadge(record?: RhineInfoRecord, live = false): RhineSourceBadge {
+    const album = record?.album;
+    if (this.structure !== "rhine" || !album?.tracks.length) return;
+    const cached = live ? undefined : this.badgesByTracks.get(album.tracks);
+    if (cached !== undefined) return cached ?? undefined;
+    const badge = rhineSourceBadge(album);
+    this.badgesByTracks.set(album.tracks, badge ?? null);
+    return badge;
+  }
+
   private paintSlot(slot: number): void {
     const record = this.slotRecords[slot];
     const index = this.slotIndices[slot];
-    const badge = this.structure === "rhine" ? rhineSourceBadge(record?.album) : undefined;
+    const badge = this.sourceBadge(record);
     if (this.slotBadges[slot] !== badge) {
       this.slotBadges[slot] = badge;
       this.badgeTypes[slot] = badgeType(badge);
@@ -641,7 +656,7 @@ export class CaseAlbumInfo {
   }
 
   private paintSelected(force = false): void {
-    const badge = this.structure === "rhine" ? rhineSourceBadge(this.selectedRecord?.album) : undefined;
+    const badge = this.sourceBadge(this.selectedRecord, true);
     const key = formatLabelNumber(this.selectedIndex);
     const residencyEnabled = this.labelResidencyEnabled;
     const updateLabel = force || this.selectedKey !== key || this.selectedLabelResidencyEnabled !== residencyEnabled;
@@ -733,6 +748,7 @@ export class CaseAlbumInfo {
 
   clearPreparedSelections(): void {
     if (this.disposed) return;
+    this.badgesByTracks = new WeakMap();
     this.selectedLabelLease?.release(); this.selectedLabelLease = undefined;
     this.snapshotLabelTextures.clearUnused();
     this.recycledLabelTexture?.dispose(); this.recycledLabelTexture = undefined;
@@ -750,6 +766,7 @@ export class CaseAlbumInfo {
   /** Recompute visual keys and repaint after record metadata was edited in place. */
   refresh(): void {
     if (this.disposed) return;
+    this.badgesByTracks = new WeakMap();
     if (!this.glyphs) this.refreshTiles();
     for (let slot = 0; slot < this.count; slot++) this.paintSlot(slot);
     this.paintSelected(true);
@@ -888,6 +905,7 @@ export class CaseAlbumInfo {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.badgesByTracks = new WeakMap();
     this.glyphs?.release();
     this.paperUploads?.dispose();
     this.labelPrints.clear();

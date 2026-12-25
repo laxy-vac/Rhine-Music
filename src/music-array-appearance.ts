@@ -86,9 +86,16 @@ export class MusicArrayAppearance {
       row.cacheKey === material.customProgramCacheKey ? row : undefined;
   }
 
+  /** A shelf may have fractional coverage. Its caller must prove that the
+   * occluder covers the same samples, not just the same screen rectangle. */
+  shelfWrapper(material: THREE.Material): Readonly<MaterialWrapper> | undefined {
+    const row = this.wrappers.get(material);
+    return row?.tint && row.hook === material.onBeforeCompile && row.cacheKey === material.customProgramCacheKey
+      ? row : undefined;
+  }
+
   supportsRowTint(material: THREE.Material): boolean {
-    const wrapper = this.wrappers.get(material);
-    return !!wrapper?.tint && wrapper.hook === material.onBeforeCompile && wrapper.cacheKey === material.customProgramCacheKey &&
+    return !!this.shelfWrapper(material) &&
       (material instanceof THREE.MeshStandardMaterial || material instanceof THREE.MeshBasicMaterial ||
         material instanceof THREE.MeshLambertMaterial);
   }

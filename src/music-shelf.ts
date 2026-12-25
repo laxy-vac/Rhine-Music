@@ -124,6 +124,19 @@ export class MusicShelf {
     }
   }
 
+  /** Fully deployed, unchanged slot geometry. Use absolute double-precision
+   * coordinates, never add a delta to a previous Float32 translation. */
+  moveSlot(index: number, x: number, z: number, alpha: number | undefined, tint: number) {
+    if (index < 0 || index >= this.slotCapacity) return;
+    for (const part of this.parts) for (let copy = 0; copy < part.offsets.length; copy++) {
+      const offset = part.offsets[copy], instance = index + this.slotCapacity * copy;
+      const matrix = part.mesh.instanceMatrix.array;
+      matrix[instance * 16 + 12] = x + offset.x;
+      matrix[instance * 16 + 14] = z + offset.z;
+      if (alpha !== undefined) this.appearance.write(part.mesh, instance, alpha, tint);
+    }
+  }
+
   /** Apply the lane's world XZ expansion once, after writing final slot poses. */
   setSlotDeployment(index: number, laneX: number, frontZ: number, width: number, length: number) {
     if (index < 0 || index >= this.slotCapacity || (width >= 1 && length >= 1)) return;

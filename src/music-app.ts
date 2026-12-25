@@ -121,6 +121,7 @@ import { createDemoCaseProfiles, demoAlbums, demoGenres, demoView } from "./demo
 import { escapeHtml as esc, containsCjk } from "./html";
 import { setupMusicTitleLayout } from "./music-title";
 import { setupMusicTextMotion } from "./music-text-motion";
+import { writeReelText } from "./music-title-reels";
 import { setupMusicTicks } from "./music-ticks";
 import { setupMusicRuler } from "./music-ruler";
 import { MusicPresentation, type AlbumSelection } from "./music-presentation";
@@ -815,8 +816,10 @@ stage.addEventListener("lyrics-settings-updated", () => {
   settingsSelectControls = enhanceSettingsSelectControls($("#settings-page-content"));
 });
 $("#music-browse").insertAdjacentHTML("afterbegin", musicBrowseControlsMarkup(musicApplication.view));
-$(".open-album").setAttribute("aria-label", uiLanguage() === "en" ? "Open album" : "打开专辑");
-$(".browse-play-album").setAttribute("aria-label", uiLanguage() === "en" ? "Play album" : "播放专辑");
+const openAlbumButton = $<HTMLButtonElement>(".open-album");
+const browsePlayButton = $<HTMLButtonElement>(".browse-play-album");
+openAlbumButton.setAttribute("aria-label", uiLanguage() === "en" ? "Open album" : "打开专辑");
+browsePlayButton.setAttribute("aria-label", uiLanguage() === "en" ? "Play album" : "播放专辑");
 $(".album-actions").setAttribute("aria-label", uiLanguage() === "en" ? "Album actions" : "专辑操作");
 const titleMotion = setupMusicTitleLayout(stage);
 const albumPanel = setupAlbumPanel(stage, () => preferences.reduced);
@@ -825,6 +828,9 @@ stage.addEventListener("album-panel-layout", () => syncTabIndicator(false));
 $("#selection-title").insertAdjacentHTML("beforeend", `<span class="source-audio-badges">${hiResBadgeMarkup("album", "selection-hi-res", true)}${dsdBadgeMarkup("album", "selection-dsd", true)}</span>`);
 const textMotion = setupMusicTextMotion(stage);
 const selectionCounter = $(".music-counter");
+const genreButtons = stage.querySelectorAll<HTMLButtonElement>(".genre-stepper > button");
+const detailCardId = $("#detail-card-id");
+const captionLabel = $(".card-caption small");
 const tickHost = $("#album-ticks");
 const previousItem = $<HTMLButtonElement>('.album-stepper > [data-action="prev"]');
 const nextItem = $<HTMLButtonElement>('.album-stepper > [data-action="next"]');
@@ -1447,12 +1453,12 @@ function syncSelectionProfile(album: MusicAlbum) {
   }
   const { code, fields } = profileNodes;
   const number = `ARC-${String(musicApplication.selectedIndex + 1).padStart(4, "0")}`;
-  if (code.textContent !== number) code.textContent = number;
+  writeReelText(code, number);
   rows.forEach(([label, value], i) => {
     const field = fields[i];
-    if (field.label.textContent !== label) field.label.textContent = label;
+    writeReelText(field.label, label);
     if (field.value.textContent !== value) {
-      field.value.textContent = value;
+      writeReelText(field.value, value);
       const cjk = String(containsCjk(value));
       if (field.value.dataset.cjk !== cjk) field.value.dataset.cjk = cjk;
     }
@@ -1473,7 +1479,7 @@ function updateSelection(navigation?: ArchiveNavigation) {
   const entry=getMusicFocusedEntry(musicApplication.selectedIndex);
   const empty = String(!!albums.length && !entry);
   if (stage.dataset.catalogEmpty !== empty) stage.dataset.catalogEmpty = empty;
-  const play = $<HTMLButtonElement>(".browse-play-album"), open = $<HTMLButtonElement>(".open-album");
+  const play = browsePlayButton, open = openAlbumButton;
   const unavailable = demo || !entry || !canRequestPlayback(a);
   if (play.disabled !== unavailable) play.disabled = unavailable;
   if (a?.offline && !unavailable) play.title = uiLanguage() === "en" ? "Offline at last scan. Retry playback." : "上次扫描时离线，点击重试播放。";
@@ -1553,9 +1559,9 @@ function updateSelection(navigation?: ArchiveNavigation) {
     musicApplication.view.layout === "array",
   );
   syncMusicCatalogView(!!navigation);
-  $("#detail-card-id").textContent =
-    `ALBUM / ${String(musicApplication.selectedIndex + 1).padStart(3, "0")}`;
-  $(".card-caption small").hidden = preferences.style.caseStyle !== "rhine";
+  writeReelText(detailCardId, `ALBUM / ${String(musicApplication.selectedIndex + 1).padStart(3, "0")}`);
+  const hideCaption = preferences.style.caseStyle !== "rhine";
+  if (captionLabel.hidden !== hideCaption) captionLabel.hidden = hideCaption;
   // prepareMenu builds the latest detail before it becomes visible.
   if (musicApplication.mode === "detail") renderDetail();
   albumPanel.setVisible(page === "music" && ready, !!panel);
@@ -4645,15 +4651,13 @@ function syncMusicCatalogView(navigating = false) {
   const location = getMusicRecordLocation(musicApplication.selectedIndex);
   const loop = view.layout === "array";
   const spatial = view.layout !== "grid";
-  if (!moving) stage.querySelectorAll<HTMLButtonElement>(".genre-stepper > button").forEach((button, index) => {
+  genreButtons.forEach((button, index) => {
     const previous = spatial ? index === 1 : index === 0;
-    button.dataset.action = previous ? "genre-prev" : "genre-next";
-    button.setAttribute("aria-label", uiLanguage() === "en" ? previous ? "Previous shelf" : "Next shelf" : previous ? "上一个货架" : "下一个货架");
-  });
-  for (const [action, disabled] of [
-    ["genre-prev", !location || shelves.length < 2 || (!loop && location.shelf === 0)],
-    ["genre-next", !location || shelves.length < 2 || (!loop && location.shelf === shelves.length - 1)],
-  ] as const) stage.querySelectorAll<HTMLButtonElement>(`[data-action="${action}"]`).forEach(button => {
+    if (!moving) {
+      button.dataset.action = previous ? "genre-prev" : "genre-next";
+      button.setAttribute("aria-label", uiLanguage() === "en" ? previous ? "Previous shelf" : "Next shelf" : previous ? "上一个货架" : "下一个货架");
+    }
+    const disabled = !location || shelves.length < 2 || (!loop && location.shelf === (previous ? 0 : shelves.length - 1));
     if (button.disabled !== disabled) button.disabled = disabled;
   });
   const single = !group || group.entryKeys.length < 2;
@@ -5491,7 +5495,12 @@ function frame(ms: number) {
     // rendering its cinematic path when the welcome screen actually releases it.
     if (!viewer?.isOpen && (!entryShot || (futureEntry?.mode !== "setup" && entryShot.time >= 21.9)) &&
       !(entryWasActive && !futureEntry?.active)) frameRendered = scene.updateForDisplay(ms / 1000, entryShot, undefined, renderQuality.maxFps);
-    if (navigation) commitArchiveLabels(navigation);
+    if (navigation) {
+      // Submit the new shelf pose before shaping a potentially long title.
+      // flush starts queued work; it never waits for the frame's fence.
+      if (frameRendered && scene.musicDisplayLayout.effective === "shelf") scene.renderer.getContext().flush();
+      commitArchiveLabels(navigation);
+    }
     if (pendingLayout && frameRendered && !viewer?.isOpen && scene.layoutHandoffReady) applyMusicView({ layout: pendingLayout });
     viewer?.update(ms / 1000);
     if (!viewer?.isOpen && !futureEntry?.active) presentation.update();

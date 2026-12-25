@@ -6,7 +6,7 @@ import { CoverAtlas } from '../src/cover-atlas.ts';
 // Use the installed Three renderer for allocation, binding, copy and mipmap
 // decisions. The command sink below needs neither a browser nor a GPU.
 function fixture(t, count = 2) {
-  const commands = [], blits = [];
+  const commands = [], blits = [], regions = [], unpack = new Map();
   const ctx = { setTransform() {}, clearRect() {}, fillRect() {}, drawImage(...args) { blits.push(args); },
     fillText() {}, beginPath() {}, arc() {}, stroke() {} };
   const canvas = { width: 1, height: 1, addEventListener() {}, removeEventListener() {} };
@@ -26,12 +26,16 @@ function fixture(t, count = 2) {
       if (id === gl.VERSION) return 'WebGL 2.0';
       if (id === gl.VIEWPORT || id === gl.SCISSOR_BOX) return [0, 0, 1, 1];
       if (id === gl.MAX_TEXTURE_SIZE) return 8192;
-      return 0;
+      return unpack.get(id) ?? 0;
     },
+    pixelStorei(id, value) { unpack.set(id, value); },
     texStorage2D(_, levels, format, width, height) { commands.push(['allocate', levels, width, height]); },
     texSubImage2D(...args) {
       const image = args.at(-1);
-      commands.push(['upload', args[2], args[3], image.width, image.height]);
+      const [w, h] = args.length === 9 ? [args[4], args[5]] : [image.width, image.height];
+      commands.push(['upload', args[2], args[3], w, h]);
+      if (h !== image.height) regions.push({ image, row: unpack.get(gl.UNPACK_SKIP_ROWS),
+        flip: unpack.get(gl.UNPACK_FLIP_Y_WEBGL), y: args[3], w, h });
     },
     generateMipmap() { commands.push(['mips']); },
   }, {
@@ -44,7 +48,7 @@ function fixture(t, count = 2) {
   const atlas = new CoverAtlas(count, 8192, 8);
   t.after(() => { atlas.dispose(); renderer.dispose(); });
   commands.length = 0;
-  return { atlas, renderer, commands, blits };
+  return { atlas, renderer, commands, blits, regions, unpack, gl };
 }
 
 test('an ARRAY burst uploads every ready tile once without copying it back out of the CPU atlas', t => {
@@ -154,4 +158,115 @@ test('a changed texture version cannot be reallocated with only level zero', t =
   atlas.advancePrediction(renderer);
   assert.deepEqual(commands[0], ['allocate', 11, 1024, 1024]);
   assert.equal(texture.generateMipmaps, true);
+});
+
+test('fast wheel selections finish only the missing rows in the first admitted frame, including recycled storage', async t => {
+  const { atlas, renderer, commands, blits, regions } = fixture(t);
+  atlas.setVisibility(true, true);
+  atlas.flushUploads(renderer);
+  for (const frames of [-1, 0, 1, 2, 3, 4]) {
+    const item = { title: `Lift ${frames}` };
+    if (frames >= 0) {
+      atlas.predict(item, () => true);
+      for (let i = 0; i <= frames; i++) atlas.advancePrediction(renderer);
+    }
+    commands.length = 0;
+    await atlas.select(item);
+    const texture = atlas.selected.material.map;
+    assert.deepEqual(commands, [], 'selection cannot bypass the submission fence');
+    regions.length = blits.length = 0;
+    atlas.flushUploads(renderer);
+    const remaining = [896, 768, 640, 512, 384, 256, 128, 0].slice(Math.max(0, frames) * 2);
+    assert.deepEqual(blits, [], 'never copy the selected canvas through an intermediate surface');
+    assert.deepEqual(regions, remaining.map(y => ({ image: texture.image, row: y, flip: true, y, w: 1024, h: 128 })));
+    assert(regions.every(r => r.image === texture.image));
+    assert.notEqual(atlas.selectedStripe, texture);
+    assert.notEqual(atlas.selectedStripe.source, texture.source);
+    assert.equal(atlas.selectedStripe.image, null);
+    assert.equal(renderer.properties.has(atlas.selectedStripe), false);
+    assert.deepEqual(commands.filter(([kind]) => kind === 'upload'),
+      remaining.map(y => ['upload', 0, y, 1024, 128]));
+    if (remaining.length) assert.deepEqual(commands.at(-1), ['mips']);
+    assert.equal(texture.generateMipmaps, true);
+    commands.length = 0;
+    renderer.initTexture(texture);
+    atlas.flushUploads(renderer);
+    assert.deepEqual(commands, [], 'all rows must already be resident before drawing');
+  }
+});
+
+test('unflipped wheel fills read the original rows after an interrupted prediction', async t => {
+  const { atlas, renderer, regions, commands } = fixture(t);
+  atlas.setVisibility(true, true);
+  atlas.selected.material.map.flipY = false;
+  atlas.flushUploads(renderer);
+  const item = { title: 'Straight rows' };
+  atlas.predict(item, () => true);
+  atlas.advancePrediction(renderer);
+  atlas.advancePrediction(renderer);
+  await atlas.select(item);
+  commands.length = 0;
+  atlas.flushUploads(renderer);
+  assert.deepEqual(regions.map(r => [r.row, r.flip, r.y]), [256, 384, 512, 640, 768, 896].map(y => [y, false, y]));
+  // r183 refreshes the version with dataReady=false before copying. Only the
+  // last region may generate another mip chain, after every row is present.
+  assert.deepEqual(commands, [['mips'], ...[256, 384, 512, 640, 768, 896]
+    .map(y => ['upload', 0, y, 1024, 128]), ['mips']]);
+  assert.equal(atlas.selectedStripe.image, null);
+});
+
+test('a throwing DOM upload restores unpack offsets, drops the borrowed canvas and retries the entire print', async t => {
+  const { atlas, renderer, commands, gl, unpack } = fixture(t);
+  atlas.setVisibility(true, true);
+  atlas.flushUploads(renderer);
+  await atlas.select({ title: 'DOM upload failure' });
+  const texture = atlas.selected.material.map;
+  const transfer = gl.texSubImage2D;
+  let skip;
+  gl.texSubImage2D = () => { skip = unpack.get(gl.UNPACK_SKIP_ROWS); throw new Error('source unavailable'); };
+  atlas.flushUploads(renderer);
+  gl.texSubImage2D = transfer;
+  assert.equal(skip, 896);
+  for (const key of [gl.UNPACK_ROW_LENGTH, gl.UNPACK_IMAGE_HEIGHT, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_IMAGES])
+    assert.equal(unpack.get(key), 0);
+  assert.equal(atlas.selectedStripe.image, null);
+  assert.equal(texture.generateMipmaps, true);
+  commands.length = 0;
+  renderer.initTexture(texture);
+  assert.deepEqual(commands, [['upload', 0, 0, 1024, 1024], ['mips']]);
+});
+
+test('context or sampler changes, cache clear, diagnostic fallback and copy errors all retain a full first draw', async t => {
+  const { atlas, renderer, commands } = fixture(t);
+  atlas.setVisibility(true, true);
+  atlas.flushUploads(renderer);
+  for (const reason of ['storage', 'sampler', 'clear', 'error', 'registered proxy', 'disabled']) {
+    const item = { title: reason };
+    atlas.predict(item, () => true);
+    atlas.advancePrediction(renderer);
+    atlas.advancePrediction(renderer);
+    await atlas.select(item);
+    const texture = atlas.selected.material.map;
+    const copy = renderer.copyTextureToTexture.bind(renderer);
+    if (reason === 'storage') renderer.properties.remove(texture);
+    if (reason === 'sampler') { texture.anisotropy = 2; texture.needsUpdate = true; }
+    if (reason === 'clear') atlas.clearPreparedSelections();
+    if (reason === 'registered proxy') renderer.properties.get(atlas.selectedStripe);
+    if (reason === 'disabled') atlas.streamSelected = false;
+    let writes = 0;
+    if (reason === 'error') renderer.copyTextureToTexture = (...args) => {
+      if (writes++) throw Error('interrupted wheel transfer');
+      copy(...args);
+    };
+    commands.length = 0;
+    atlas.flushUploads(renderer);
+    assert.equal(writes, reason === 'error' ? 2 : 0);
+    assert.equal(texture.generateMipmaps, true);
+    assert.equal(texture.source.dataReady, true);
+    assert.equal(atlas.selectedStripe.image, null);
+    if (reason === 'registered proxy') renderer.properties.remove(atlas.selectedStripe);
+    renderer.initTexture(texture);
+    assert.deepEqual(commands.slice(-2), [['upload', 0, 0, 1024, 1024], ['mips']], reason);
+    renderer.copyTextureToTexture = copy;
+  }
 });

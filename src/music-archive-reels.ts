@@ -21,7 +21,7 @@ function createFrame() {
     const batch = [...pending];
     pending.clear();
     const commits = batch.map(read => read());
-    for (const commit of commits) commit?.();
+    TitleTrack.commit(commits);
   };
   return {
     flush,

@@ -51,6 +51,37 @@ test('paper, insert and shell share logical row styles but retain distinct packe
   batch.dispose();rows.dispose();
 });
 
+test('one shelf subset never becomes the shared packed order, even if drawn first or aborted', () => {
+  const list = new MusicInstanceDrawList(), rows = new MusicArrayAppearance(new T.Color());
+  const meshes = Array.from({length:3}, () => new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), 5));
+  new MusicInstanceTransforms().bind(meshes);
+  const colors = rows.bindShellRows(meshes), [label,back,edge] = meshes;
+  for (let i=0;i<5;i++) {
+    rows.write(back,i,i/4,1-i/4);
+    back.setMatrixAt(i,new T.Matrix4().makeTranslation(i*10,0,0));
+  }
+  for (const m of meshes) rows.finish(m,false,true);
+  assert(rows.shelfWrapper(label.material));
+  assert(!rows.matrixWrapper(label.material,true));
+  const original = back.instanceMatrix;
+  for (const order of [meshes,[back,label,edge]]) {
+    assert.throws(()=>list.render(order,[4,3,1],()=>{
+      assert.equal(back.instanceMatrix,edge.instanceMatrix);
+      assert.equal(back.instanceColor,edge.instanceColor);
+      assert.equal(back.instanceMatrix.array[12],40);
+      assert.equal(back.instanceColor.getX(0),2);
+      assert.equal(label.count,2);
+      assert.equal(label.instanceMatrix.array[12],30);
+      assert.equal(label.instanceColor.getX(0),1.75);
+      throw Error('draw aborted');
+    },undefined,{mesh:label,slots:[3,1]}),/draw aborted/);
+    for(const m of meshes){assert.equal(m.count,5);assert.equal(m.instanceMatrix,original);assert.equal(m.instanceColor,colors)}
+  }
+  label.material.onBeforeCompile=()=>{};
+  assert(!rows.shelfWrapper(label.material));
+  list.dispose();rows.dispose();
+});
+
 test('viewport is published on resize, independent of skipped frames and DOM layout', () => {
   const size = new MusicFrameViewport();
   const host = { get clientWidth() { throw Error('unexpected reflow'); } };
