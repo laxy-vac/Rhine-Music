@@ -2,9 +2,9 @@ import { trUi, ui, uiLanguage } from "./i18n.ts";
 import { sourceKindOf } from "./music-source.mjs";
 import type { MusicTrack } from "./music-types";
 import { normalizeSony, sonyEnabled, prepareSonyAudio, type SonySettings, type SonyProcessing, type SonyExecution } from "./sony-audio.ts";
-import { NativeAudio, normalizeOutput, isDsd, directDsd, hasSpectrumDemand, subscribeSpectrumDemand, type NativeStatus, type OutputSettings, type SongAudio, type NativePlaybackSession, type NativeOutputSnapshot, type SpectrumSnapshot } from "./native-audio.ts";
+import { NativeAudio, normalizeOutput, isDsd, directDsd, discardNativeSession, hasSpectrumDemand, subscribeSpectrumDemand, type NativeStatus, type OutputSettings, type SongAudio, type NativePlaybackSession, type NativeOutputSnapshot, type SpectrumSnapshot } from "./native-audio.ts";
 import { normalizeProcessing, type ProcessingSettings } from "./audio-processing-model.mjs";
-import { deviceLost, pinnedOutput, readOutputDevices, resolveOutput, windowsOutput } from './output-routing.ts';
+import { deviceLost, driverReset, OutputDeviceProbe, pinnedOutput, protectedDefault, renderCallbackFailed, resolveOutput, windowsOutput } from './output-routing.ts';
 import { normalizeTrackPlaybackOrder, orderPlaybackTracks, nextPlaybackTrackIndex, previousPlaybackTrackIndex, playbackListId, type AlbumPlaybackOrder, type PlaybackQueueScope, type PlaybackList } from "./music-playback-order.ts";
 export type { AlbumPlaybackOrder, PlaybackQueueScope } from "./music-playback-order.ts";
 
@@ -87,9 +87,13 @@ export class MusicPlayer {
   private transport: Transport = "idle";
   private operation = 0;
   private preferredOutput: OutputSettings;
-  private deviceRevision = 0;
-  private devices?: NativeStatus;
-  private checkingOutput?: Promise<NativeStatus>;
+  private readonly deviceProbe = new OutputDeviceProbe();
+  private preflight?: number;
+  private asioRetryAt = 0;
+  private lastAsioReset = -Infinity;
+  private interrupted?: { operation: number; until: number; position: number; endpoint?: string };
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private stalledSince?: number;
   private nativePauseWait?: { audio: NativeAudio; operation: number; task: Promise<void> };
   private bgmOperation = 0;
   private bgmTarget = 0;
@@ -461,8 +465,13 @@ export class MusicPlayer {
     const track=queue[index],output=normalizeOutput(session.settings);
     // A frontend reload may adopt an already running fallback. The session
     // describes the live sink; it must not replace a saved USB preference.
-    this.value.outputFallback = pinnedOutput(this.preferredOutput) && output.backend === 'wasapi' && output.wasapiDevice === 'default';
-    if (!this.value.outputFallback) this.preferredOutput = { ...output, asioDriverName: this.preferredOutput.asioDriverName };
+    this.value.outputFallback = (pinnedOutput(this.preferredOutput) || protectedDefault(this.preferredOutput)) &&
+      output.backend === 'wasapi' && output.wasapiDevice === 'default' && !protectedDefault(output);
+    if (!this.value.outputFallback) {
+      if (output.backend === 'asio') output.asioDriverName ??= this.preferredOutput.asioDriverName;
+      if (protectedDefault(output)) output.wasapiDefaultId ??= session.state.deviceId;
+      this.preferredOutput = output;
+    }
     ++this.operation;this.value.queue=queue;this.value.currentIndex=index;this.value.currentTrack=track;
     this.value.outputSettings=output;this.value.backend=output.backend;this.value.sonySettings=normalizeSony(session.sonySettings);
     this.value.sonyProcessing=session.sonyProcessing;this.value.volumeLocked=directDsd(track,output);
@@ -472,10 +481,12 @@ export class MusicPlayer {
     this.transport=session.state.ended?'idle':this.value.playing?'playing':'paused';
     this.songSonyStartPosition=session.state.sourceStart??0;
     if (session.state.deviceReleased && session.state.error && (deviceLost(session.state.error, output.backend) ||
-        session.state.error === 'WASAPI PCM render callback failed')) {
+        renderCallbackFailed(session.state.error) || driverReset(session.state.error))) {
       this.transport = 'paused';
       this.value.loading = this.value.playing = false;
-      if (pinnedOutput(output) && deviceLost(session.state.error, output.backend)) this.useOutput(windowsOutput(this.preferredOutput), true);
+      if ((pinnedOutput(output) || protectedDefault(output)) && deviceLost(session.state.error, output.backend)) this.useWindowsFallback();
+      // No adapter will take ownership of this released session or its lease.
+      void discardNativeSession(session.session).catch(() => {});
     } else this.createSong(track,session.sonyJobId?`/api/sony/audio/${session.sonyJobId}`:trackSource(track),session.state.sourceStart??0,session);
     if(rebuildQueue)this.cancelQueuedNativeTracks();
     else this.preloadTargetId=queue[this.nextPlaybackIndex(true)]?.id;
@@ -502,6 +513,8 @@ export class MusicPlayer {
     // One operation owns both the native transition and its serial fallback.
     // Neither a delayed rejection nor a delayed clear may start a new operation.
     const request = ++this.operation;
+    this.interrupted = undefined;
+    clearTimeout(this.retryTimer);
     this.value.transitionNote = undefined;
     if (tracks) this.originalQueue = [...sourceQueue];
     if (tracks || this.manualTransition || this.queuedSignature) this.cancelQueuedNativeTracks();
@@ -558,12 +571,26 @@ export class MusicPlayer {
 
     // Check before choosing the DSD/Sony path, including resume after a pause
     // released the native handle. Newer transport intents own their own route.
-    if (!routeChecked && pinnedOutput(this.preferredOutput)) {
-      const status = await this.readDevices(undefined, true);
+    if (!routeChecked && (pinnedOutput(this.preferredOutput) || protectedDefault(this.preferredOutput)) &&
+        performance.now() >= this.asioRetryAt) {
+      this.preflight = request;
+      // A supplied device notification can supersede the in-flight scan
+      // without superseding this playback request.
+      const status = (await this.deviceProbe.read()) ?? this.outputDevices;
+      if (this.preflight === request) this.preflight = undefined;
       if (this.disposed || request !== this.operation) return;
+      if (!status) return;
+      if (!this.value.outputFallback && !status.available && this.preferredOutput.backend === 'asio' && !this.preferredOutput.asioDriverName) {
+        this.fail(status.error || trUi('无法读取输出设备，请刷新设备列表。'));
+        return;
+      }
       if (this.resolveDevices(status, false)) {
         if (resume) restore = { position: this.pendingSeek ?? this.value.currentTime, paused: !!restore?.paused };
         resume = undefined;
+      }
+      if (protectedDefault(this.value.outputSettings) && !this.value.outputSettings.wasapiDefaultId) {
+        this.fail(status.wasapiError || status.error || trUi('无法读取输出设备，请刷新设备列表。'));
+        return;
       }
       this.emit();
       if (this.disposed || request !== this.operation) return;
@@ -780,6 +807,8 @@ export class MusicPlayer {
   stop(): void {
     if (this.disposed) return;
     ++this.operation;
+    this.interrupted = undefined;
+    clearTimeout(this.retryTimer);
     this.nativePauseWait = undefined;
     this.sonyAbort?.abort();
     this.transport = "idle";
@@ -819,23 +848,37 @@ export class MusicPlayer {
     this.value.sonyExecution = { streaming: execution.streaming !== false, parallel: execution.parallel !== false };
     this.emit();
   }
-  get outputDevices() { return this.devices; }
+  get outputDevices() { return this.deviceProbe.current; }
   get preferredOutputSettings() { return { ...this.preferredOutput }; }
-  private get preferredDeviceReturned() {
-    return this.value.outputFallback && this.devices && resolveOutput(this.preferredOutput, this.devices)?.fallback === false;
+  get checkingInterruptedOutput() {
+    return this.interrupted?.operation === this.operation && performance.now() < this.interrupted.until;
   }
 
-  private async readDevices(supplied?: NativeStatus, forPlayback = false) {
-    // A settings/focus refresh must not invalidate a concurrent playback check.
-    if (!forPlayback && !supplied && this.checkingOutput) return;
-    const revision = ++this.deviceRevision;
-    const request = supplied ? Promise.resolve(supplied) : readOutputDevices();
-    if (forPlayback) this.checkingOutput = request;
-    const status = await request;
-    if (this.checkingOutput === request) this.checkingOutput = undefined;
-    if (this.disposed || revision !== this.deviceRevision) return;
-    this.devices = status;
-    return status;
+  /** Fence a pending playback check immediately, before UI hotplug debounce. */
+  outputDeviceChanged() {
+    this.asioRetryAt = 0;
+    return this.deviceProbe.invalidate();
+  }
+
+  /** Interface cues use the same sink, but must never restart a music session. */
+  reportInterfaceDeviceLoss(message: string) {
+    const output = this.value.outputSettings;
+    if (this.disposed || this.expectsSong() || this.value.outputFallback ||
+        !pinnedOutput(output) || !deviceLost(message, output.backend)) return false;
+    this.useWindowsFallback();
+    void this.reopenOutput();
+    return true;
+  }
+  private get preferredDeviceReturned() {
+    return this.value.outputFallback && !this.asioRetryAt && this.outputDevices &&
+      resolveOutput(this.preferredOutput, this.outputDevices)?.fallback === false;
+  }
+
+  private useWindowsFallback() {
+    // ASIO enumerates installed drivers even when the USB hardware is absent.
+    // A real device notification or explicit selection can retry immediately.
+    if (this.preferredOutput.backend === 'asio') this.asioRetryAt = performance.now() + 300_000;
+    this.useOutput(windowsOutput(this.preferredOutput), true);
   }
 
   private useOutput(output: OutputSettings, fallback: boolean) {
@@ -846,56 +889,91 @@ export class MusicPlayer {
     this.songSettingsKey = '';
   }
 
-  private resolveDevices(status: NativeStatus | undefined, background: boolean) {
+  private resolveDevices(status: NativeStatus | undefined, background: boolean, failedEndpoint?: string) {
     if (!status?.available || this.preferredOutput.backend === 'browser') return false;
     const result = resolveOutput(this.preferredOutput, status);
     if (!result) return false;
     this.preferredOutput = result.preferred;
+    if (result.fallback || (!background && performance.now() >= this.asioRetryAt)) this.asioRetryAt = 0;
+    if (this.asioRetryAt) result.fallback = true;
     const current = this.value.outputSettings;
     // Reconnecting a DAC should not redirect an audible song mid-phrase.
     // If Windows itself lost the live default, reopen the sentinel instead.
     const opened = this.song instanceof NativeAudio ? this.song.outputStatus : undefined;
-    const lostDefault = current.backend === 'wasapi' && current.wasapiDevice === 'default' &&
-      opened?.deviceId && !opened.deviceReleased && status.wasapiAvailable && status.wasapiDevices?.some(d => d.isDefault) &&
-      !status.wasapiDevices.some(d => d.id === opened.deviceId);
-    if (background && this.expectsSong() && this.value.outputFallback && !lostDefault) {
+    const endpoint = failedEndpoint ?? (!opened?.deviceReleased ? opened?.deviceId : undefined);
+    const lostDefault = current.backend === 'wasapi' && current.wasapiDevice === 'default' && endpoint &&
+      !status.wasapiError && status.wasapiAvailable && status.wasapiDevices?.some(d => d.isDefault) &&
+      !status.wasapiDevices.some(d => d.id === endpoint);
+    if (background && this.expectsSong() && !lostDefault && this.value.outputFallback) {
       // Drop only an automatic preload. A committed crossfade or explicit skip
       // belongs to the current stream; do not cut it off on reconnect.
       if (!result.fallback && !this.manualTransition && this.queuedSignature) this.cancelQueuedNativeTracks();
       return false;
     }
+    if (background && this.expectsSong() && protectedDefault(current) && endpoint && !lostDefault && !failedEndpoint) return false;
     const next = result.fallback ? windowsOutput(result.preferred) : result.preferred;
     if (!lostDefault && result.fallback === this.value.outputFallback && next.backend === current.backend &&
-        next.device === current.device && next.wasapiDevice === current.wasapiDevice) return false;
+        next.device === current.device && next.wasapiDevice === current.wasapiDevice &&
+        next.wasapiDefaultId === current.wasapiDefaultId && next.asioDriverName === current.asioDriverName) return false;
     this.useOutput(next, result.fallback);
     return true;
   }
 
   /** Non-destructive enumeration. Unlike /refresh, this never stops a healthy stream. */
-  async refreshOutputDevices(supplied?: NativeStatus) {
+  async refreshOutputDevices(supplied?: NativeStatus, changed = true) {
+    if (this.disposed) return;
+    if (changed) this.asioRetryAt = 0;
     const operation = this.operation;
-    const status = await this.readDevices(supplied);
-    if (!status || this.disposed || this.operation !== operation || this.devices !== status) return;
-    if (this.resolveDevices(status, true)) await this.reopenOutput();
+    const status = await this.deviceProbe.read(changed, supplied);
+    if (!status || this.disposed || this.operation !== operation || this.outputDevices !== status) return;
+    // The awaiting play resolves this same snapshot before preparing its source.
+    if (this.preflight === operation) return status;
+    const retry = this.checkingInterruptedOutput ? this.interrupted : undefined;
+    // A reconnected preference alone isn't proof that a callback failed
+    // because the currently audible Windows endpoint went away.
+    if (retry && (!retry.endpoint || !status.available || status.wasapiError || !status.wasapiAvailable ||
+        !status.wasapiDevices?.some(d => d.isDefault) || status.wasapiDevices.some(d => d.id === retry.endpoint))) return status;
+    if (this.resolveDevices(status, true, retry?.endpoint)) {
+      if (retry && this.value.currentTrack && this.transport === 'error') {
+        await this.playOnOutput(this.value.currentTrack.id, undefined, { position: retry.position, paused: false }, true);
+      } else await this.reopenOutput();
+    }
     return status;
   }
 
   private async handleOutputError(audio: NativeAudio, message: string) {
+    if (this.disposed || this.song !== audio) return;
     const output = this.value.outputSettings;
-    if (!this.value.outputFallback && pinnedOutput(output) && deviceLost(message, output.backend)) {
+    const operation = this.operation;
+    const endpoint = audio.outputStatus?.deviceId;
+    this.value.currentTime = this.pendingSeek ?? seconds(audio.currentTime);
+    if (!this.value.outputFallback && (pinnedOutput(output) || protectedDefault(output)) && deviceLost(message, output.backend)) {
       // The DAC may disappear after enumeration, or its ASIO driver can
       // remain installed without the hardware. Only retry once per open.
-      this.useOutput(windowsOutput(this.preferredOutput), true);
+      this.useWindowsFallback();
       return this.reopenOutput();
     }
-    if (output.backend === 'wasapi' && (message === 'WASAPI PCM render callback failed' ||
-        (audio.outputStatus?.deviceId && deviceLost(message, output.backend)))) {
-      // The realtime callback does not include HRESULT. Require a fresh
-      // endpoint list to distinguish an unplug from an unrelated failure.
-      const operation = this.operation;
-      const status = await this.readDevices(undefined, true);
+    const reset = output.backend === 'asio' && driverReset(message);
+    const callback = output.backend === 'wasapi' && (renderCallbackFailed(message) || (endpoint && deviceLost(message, output.backend)));
+    if (reset || callback) {
+      const status = await this.deviceProbe.read(true);
       if (this.disposed || this.operation !== operation || this.song !== audio) return;
-      if (this.resolveDevices(status, true)) return this.reopenOutput();
+      if (this.resolveDevices(status, true, endpoint)) return this.reopenOutput();
+      // A sample-rate/reset notification is not evidence of a missing DAC.
+      if (reset && status?.available && performance.now() - this.lastAsioReset > 5000) {
+        this.lastAsioReset = performance.now();
+        return this.reopenOutput();
+      }
+      if (callback && this.expectsSong() && !this.manualTransition && (endpoint || pinnedOutput(output))) {
+        // Windows may report the callback failure before its endpoint removal.
+        // Only a short-lived, confirmed removal can resume this exact intent.
+        this.interrupted = { operation: operation + 1, until: performance.now() + 1500, position: this.value.currentTime,
+          endpoint: endpoint ?? output.wasapiDevice };
+        clearTimeout(this.retryTimer);
+        this.retryTimer = setTimeout(() => {
+          if (this.checkingInterruptedOutput) void this.refreshOutputDevices(undefined, false);
+        }, 220);
+      }
     }
     this.fail(message);
   }
@@ -924,13 +1002,26 @@ export class MusicPlayer {
   async setOutputSettings(settings: OutputSettings): Promise<void> {
     ++this.processingOperation;
     const next=normalizeOutput(settings);if(this.disposed||(!this.value.outputFallback && JSON.stringify(next)===JSON.stringify(this.value.outputSettings)))return;
-    ++this.deviceRevision;
-    this.checkingOutput = undefined;
+    this.deviceProbe.reset();
+    this.interrupted = undefined;
+    clearTimeout(this.retryTimer);
+    this.asioRetryAt = 0;
+    this.lastAsioReset = -Infinity;
     this.preferredOutput = next;
+    if (this.value.outputFallback && JSON.stringify(next) === JSON.stringify(this.value.outputSettings)) {
+      // Making the already audible shared route permanent needs no re-open.
+      this.value.outputFallback = false;
+      this.emit();
+      return;
+    }
     const track=this.value.currentTrack,restore={position:this.pendingSeek??this.value.currentTime,paused:this.pausedForRestore()};
+    // Detach the old stream before publishing a different sink. A late error
+    // from that stream must not reroute the new selection of the same track.
+    this.releaseSong();
     this.useOutput(next, false);
     this.value.sonyProcessing={state:'off',progress:0};this.emit();void this.reconcileBgm();
     if(track&&this.transport!=='idle')await this.play(track.id,undefined,restore);
+    else if (pinnedOutput(next) || protectedDefault(next)) await this.refreshOutputDevices(undefined, false);
   }
 
   async setProcessingSettings(settings: ProcessingSettings): Promise<void> {
@@ -956,6 +1047,10 @@ export class MusicPlayer {
       catch(error){
         if(operation===this.processingOperation){
           const message=(error as Error).message;
+          if (deviceLost(message, this.value.backend) || driverReset(message) || renderCallbackFailed(message)) {
+            await this.handleOutputError(audio, message);
+            return;
+          }
           if(/transition|effects.*progress|effects.*active|processor.*update/i.test(message)){
             this.processingRetryable=true;this.value.processingPending=true;this.emit();return;
           }
@@ -1071,6 +1166,8 @@ export class MusicPlayer {
     this.unsubscribeSpectrumDemand();
     if (this.disposed) return;
     this.disposed = true;
+    clearTimeout(this.retryTimer);
+    this.deviceProbe.reset();
     ++this.operation;
     this.sonyAbort?.abort();
     ++this.bgmOperation;
@@ -1136,6 +1233,17 @@ export class MusicPlayer {
     });
     audio.addEventListener("timeupdate", () => {
       if (!active() || this.pendingSeek !== null) return;
+      if (audio instanceof NativeAudio && this.transport === 'playing' && !this.value.loading &&
+          !audio.paused && !audio.ended && audio.currentTime === this.value.currentTime && this.value.backend === 'wasapi') {
+        // Some drivers stop signalling without delivering an HRESULT or a
+        // devicechange. A stalled cursor warrants a check, never a blind swap.
+        const now = performance.now();
+        this.stalledSince ??= now;
+        if (now - this.stalledSince > 2000) {
+          this.stalledSince = now + 8000;
+          void this.refreshOutputDevices(undefined, false);
+        }
+      } else this.stalledSince = undefined;
       this.value.currentTime = seconds(audio.currentTime);
       if (audio instanceof NativeAudio) {
         if (seconds(audio.duration)) this.value.duration = audio.duration;
@@ -1239,6 +1347,7 @@ export class MusicPlayer {
   }
 
   private releaseSong(alreadyPaused = false): void {
+    this.stalledSince = undefined;
     this.queuedSignature="";
     this.manualTransition=undefined;
     ++this.processingOperation;

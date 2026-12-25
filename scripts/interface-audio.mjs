@@ -91,17 +91,21 @@ export class InterfaceAudio {
   }
   configure(value) {
     identity(value, ['design','enabled','musicBusy','output'])
-    object(value.output, ['backend','device','channel','wasapiDevice'])
+    object(value.output, ['backend','device','channel','wasapiDevice','asioDriverName'])
     const output = value.output
+    const name = output.asioDriverName
+    if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 1024 || /[\r\n\0]/.test(name))) throw fail('无效的 ASIO 驱动名称')
     if (!['rhine','archive'].includes(value.design) || typeof value.enabled !== 'boolean' || typeof value.musicBusy !== 'boolean' || !['browser','wasapi','asio'].includes(output.backend) || !Number.isInteger(output.device) || output.device < -1 || output.device > 255 || !Number.isInteger(output.channel) || output.channel < 0 || output.channel > 255 || typeof output.wasapiDevice !== 'string' || output.wasapiDevice.length > 2048 || /[\r\n\0]/.test(output.wasapiDevice)) throw fail('界面音效设置无效。')
     const previous = this.config
     if (this.closed || previous && (value.clientStartedAt < previous.clientStartedAt || value.clientStartedAt === previous.clientStartedAt && (value.clientId !== previous.clientId || value.revision <= previous.revision))) return { stale: true }
     this.config = structuredClone(value)
     this.sequence = 0
     this.generation++
+    this.lastError = undefined
     this.invalidatePump(true)
-    // Configuration takes effect synchronously, including an open already in flight.
-    void this.enqueue(() => this.stopVoice()).catch(error => { this.lastError = error })
+    // Drain the previous route before the next cue, but its stop failure is
+    // not evidence that the newly selected device is unavailable.
+    void this.enqueue(() => this.stopVoice()).catch(() => {})
     return { enabled: this.eligible() === true }
   }
   play(value) {
@@ -134,11 +138,16 @@ export class InterfaceAudio {
         return { acknowledgement: stream.playPromise, generation, request: value }
       } catch (error) {
         if (this.voice?.generation === generation) await this.stopVoice().catch(() => {})
+        if (!current()) return { played: false, reason: 'stale' }
         throw error
       } finally {
         this.pendingCueCount = Math.max(0, this.pendingCueCount - 1)
       }
-    }).then(result => this.settlePlayResult(result))
+    }).then(result => this.settlePlayResult(result)).catch(error => {
+      // A play ACK may settle outside the serialized mixer tail.
+      if (!this.matches(value)) return { played: false, reason: 'stale' }
+      throw error
+    })
   }
 
   invalidatePump(discardDeferred = false) {
@@ -232,6 +241,8 @@ export class InterfaceAudio {
       openAttempted: false, opened: false, file: undefined, fileIdentity: undefined, writer: undefined,
     }
     this.voice = stream
+    const current = () => this.voice === stream && !stream.cancelled && generation === this.generation && this.matches(request) && this.eligible()
+    const checkIntent = () => { if (!current()) throw fail('界面音效请求已失效。') }
     try {
       await fs.mkdir(this.cacheDir, { recursive: true })
       const [root, directory] = await Promise.all([fs.realpath(this.dataDir), fs.realpath(this.cacheDir)])
@@ -243,11 +254,11 @@ export class InterfaceAudio {
       const initial = Buffer.alloc(INITIAL_BUFFER_FRAMES * FLOAT_FRAME_BYTES)
       await this.writeAt(stream, initial, 44)
       stream.writeFrames = INITIAL_BUFFER_FRAMES
-      if (generation !== this.generation || stream.cancelled || !this.matches(request) || !this.eligible()) {
-        await this.stopVoice()
-        return undefined
-      }
+      checkIntent()
       const output = this.config.output
+      // Verify once per native stream, not for each mixed cue or status poll.
+      const checkOpen = output.backend === 'asio' ? await this.native.verifyAsioSlot(output, checkIntent) : checkIntent
+      checkOpen()
       stream.openAttempted = true
       await this.native.command({
         cmd: 'open', session: stream.session, file: stream.file, growingBytes: STREAM_BYTES,
@@ -255,29 +266,25 @@ export class InterfaceAudio {
         wasapiDevice: output.wasapiDevice || 'default', wasapiMode: 'shared',
         processing: structuredClone(PROCESSING), volume: 1, position: 0,
         sourceFormat: { sampleRate: SAMPLE_RATE, bitsPerSample: 32, codec: 'IEEE_FLOAT', lossless: true },
-      })
+      }, checkOpen)
       stream.opened = true
-      if (generation !== this.generation || stream.cancelled || !this.matches(request) || !this.eligible()) {
-        await this.stopVoice()
-        return undefined
-      }
+      checkIntent()
       stream.startedAt = performance.now()
       stream.lastStatusAt = stream.startedAt
       stream.playPromise = Promise.resolve()
-        .then(() => this.native.command({ cmd: 'play', session: stream.session }))
+        .then(() => this.native.command({ cmd: 'play', session: stream.session }, checkOpen))
         .catch(error => {
-          if (this.voice === stream && !stream.cancelled) {
-            this.lastError = error
-            this.generation++
-            this.invalidatePump(true)
-            void this.enqueue(() => this.stopVoice()).catch(() => {})
-          }
+          if (!current()) return
+          // The play caller gets this error directly; do not replay it on the
+          // next cue as a second failure of the same device.
+          this.failStream(stream)
           throw error
         })
       stream.playPromise.catch(() => {})
       return stream
     } catch (error) {
-      if (this.voice === stream) await this.stopVoice().catch(() => {})
+      await this.stopVoice(stream).catch(() => {})
+      if (generation !== this.generation || !this.matches(request) || !this.eligible()) return undefined
       throw error
     }
   }
@@ -306,15 +313,20 @@ export class InterfaceAudio {
 
   schedulePump(delay = PUMP_INTERVAL_MS) {
     if (this.timer || !this.voice || this.voice.cancelled) return
+    const stream = this.voice
     this.timer = setTimeout(() => {
       this.timer = undefined
-      void this.enqueue(() => this.pump()).catch(error => {
-        this.lastError = error
-        this.invalidatePump(true)
-        void this.enqueue(() => this.stopVoice()).catch(() => {})
-      })
+      void this.enqueue(() => this.voice === stream && this.pump()).catch(error => this.failStream(stream, error))
     }, delay)
     this.timer.unref?.()
+  }
+
+  failStream(stream, error) {
+    if (stream.generation !== this.generation || (this.voice && this.voice !== stream) || !this.eligible()) return
+    this.lastError = error
+    this.generation++
+    this.invalidatePump(true)
+    void this.enqueue(() => this.stopVoice(stream)).catch(() => {})
   }
 
   pollStatus(stream, now) {
@@ -324,18 +336,11 @@ export class InterfaceAudio {
     void Promise.resolve().then(() => this.native.command({ cmd: 'status', session: stream.session })).then(status => {
       stream.statusPending = false
       if (this.voice !== stream || stream.cancelled || stream.generation !== this.generation) return
-      void this.enqueue(() => this.handleStatus(stream, status)).catch(error => {
-        this.lastError = error
-        this.invalidatePump(true)
-        void this.enqueue(() => this.stopVoice()).catch(() => {})
-      })
+      void this.enqueue(() => this.handleStatus(stream, status)).catch(error => this.failStream(stream, error))
     }, error => {
       stream.statusPending = false
       if (this.voice !== stream || stream.cancelled || stream.generation !== this.generation) return
-      this.lastError = error
-      this.generation++
-      this.invalidatePump(true)
-      void this.enqueue(() => this.stopVoice()).catch(() => {})
+      this.failStream(stream, error)
     })
   }
 
@@ -390,11 +395,10 @@ export class InterfaceAudio {
     if (this.voice === stream) this.schedulePump(PUMP_INTERVAL_MS)
   }
 
-  async stopVoice() {
+  async stopVoice(stream = this.voice) {
+    if (!stream || this.voice !== stream) return
     this.invalidatePump()
-    const stream = this.voice
     this.voice = undefined
-    if (!stream) return
     let stopError
     let stopped = !stream.opened
     if (stream.openAttempted) {
@@ -417,12 +421,15 @@ export class InterfaceAudio {
     sequence(value)
     if (!this.matches(value) || value.sequence <= this.sequence) return Promise.resolve({ stale: true })
     this.sequence = value.sequence
-    return this.cancel().then(() => ({ stopped: true }))
+    return this.cancel().then(() => this.matches(value) ? { stopped: true } : { stale: true })
   }
   cancel() {
-    this.generation++
+    const generation = ++this.generation
+    this.lastError = undefined
     this.invalidatePump(true)
-    return this.enqueue(() => this.stopVoice())
+    return this.enqueue(() => this.stopVoice()).catch(error => {
+      if (generation === this.generation) throw error
+    })
   }
   async close() { this.closed = true; await this.cancel() }
   async cache(wav) {

@@ -4,7 +4,7 @@ import type { SonySettings, SonyProcessing } from './sony-audio';
 import { normalizeProcessing, type ProcessingSettings } from './audio-processing-model.mjs';
 const frontendId=crypto.randomUUID();
 let startSequence=0;
-export interface OutputSettings { backend: 'browser'|'wasapi'|'asio'; device: number; asioDriverName?: string; channel: number; dsdMode: 'pcm'|'native'|'dop'; wasapiDevice: string; wasapiMode: 'shared'|'exclusive'; wasapiDsdMode: 'pcm'|'dop'; processing: ProcessingSettings }
+export interface OutputSettings { backend: 'browser'|'wasapi'|'asio'; device: number; asioDriverName?: string; channel: number; dsdMode: 'pcm'|'native'|'dop'; wasapiDevice: string; wasapiDefaultId?: string; wasapiMode: 'shared'|'exclusive'; wasapiDsdMode: 'pcm'|'dop'; processing: ProcessingSettings }
 export interface NativeStatus { available: boolean; devices: { id: number; name: string }[]; wasapiAvailable?: boolean; wasapiDevices?: {id: string; name: string; isDefault: boolean}[]; wasapiError?: string; error?: string }
 export const outputDefault: OutputSettings = { backend:'browser', device:-1, channel:0, dsdMode:'pcm', wasapiDevice:'default', wasapiMode:'shared', wasapiDsdMode:'pcm', processing: normalizeProcessing(undefined) };
 export function normalizeOutput(value?: Partial<OutputSettings>): OutputSettings {
@@ -14,6 +14,7 @@ export function normalizeOutput(value?: Partial<OutputSettings>): OutputSettings
    channel:Number.isInteger(value?.channel)&&value!.channel!>=0&&value!.channel!<=255?value!.channel!:0,
    dsdMode:['pcm','native','dop'].includes(value?.dsdMode??'')?value!.dsdMode!:'pcm',
    wasapiDevice:typeof value?.wasapiDevice==='string'&&value.wasapiDevice.length>0&&value.wasapiDevice.length<=2048&&!/[\0\r\n]/u.test(value.wasapiDevice)?value.wasapiDevice:'default',
+   ...(typeof value?.wasapiDefaultId==='string' && value.wasapiDefaultId!=='default' && value.wasapiDefaultId.length>0 && value.wasapiDefaultId.length<=2048 && !/[\0\r\n]/.test(value.wasapiDefaultId) ? {wasapiDefaultId:value.wasapiDefaultId} : {}),
    wasapiMode:value?.wasapiMode==='exclusive'?'exclusive':'shared',
    wasapiDsdMode:value?.wasapiDsdMode==='dop'?'dop':'pcm', processing:normalizeProcessing(value?.processing)};
 }
@@ -216,7 +217,16 @@ export class NativeAudio extends EventTarget implements SongAudio {
     return post('/api/native/control',{session:this.session,action,...(invalidate?{queueRevision}:{}),...(action==='status'?{spectrum:this.spectrumDemand}:{}),...extra},this.abort.signal);
   });this.tail=task;return task;
  }
- private accept(value: NativeState){if(this.disposed)return;if(value.stale)throw new Error(trUi('音频输出会话已结束，请重新播放。'));if(value.error)throw new Error(value.error);if(Number.isFinite(value.duration))this.duration=value.duration!;if(Number.isFinite(value.position))this.position=value.position!;if(Number.isFinite(value.sourceStart))this.sourceStartTime=value.sourceStart!;if(value.sonyProcessing)this.sonyProcessing=value.sonyProcessing;
+ private accept(value: NativeState){
+  if(this.disposed)return;
+  if(value.stale)throw new Error(trUi('音频输出会话已结束，请重新播放。'));
+  // The last foreground snapshot can report a handoff and a lost endpoint
+  // together. Consume its cursor before notifying the transport of the fault.
+  if(value.error && value.trackId && !this.knownTracks.has(value.trackId))throw new Error(value.error);
+  if(Number.isFinite(value.duration))this.duration=value.duration!;
+  if(Number.isFinite(value.position))this.position=value.position!;
+  if(Number.isFinite(value.sourceStart))this.sourceStartTime=value.sourceStart!;
+  if(value.sonyProcessing)this.sonyProcessing=value.sonyProcessing;
   if(value.backend||value.mode||Number.isFinite(value.sampleRate)||Number.isFinite(value.channels)||typeof value.volumeLocked==='boolean'||
     typeof value.callbackFormat==='string'||Number.isFinite(value.callbackContainerBits)||Number.isFinite(value.callbackValidBits)||typeof value.callbackAlignment==='string'||
     typeof value.driverNativeFormat==='string'||Number.isFinite(value.driverNativeContainerBits)||Number.isFinite(value.driverNativeValidBits)||typeof value.driverNativeAlignment==='string'||
@@ -232,8 +242,8 @@ export class NativeAudio extends EventTarget implements SongAudio {
    dspSampleRate:Number.isFinite(value.dspSampleRate)&&value.dspSampleRate!>0?value.dspSampleRate:undefined,
    channels:Number.isInteger(value.channels)&&value.channels!>0?value.channels:undefined,
    volumeLocked:typeof value.volumeLocked==='boolean'?value.volumeLocked:undefined,
-   deviceId:typeof value.deviceId==='string'?value.deviceId:undefined,
-   deviceName:typeof value.deviceName==='string'?value.deviceName:undefined,
+   deviceId:typeof value.deviceId==='string'?value.deviceId:this.reportedOutput?.deviceId,
+   deviceName:typeof value.deviceName==='string'?value.deviceName:this.reportedOutput?.deviceName,
    wasapiMode:value.wasapiMode==='shared'||value.wasapiMode==='exclusive'?value.wasapiMode:undefined,
    bitsPerSample:Number.isInteger(value.bitsPerSample)&&value.bitsPerSample!>0?value.bitsPerSample:undefined,
    validBitsPerSample:Number.isInteger(value.validBitsPerSample)&&value.validBitsPerSample!>0?value.validBitsPerSample:undefined,
@@ -279,6 +289,7 @@ export class NativeAudio extends EventTarget implements SongAudio {
   };
   if(typeof value.deviceReleased==='boolean') this.reportedOutput={...(this.reportedOutput??{}),deviceReleased:value.deviceReleased};
   if(value.trackId&&value.trackId!==this.track.id){const next=this.knownTracks.get(value.trackId);if(next){this.track=next;this.sourceStartTime=0;this.dispatchEvent(new CustomEvent('trackchange',{detail:next}))}}
+  if(value.error)throw new Error(value.error);
  }
  private async initialize(){
    if(this.opened)return;if(this.opening)return this.opening;
@@ -333,5 +344,5 @@ export class NativeAudio extends EventTarget implements SongAudio {
     });
    },interval);
  }
- private failure(error: unknown){if(this.disposed)return;this.error={code:4,message:error instanceof Error?error.message:trUi('原生输出失败。')};this.paused=true;this.desiredPlaying=false;clearTimeout(this.pollTimer);void post('/api/native/control',{session:this.session,action:'stop'}).catch(()=>{});this.event('error')}
+ private failure(error: unknown){if(this.disposed||this.error)return;this.error={code:4,message:error instanceof Error?error.message:trUi('原生输出失败。')};this.paused=true;this.desiredPlaying=false;clearTimeout(this.pollTimer);this.event('error')}
 }

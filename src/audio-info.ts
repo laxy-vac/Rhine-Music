@@ -1,4 +1,4 @@
-import { trUi, ui } from "./i18n";
+import { trUi, ui, uiLanguage } from "./i18n";
 import type { MusicPlayerState } from "./music-player";
 import { directDsd, isDsd, type NativeStatus, type NativeOutputSnapshot, type ProcessingStage } from "./native-audio";
 
@@ -141,6 +141,7 @@ function driverNativeCard(output: NativeOutputView): AudioInfoCard {
 }
 
 function wasapiDefaultChanged(state: MusicPlayerState, output: NativeOutputView | undefined, status: NativeStatus | undefined): boolean {
+  if (state.transport !== "playing" || output?.deviceReleased || !status?.available || status.wasapiError || status.wasapiAvailable === false) return false;
   if (state.outputSettings.wasapiDevice !== "default" || !output?.deviceId) return false;
   const currentDefault = status?.wasapiDevices?.find(item => item.isDefault)?.id;
   return !!currentDefault && currentDefault !== output.deviceId;
@@ -177,7 +178,9 @@ export function audioSourceSummary(state: MusicPlayerState): string {
 }
 
 function nativeOutput(state: MusicPlayerState): NativeOutputView | undefined {
-  return ["playing", "paused"].includes(state.transport) ? state.nativeOutputStatus : undefined;
+  const output = state.nativeOutputStatus;
+  if (output?.backend && output.backend !== state.outputSettings.backend) return;
+  return ["playing", "paused"].includes(state.transport) ? output : undefined;
 }
 
 function routeLabel(value: unknown): string {
@@ -377,10 +380,28 @@ export function audioSonySummary(state: MusicPlayerState): Pick<AudioInfoCard, "
   return summaryItem(processingCard(state, undefined));
 }
 
+const temporaryDefault = uiLanguage() === "en" ? "Windows default (temporary)" : "Windows 默认设备（临时）";
+const noDefault = uiLanguage() === "en" ? "No default playback device" : "无默认播放设备";
+const noDevices = uiLanguage() === "en" ? "No playback devices available" : "无可用播放设备";
+
+function inactiveDevice(state: MusicPlayerState, output?: NativeOutputView): string | undefined {
+  if (output?.deviceReleased) return trUi("设备已释放");
+  if (state.transport === "paused" && state.backend !== "browser") return trUi("已暂停");
+}
+
 function backendCard(
   state: MusicPlayerState,
   output: NativeOutputView | undefined,
 ): AudioInfoCard {
+  const inactive = inactiveDevice(state, output);
+  if (inactive) {
+    return {
+      category: "audio", target: "#output-backend", value: `${routeLabel(state.backend)} · ${inactive}`,
+      detail: output?.deviceReleased
+        ? trUi("音乐输出设备已释放；显示的是上次播放格式，继续播放时重新打开设备。")
+        : trUi("已选择此播放方式；播放后显示实际状态。"),
+    };
+  }
   if (!output?.backend) {
     const backend = routeLabel(state.backend);
     const selectedMode = state.outputSettings.wasapiMode === "exclusive" ? trUi("独占") : trUi("共享");
@@ -429,10 +450,6 @@ function backendCard(
     detail = details.join(" ");
   }
 
-  if (output.deviceReleased) {
-    value = `${routeLabel(output.backend)} · ${trUi('设备已释放')}`;
-    detail = trUi('音乐输出设备已释放；显示的是上次播放格式，继续播放时重新打开设备。');
-  }
   return { category: "audio", target: "#output-backend", value, detail };
 }
 
@@ -442,39 +459,61 @@ function deviceCard(
   status: NativeStatus | undefined,
 ): AudioInfoCard {
   const backend = output?.backend ?? state.backend;
+  const inactive = inactiveDevice(state, output);
+  if (inactive) return {
+    category: "audio", target: backend === "asio" ? "#output-device" : "#output-wasapi-device",
+    value: inactive, detail: trUi("播放后显示正在使用的设备。"),
+  };
   if (backend === "asio") {
-    const id = state.outputSettings.device;
-    const device = status?.available
-      ? status.devices.find((item) => item.id === id)
-      : undefined;
+    const { device: id, asioDriverName } = state.outputSettings;
+    const drivers = status?.available ? status.devices : undefined;
+    const slot = drivers?.find(item => item.id === id);
+    // Slots can be reassigned after unplugging a driver. Only the host can
+    // confirm the live name; a saved name describes the selection, not a new slot.
+    const liveName = output?.deviceName?.trim();
+    const name = liveName || (drivers?.length ? asioDriverName || slot?.name : undefined);
+    const selected = name && !liveName && (state.transport !== "playing" || name !== slot?.name);
     return {
       category: "audio",
       target: "#output-device",
-      value: device?.name ?? (id >= 0 ? trUi("已选 ASIO 驱动") : trUi("请选择 ASIO 驱动")),
-      detail: device
+      value: selected ? ui`已选择 ${name}` : name || (drivers?.length === 0
+        ? (uiLanguage() === "en" ? "No ASIO drivers available" : "无可用 ASIO 驱动")
+        : id >= 0 ? trUi("设备名称未读取") : trUi("请选择 ASIO 驱动")),
+      detail: name
         ? trUi("已选择的 ASIO 驱动。")
         : trUi("驱动名称暂不可用，请刷新设备列表。"),
     };
   }
   if (backend === "wasapi") {
+    const listedDevices = status?.available && !status.wasapiError && status.wasapiAvailable !== false
+      ? status.wasapiDevices : undefined;
     const sessionName = output?.deviceName?.trim();
     const sessionId = output?.deviceId?.trim();
     if (sessionName || sessionId) {
       return {
         category: "audio",
         target: "#output-wasapi-device",
-        value: sessionName || trUi("WASAPI 输出设备"),
+        value: sessionName || listedDevices?.find(item => item.id === sessionId)?.name || trUi("设备名称未读取"),
         detail: wasapiDefaultChanged(state, output, status)
-          ? trUi("Windows 默认播放设备已变化；当前歌曲仍使用打开时的设备。重新打开歌曲后应用新默认设备。")
-          : trUi("当前播放使用的 Windows 输出设备。选择系统默认设备时，会在打开歌曲时解析；之后默认设备变化需重新打开歌曲。"),
+          ? (uiLanguage() === "en" ? "The Windows default changed. The current endpoint is still active." : "Windows 默认设备已变化，当前设备仍在使用。")
+          : (uiLanguage() === "en" ? "Current playback endpoint." : "当前播放设备。"),
       };
     }
 
     const selectedId = state.outputSettings.wasapiDevice || "default";
-    const listedDevices = status?.available ? status.wasapiDevices ?? [] : [];
     const selectedDevice = selectedId === "default"
-      ? listedDevices.find((item) => item.isDefault)
-      : listedDevices.find((item) => item.id === selectedId);
+      ? listedDevices?.find((item) => item.isDefault)
+      : listedDevices?.find((item) => item.id === selectedId);
+    const unavailable = listedDevices?.length === 0 ? noDevices
+      : listedDevices && selectedId === "default" && !selectedDevice ? noDefault : undefined;
+    if (!listedDevices || unavailable || state.transport === "playing") {
+      return {
+        category: "audio", target: "#output-wasapi-device",
+        value: unavailable || trUi("设备名称未读取"),
+        detail: unavailable ? (uiLanguage() === "en" ? "Check Windows sound settings." : "请检查 Windows 声音设置。")
+          : trUi("无法读取输出设备，请刷新设备列表。"),
+      };
+    }
     const selectedName = selectedDevice?.name.trim();
     const isDefault = selectedId === "default" || selectedDevice?.isDefault === true;
     return {
@@ -483,11 +522,7 @@ function deviceCard(
       value: selectedId === "default"
         ? selectedName ? ui`已选择 ${selectedName}（系统默认）` : trUi("已选择系统默认设备")
         : ui`已选择 ${selectedName || trUi("WASAPI 设备")}${isDefault ? trUi("（系统默认）") : ""}`,
-      detail: selectedName
-        ? ui`${selectedId === "default" ? trUi("系统默认设备会在打开歌曲时解析；默认设备变化后需重新打开歌曲。") : isDefault ? trUi("已选设备当前也是 Windows 默认播放设备。") : trUi("已选择的播放设备。")}播放后显示正在使用的设备。`
-        : selectedId === "default"
-          ? trUi("系统默认设备会在打开歌曲时解析；默认设备变化后需重新打开歌曲。当前设备名称暂不可用。")
-          : trUi("设备名称暂不可用，请刷新设备列表。"),
+      detail: selectedName ? trUi("播放后显示正在使用的设备。") : trUi("设备名称暂不可用，请刷新设备列表。"),
     };
   }
   return {
@@ -688,7 +723,8 @@ export function audioChainNodes(state:MusicPlayerState,status?:NativeStatus):Aud
 
   const outputRows=rows();
   const backend=output?.backend?`${routeLabel(output.backend)}${output.backend==='wasapi'&&output.wasapiMode?` · ${output.wasapiMode==='exclusive'?trUi('独占'):trUi('共享')}`:''}`:state.backend==='browser'?trUi('浏览器输出'):trUi('等待播放');
-  if(output?.deviceReleased)addRow(outputRows,trUi('设备状态'),trUi('设备已释放'));
+  const inactive=inactiveDevice(state,output);
+  if(inactive)addRow(outputRows,trUi('设备状态'),inactive);
   addRow(outputRows,output?.mode==='dop'?trUi('DoP 帧率'):trUi('采样率'),rateLabel(output?.sampleRate,output?.mode==='native'));
   addRow(outputRows,output?.mode==='dop'?trUi('传输格式'):trUi('输出位深'),output?.mode==='native'?trUi('DSD · 1 位'):sampleFormat(output?.bitsPerSample,output?.validBitsPerSample,output?.sampleFormat==='float'||output?.outputFormat==='f32'));
   if(hasValue(output?.bitsPerSample)&&hasValue(output?.validBitsPerSample)&&output.bitsPerSample!==output.validBitsPerSample)addRow(outputRows,trUi('容器'),ui`${output.bitsPerSample} 位`);
@@ -699,19 +735,19 @@ export function audioChainNodes(state:MusicPlayerState,status?:NativeStatus):Aud
   if(pure||state.outputSettings.processing.bitPerfect)addRow(outputRows,trUi('比特一致性'),pcmConsistencyStatus(output));
   if(output?.overRangeSamples)addRow(outputRows,trUi('电平'),trUi('超过 0 dBFS'));
   if(output?.clippingSamples)addRow(outputRows,trUi('削波'),trUi('已发生'));
-  add('output',trUi('输出'),output?.deviceReleased?`${routeLabel(output.backend)} · ${trUi('设备已释放')}`:backend,outputRows,'#output-backend');
+  add('output',trUi('输出'),inactive?`${routeLabel(state.backend)} · ${inactive}`:backend,outputRows,'#output-backend');
 
   const deviceRows=rows();
-  const deviceName=output?.deviceName||(output?.backend==='asio'?status?.devices.find(device=>device.id===state.outputSettings.device)?.name:undefined);
-  if(output?.backend==='wasapi'){
-    addRow(deviceRows,trUi('选择方式'),state.outputSettings.wasapiDevice==='default'?trUi('系统默认'):trUi('指定设备'));
-    if(output.wasapiMode==='shared'){
+  const device=deviceCard(state,output,status);
+  if(state.backend==='wasapi'){
+    addRow(deviceRows,trUi('选择方式'),state.outputFallback?temporaryDefault:state.outputSettings.wasapiDevice==='default'?trUi('系统默认'):trUi('指定设备'));
+    if(!inactive&&output?.wasapiMode==='shared'){
       addRow(deviceRows,trUi('系统混音'),rateLabel(output.mixSampleRate));
       addRow(deviceRows,trUi('混音格式'),sampleFormat(output.mixBitsPerSample,undefined,output.mixSampleFormat==='float'));
     }
-    if(wasapiDefaultChanged(state,output,status))addRow(deviceRows,trUi('默认设备'),trUi('已变化 · 重开后更新'));
+    if(wasapiDefaultChanged(state,output,status))addRow(deviceRows,trUi('默认设备'),uiLanguage()==='en'?'Changed · current stream unchanged':'已变化 · 当前播放未切换');
   }
-  add('device',trUi('输出设备'),deviceName||(state.backend==='browser'?trUi('系统默认设备'):trUi('设备名称未读取')),deviceRows,output?.backend==='asio'?'#output-device':'#output-wasapi-device');
+  add('device',trUi('输出设备'),state.backend==='browser'?trUi('系统默认设备'):device.value,deviceRows,state.backend==='browser'?'#output-wasapi-device':device.target);
   return nodes;
 }
 
@@ -723,13 +759,15 @@ export function audioSignalSummary(
   status?: NativeStatus,
 ): AudioSignalSummary {
   const output = nativeOutput(state);
+  const device = deviceCard(state, output, status);
+  if (state.outputFallback) device.value = `${temporaryDefault} · ${device.value}`;
   return {
     source: summaryItem(sourceCard(state)),
     decoder: summaryItem(conversionCard(state, output)),
     dsp: summaryItem(processingCard(state, output)),
     volume: summaryItem(volumeCard(state, output)),
     output: summaryItem(backendCard(state, output)),
-    device: summaryItem(deviceCard(state, output, status)),
+    device: summaryItem(device),
   };
 }
 

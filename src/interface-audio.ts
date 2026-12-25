@@ -3,7 +3,7 @@ import { nativeFrontendIdentity } from './native-audio';
 
 type Configuration = {
   design: 'rhine' | 'archive'; enabled: boolean; musicBusy: boolean;
-  output: { backend: 'browser' | 'wasapi' | 'asio'; device: number; channel: number; wasapiDevice: string };
+  output: { backend: 'browser' | 'wasapi' | 'asio'; device: number; asioDriverName?: string; channel: number; wasapiDevice: string };
 };
 async function post(route: string, payload: unknown) {
   const response = await fetch(`/api/interface-audio/${route}`, {
@@ -14,7 +14,7 @@ async function post(route: string, payload: unknown) {
   return result;
 }
 
-/** Mirrors the single music output preference; never falls back to a default device. */
+/** Follows the player's effective route. A cue never chooses its own sink. */
 export class InterfaceAudioClient {
   private identity = nativeFrontendIdentity();
   private revision = 0;
@@ -49,9 +49,9 @@ export class InterfaceAudioClient {
     } catch (error) { if (generation === this.generation) this.onError(error as Error) }
   }
   stop() {
-    this.generation++;
+    const generation = ++this.generation;
     if (!this.revision) return;
     const payload = { ...this.identity, revision: this.revision, sequence: ++this.sequence };
-    void post('stop', payload).catch(error => this.onError(error as Error));
+    void post('stop', payload).catch(error => { if (generation === this.generation) this.onError(error as Error); });
   }
 }

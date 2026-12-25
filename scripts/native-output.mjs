@@ -10,6 +10,36 @@ import { effectivePcmProcessing,normalizeProcessing } from '../src/audio-process
 const project=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')
 const fail=(message,status=400)=>Object.assign(new Error(message),{status})
 const token=value=>typeof value==='string'&&/^[a-f0-9-]{36}$/.test(value)
+const deviceName=value=>typeof value==='string'&&value.length<=1024&&!!value.trim()&&!/[\0\r\n]/.test(value)
+const endpointId=value=>typeof value==='string'&&value.length>0&&value.length<=2048&&!/[\0\r\n]/.test(value)
+const hostExited=()=>fail('原生音频进程已退出，请重新选择输出设备',503)
+const invalidDrivers=()=>fail('无法确认 ASIO 驱动列表，请刷新输出设备后重试。',503)
+function asioDevices(result,allowWasapiOnly=false) {
+ const list=result?.devicesASIO===undefined?result?.devices:result.devicesASIO
+ if(result?.available===false||result?.ok===false||result?.error||result?.asioError)throw invalidDrivers()
+ if(allowWasapiOnly&&list===undefined&&Array.isArray(result?.wasapiDevices))return []
+ if(!Array.isArray(list))throw invalidDrivers()
+ const ids=new Set()
+ for(const entry of list){
+   if(!Number.isInteger(entry?.id)||entry.id<0||entry.id>255||ids.has(entry.id)||!deviceName(entry.name))throw invalidDrivers()
+   ids.add(entry.id)
+ }
+ return list
+}
+// Mirrors effectsOnlyProcessingChange in audio-host.cpp. Normal EQ, fades and
+// gain updates do not reopen a device; latency-bearing LSP edits can do so.
+function processingMayReopen(previous,next) {
+ const lsp=[previous,next].some(p=>p.eq.enabled&&p.eq.engine==='lsp')
+ const keys=['resampling','outputFormat','dither','bufferMs']
+ if(lsp)keys.push('eq','tone','replayGain')
+ return keys.some(key=>JSON.stringify(previous[key])!==JSON.stringify(next[key]))
+}
+function wasapiOpenDevice(settings) {
+ // Bind a direct/exclusive default to the endpoint verified by the frontend.
+ // Shared PCM must keep following Windows even with a saved binding present.
+ const direct=settings.wasapiMode==='exclusive'||settings.wasapiDsdMode==='dop'||settings.processing.bitPerfect
+ return settings.wasapiDevice==='default'&&direct&&settings.wasapiDefaultId?settings.wasapiDefaultId:settings.wasapiDevice
+}
 const lspDesignKey=eq=>JSON.stringify(Object.entries(eq?.lsp??{}).filter(([key])=>key!=='pluginState'))
 async function projectLocalDirectory(storageRoot,targetDirectory) {
  const base=await fs.realpath(storageRoot),target=path.resolve(targetDirectory),relative=path.relative(base,target)
@@ -41,14 +71,18 @@ function lspEq(value) {
 export function outputSettings(value) {
  if(!value||!['wasapi','asio'].includes(value.backend)||!Number.isInteger(value.device)||value.device< -1||value.device>255||
    !Number.isInteger(value.channel)||value.channel<0||value.channel>255||!['pcm','native','dop'].includes(value.dsdMode))throw fail('无效的原生输出设置')
- if(value.backend==='asio'&&value.device<0)throw fail('请先选择已安装的 ASIO 驱动')
- const wasapiDevice=value.wasapiDevice===undefined?'default':value.wasapiDevice
+  if(value.backend==='asio'&&value.device<0)throw fail('请先选择已安装的 ASIO 驱动')
+  const {asioDriverName,wasapiDefaultId}=value
+  if(asioDriverName!==undefined&&!deviceName(asioDriverName))throw fail('无效的 ASIO 驱动名称')
+  if(wasapiDefaultId!==undefined&&(!endpointId(wasapiDefaultId)||wasapiDefaultId==='default'))throw fail('无效的 WASAPI 默认端点标识')
+  const wasapiDevice=value.wasapiDevice===undefined?'default':value.wasapiDevice
  const wasapiMode=value.wasapiMode===undefined?'shared':value.wasapiMode
  const wasapiDsdMode=value.wasapiDsdMode===undefined?'pcm':value.wasapiDsdMode
- if(typeof wasapiDevice!=='string'||wasapiDevice.length<1||wasapiDevice.length>2048||/[\0\r\n]/.test(wasapiDevice)||!['shared','exclusive'].includes(wasapiMode))throw fail('无效的 WASAPI 输出设置')
+  if(!endpointId(wasapiDevice)||!['shared','exclusive'].includes(wasapiMode))throw fail('无效的 WASAPI 输出设置')
  if(!['pcm','dop'].includes(wasapiDsdMode))throw fail('无效的 WASAPI DSD 播放方式')
  let processing;try{processing=normalizeProcessing(value.processing,{clamp:false})}catch(error){throw fail(error.message)}
- return {backend:value.backend,device:value.device,channel:value.channel,dsdMode:value.dsdMode,wasapiDevice,wasapiMode,wasapiDsdMode,processing}
+  return {backend:value.backend,device:value.device,channel:value.channel,dsdMode:value.dsdMode,wasapiDevice,wasapiMode,wasapiDsdMode,processing,
+    ...(asioDriverName===undefined?{}:{asioDriverName}),...(wasapiDefaultId===undefined?{}:{wasapiDefaultId})}
 }
 export class NativeOutput {
  constructor({store,ftp,sony,lspUserDataDir=path.join(project,'.tools/lsp-plugin/user-data'),lspStorageRoot=project,executable=process.env.RHINE_NATIVE_AUDIO??path.join(project,'vendor/audio/windows-x64/rhine-audio-host.exe')}={}) {
@@ -88,7 +122,7 @@ export class NativeOutput {
          value.ok?pending.resolve(value):pending.reject(fail(value.error||'原生输出失败',503))
        }
      })
-     const disconnected=()=>{if(this.child!==child)return;this.child=undefined;this.releaseLease();for(const request of this.pending.values()){clearTimeout(request.timer);request.reject(fail('原生音频进程已退出，请重新选择输出设备',503))}this.pending.clear()}
+     const disconnected=()=>{if(this.child!==child)return;this.child=undefined;this.releaseLease();for(const request of this.pending.values()){clearTimeout(request.timer);request.reject(hostExited())}this.pending.clear()}
      child.once('error',disconnected);child.once('close',disconnected)
    })().finally(()=>{this.connecting=undefined})
    return this.connecting
@@ -106,11 +140,24 @@ export class NativeOutput {
  }
  async status() {
    try {
-     const result=await this.command({cmd:'devices'}),devicesASIO=Array.isArray(result.devicesASIO)?result.devicesASIO:Array.isArray(result.devices)?result.devices:[],wasapiDevices=Array.isArray(result.wasapiDevices)?result.wasapiDevices:[]
+     const result=await this.command({cmd:'devices'}),devicesASIO=asioDevices(result,true),wasapiDevices=Array.isArray(result.wasapiDevices)?result.wasapiDevices:[]
      const wasapiAvailable=typeof result.wasapiAvailable==='boolean'?result.wasapiAvailable:wasapiDevices.length>0
      return {available:true,devices:devicesASIO,devicesASIO,wasapiAvailable,wasapiDevices,...(typeof result.wasapiError==='string'?{wasapiError:result.wasapiError}:{}),backends:[...(wasapiAvailable?['wasapi']:[]),...(devicesASIO.length?['asio']:[])],dsdModes:['pcm','native','dop']}
    }
    catch(error){return {available:false,devices:[],devicesASIO:[],wasapiAvailable:false,wasapiDevices:[],backends:[],dsdModes:['pcm','native','dop'],error:error.message}}
+ }
+ async verifyAsioSlot(settings,checkIntent) {
+   // The renderer preflight may precede a long download or conversion. Only
+   // a complete list from the host about to open the file can attest the slot.
+   let result
+   try{result=await this.command({cmd:'devices'},checkIntent)}
+   catch{checkIntent();throw invalidDrivers()}
+   checkIntent()
+   const driver=asioDevices(result).find(entry=>entry.id===settings.device)
+   if(!driver||(settings.asioDriverName!==undefined&&driver.name!==settings.asioDriverName))throw fail('ASIO driver identity changed',409)
+   settings.asioDriverName=driver.name
+   const child=this.child
+   return ()=>{checkIntent();if(this.child!==child)throw hostExited()}
  }
  async refresh() {
    this.musicOperations++
@@ -264,8 +311,9 @@ export class NativeOutput {
    if(active.released)return active.releasedState
    if(active.releasePromise)return active.releasePromise
    this.musicOperations++
-   const release=(async()=>{
-     active.releasing=true
+    const release=(async()=>{
+      active.releasing=true
+      const child=this.child
      const editorWasOpen=active.lspEditorEligible&&active.settings?.processing?.eq?.engine==='lsp'&&
        (active.lspEditorWasOpen===true||this.eqEditorBinding===active.session)
      // Callers pass timeline-normalized states; only the raw pause ACK needs
@@ -283,7 +331,12 @@ export class NativeOutput {
      if(editorWasOpen) {
        try{await this.closeEqEditorForSession(active,true,true)}catch(error){lspEditorError=`LSP editor state could not be saved before releasing audio: ${error.message}`}
      }
-     if(this.child)await this.command({cmd:'stop',session:active.session})
+     if(child){
+       // An unplug can terminate the host inside ASIO Stop/Free. The first
+       // error and its foreground cursor are more useful than a secondary EOF.
+       try{await this.command({cmd:'stop',session:active.session},()=>{if(this.child!==child)throw hostExited()})}
+       catch(error){if(!finalState.error||this.child===child)throw error}
+     }
      if(this.active!==active)return {stale:true}
      active.desiredPlaying=false
      active.position=Number.isFinite(finalState.position)?finalState.position:(active.position??0)
@@ -437,21 +490,24 @@ export class NativeOutput {
        settings.processing={...settings.processing,eq:{...requestedEq,lsp:{...requestedEq.lsp,pluginState:updatedPreviousEq?.lsp?.pluginState??previousEq.lsp.pluginState}}}
        effectiveProcessing=effectivePcmProcessing(settings.processing)
      }
+    await this.beforeMusicOutput?.()
+    checkIntent()
+    const checkOpen=settings.backend==='asio'?await this.verifyAsioSlot(settings,checkIntent):checkIntent
+    checkOpen()
     this.releaseLease(lease);this.active=undefined
     if(lease){lease.readers=(lease.readers??0)+1;this.lease=lease}
     try {
-     await this.beforeMusicOutput?.()
-     checkIntent()
      const metadata=this.trackMetadata(value.trackId);
-     const open={cmd:'open',file:source,dsd,mode,session:value.session,trackId:value.trackId,processing:effectiveProcessing,replayGain:metadata.replayGain??{},sourceFormat:{sampleRate:metadata.sampleRate,bitsPerSample:metadata.bitsPerSample,codec:metadata.codec,lossless:metadata.lossless},backend:settings.backend,device:settings.device,channel:settings.channel,...(settings.backend==='wasapi'?{wasapiDevice:settings.wasapiDevice,wasapiMode:settings.processing.bitPerfect?'exclusive':settings.wasapiMode}:{}),volume:mode==='pcm'?(settings.processing.bitPerfect?1:value.volume):1,position,...(growingBytes?{growingBytes}:{})};
+     const open={cmd:'open',file:source,dsd,mode,session:value.session,trackId:value.trackId,processing:effectiveProcessing,replayGain:metadata.replayGain??{},sourceFormat:{sampleRate:metadata.sampleRate,bitsPerSample:metadata.bitsPerSample,codec:metadata.codec,lossless:metadata.lossless},backend:settings.backend,device:settings.device,channel:settings.channel,...(settings.backend==='wasapi'?{wasapiDevice:wasapiOpenDevice(settings),wasapiMode:settings.processing.bitPerfect?'exclusive':settings.wasapiMode}:{}),volume:mode==='pcm'?(settings.processing.bitPerfect?1:value.volume):1,position,...(growingBytes?{growingBytes}:{})};
      let result;
-     try{result=await this.command(open,checkIntent)}catch(error){
+     try{result=await this.command(open,checkOpen)}catch(error){
       // A completed worker atomically renames the same file while we acquire it.
       if(!growingBytes||!/progressive PCM is not available/.test(error.message))throw error;
       const completed=await boundedSource({path:lease.output,allowedRoot:this.sony.cacheDir});
       if((await fs.stat(completed.source)).size!==growingBytes)throw error;
       checkIntent()
-      result=await this.command({...open,file:completed.source},checkIntent);
+      const checkRetry=settings.backend==='asio'?await this.verifyAsioSlot(settings,checkIntent):checkIntent
+      result=await this.command({...open,file:completed.source},checkRetry);
      }
      if(!isCurrent()){await this.command({cmd:'stop',session:value.session});throw fail('此播放请求已取消',409)}
      this.queued=undefined;
@@ -689,8 +745,16 @@ export class NativeOutput {
       }finally{active.seeking=false}
      }
    }
-   if(this.active?.session!==value.session||this.cancelledSessions.has(value.session))return {stale:true};
-   const result=this.timeline(await this.command({cmd:value.action,session:value.session,...(value.action==='seek'?{position}:{}),...(value.action==='volume'?{volume:value.volume}:{}),...(processing?{processing:effectiveProcessing,replayGain:this.trackMetadata(active.trackId).replayGain??{}}:{})}));
+    if(this.active?.session!==value.session||this.cancelledSessions.has(value.session))return {stale:true};
+    let checkControl
+    if(processing&&active.settings.backend==='asio'&&processingMayReopen(effectivePcmProcessing(active.settings.processing),effectiveProcessing)) {
+      const current=()=>this.active===active&&!active.releasing&&!active.released&&active.generation===this.generation&&
+        !this.closed&&!signal?.aborted&&!this.cancelledSessions.has(value.session)&&(!this.frontendOwner||this.frontendOwner===value.clientId)
+      try{checkControl=await this.verifyAsioSlot(active.settings,()=>{if(!current())throw fail('此播放请求已取消',409)})}
+      catch(error){if(!current())return {stale:true};throw error}
+      if(!current())return {stale:true}
+    }
+    const result=this.timeline(await this.command({cmd:value.action,session:value.session,...(value.action==='seek'?{position}:{}),...(value.action==='volume'?{volume:value.volume}:{}),...(processing?{processing:effectiveProcessing,replayGain:this.trackMetadata(active.trackId).replayGain??{}}:{})},checkControl));
    if(active.releasePromise) {
      await active.releasePromise
      return this.active===active?active.releasedState:{stale:true}
