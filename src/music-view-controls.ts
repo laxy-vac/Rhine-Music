@@ -29,20 +29,21 @@ function browseButtonsMarkup(
 export function musicBrowseControlsMarkup(view: MusicViewSettings): string {
   const availableSorts = new Set(availableMusicSorts(view.group));
   const { fields, choices } = musicInterfaceLabels.browse;
-  const group = (field: BrowseField) => `
+  const group = (field: BrowseField, index: string) => `
     <div class="music-browse-tools__group" data-field="${field}" role="group" aria-label="${escapeHtml(trUi(fields[field].ariaKey))}">
-      <small aria-hidden="true">${escapeHtml(fields[field].tag)}</small>
+      <small aria-hidden="true"><i></i><span>${escapeHtml(index)}</span><b>${escapeHtml(fields[field].tag)}</b></small>
       <div class="music-browse-tools__options">${browseButtonsMarkup(field, view[field], choices[field], availableSorts)}</div>
     </div>`;
   const pageSize = fields.perPage;
-  return `<section class="music-browse-tools" aria-label="${escapeHtml(trUi("浏览选项"))}">
-    <div class="music-browse-tools__row">${group("show")}${group("layout")}</div>
-    <div class="music-browse-tools__row">${group("group")}${group("sort")}</div>
+  const perPage = `
     <div class="music-browse-tools__group music-grid-page-size" data-field="pageSize" role="group" aria-label="${escapeHtml(trUi(pageSize.ariaKey))}">
-      <small aria-hidden="true">${escapeHtml(pageSize.tag)}</small>
+      <small aria-hidden="true"><i></i><b>${escapeHtml(pageSize.tag)}</b></small>
       <div class="music-browse-tools__options">${musicGridPageSizes.map(size => `<button type="button" data-music-grid-size="${size}" aria-pressed="${view.gridPageSize === size}">${size}</button>`).join("")}</div>
-      <output class="music-grid-total" data-music-grid-total>0 ${musicCountLabel(view.show === "tracks" ? "track" : "album", 0)}</output>
-    </div>
+    </div>`;
+  return `<section class="music-browse-tools" aria-label="${escapeHtml(trUi("浏览选项"))}">
+    <div class="music-browse-tools__row">${group("show", "01")}${perPage}${group("layout", "02")}</div>
+    <div class="music-browse-tools__row">${group("group", "03")}${group("sort", "04")}</div>
+    <output class="music-grid-total" data-music-grid-total>0 ${musicCountLabel(view.show === "tracks" ? "track" : "album", 0)}</output>
   </section>`;
 }
 

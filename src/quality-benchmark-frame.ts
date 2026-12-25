@@ -1,10 +1,11 @@
 import { ArchiveScene } from "./scene";
 import { setMusicAlbums } from "./data";
-import { configureMusicCatalog, focusMusicEntry, getMusicEntry } from "./music-catalog";
+import { configureMusicCatalog, focusMusicEntry } from "./music-catalog";
+import { getMusicCatalogShelves } from "./music-catalog-shelves";
 import { isMusicDesign, normalizeMusicStyle, type MusicStyle } from "./music-style";
 import { normalizeCaseSettings, type CaseSettings } from "./case-settings";
-import { qualityPresets, resolutionSettings, type QualityPreset, type ResolutionSettings } from "./render-quality";
-import { recommendQuality, QUALITY_DETECTION_MIN_SAMPLES, type QualityDetectionResult, type QualityPresetMetrics, type QualityScenario, type QualityScenarioMetrics } from "./quality-detection";
+import { frameRateLimits, qualityPresets, resolutionSettings, type QualityPreset, type RenderQuality, type ResolutionSettings } from "./render-quality";
+import { detectionQuality, detectionTargetFps, isDetectionWave, qualityScenarios, recommendQuality, slowFrameThreshold, QUALITY_DETECTION_MIN_SAMPLES, type QualityDetectionResult, type QualityPresetMetrics, type QualityScenario, type QualityScenarioMetrics } from "./quality-detection";
 import type { MusicAlbum, MusicGenre, MusicTrack } from "./music-types";
 
 const PROTOCOL = "personal-music-player-quality-benchmark-v1";
@@ -12,8 +13,6 @@ const token = new URLSearchParams(location.search).get("run") ?? "";
 const allPresets = Object.keys(qualityPresets) as QualityPreset[];
 const scenarioDurationMs = 1_500;
 const scenarioMaxDurationMs = 5_000;
-const targetFrameMs = 1000 / 60;
-const slowFrameMs = targetFrameMs * 1.5;
 const stage = document.querySelector<HTMLElement>("#benchmark-scene")!;
 
 type InitMessage = {
@@ -23,6 +22,8 @@ type InitMessage = {
   width: number;
   height: number;
   resolution: unknown;
+  maxFps: RenderQuality["maxFps"];
+  wave: RenderQuality["wave"];
   style: MusicStyle;
   theme: "day" | "night";
   caseSettings: CaseSettings;
@@ -54,7 +55,7 @@ function isInitMessage(value: unknown): value is InitMessage {
     Number.isInteger(value.width) && Number.isInteger(value.height) &&
     Number(value.width) >= 640 && Number(value.width) <= 8192 &&
     Number(value.height) >= 360 && Number(value.height) <= 8192 &&
-    isRecord(value.resolution) &&
+    isRecord(value.resolution) && frameRateLimits.some(limit => limit === value.maxFps) && isDetectionWave(value.wave) &&
     isRecord(value.style) && isMusicDesign(value.style.design) &&
     (value.theme === "day" || value.theme === "night") && isRecord(value.caseSettings);
 }
@@ -106,23 +107,41 @@ function makeSyntheticLibrary() {
   return { albums, genres };
 }
 
-function assertCurrentEnvironment() {
+function assertViewport() {
   if (cancelled) throw new Error("__CANCELLED__");
   if (document.hidden) throw new Error("__HIDDEN__");
   if (!init || Math.round(innerWidth) !== init.width || Math.round(innerHeight) !== init.height || devicePixelRatio !== nativeDpr)
     throw new Error("__RESIZED__");
-  if (!scene || scene.musicDisplayLayout.effective !== "shelf")
-    throw new Error("检测场景没有生成有效的 Three.js 货架，未提供画质建议。");
+  return init;
+}
+
+async function idleTargetFps(maxFps: RenderQuality["maxFps"]) {
+  const intervals: number[] = [];
+  let previous: number | undefined;
+  for (let i = 0; i < 32; i++) {
+    const now = await new Promise<number>(resolve => requestAnimationFrame(resolve));
+    assertViewport();
+    if (previous !== undefined) intervals.push(now - previous);
+    previous = now;
+  }
+  return detectionTargetFps(intervals, maxFps);
+}
+
+function assertCurrentEnvironment(scenario: QualityScenario) {
+  const { width, height } = assertViewport();
+  if (!scene || scene.musicDisplayLayout.effective !== (scenario === "matrix" ? "array" : "shelf"))
+    throw new Error("检测场景布局无效，未提供画质建议。");
   if (stage.dataset.renderBackend !== "three-webgl")
     throw new Error("检测场景没有使用 Three.js WebGL 渲染，未提供画质建议。");
   const rect = stage.getBoundingClientRect();
-  if (stage.clientWidth !== init.width || stage.clientHeight !== init.height ||
-      scene.renderer.domElement.clientWidth !== init.width || scene.renderer.domElement.clientHeight !== init.height ||
-      Math.abs(rect.width - init.width) > 0.5 || Math.abs(rect.height - init.height) > 0.5)
+  if (stage.clientWidth !== width || stage.clientHeight !== height ||
+      scene.renderer.domElement.clientWidth !== width || scene.renderer.domElement.clientHeight !== height ||
+      Math.abs(rect.width - width) > 0.5 || Math.abs(rect.height - height) > 0.5)
     throw new Error("检测画布尺寸与播放器舞台不一致，未提供画质建议。");
 }
 
-function metrics(scenario: QualityScenario, intervals: number[]): QualityScenarioMetrics {
+function metrics(scenario: QualityScenario, intervals: number[], targetFps: number): QualityScenarioMetrics {
+  const slowFrameMs = slowFrameThreshold(targetFps);
   const sorted = [...intervals].sort((a, b) => a - b);
   const total = intervals.reduce((sum, value) => sum + value, 0);
   const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)] : 0;
@@ -138,12 +157,13 @@ function metrics(scenario: QualityScenario, intervals: number[]): QualityScenari
 function measureFrames(
   scenario: QualityScenario,
   presetIndex: number,
-  segmentIndex: number,
+  targetFps: number,
   onFrame?: (elapsedMs: number) => void,
-): Promise<number[]> {
+): Promise<QualityScenarioMetrics> {
   const intervals: number[] = [];
-  const progressBase = ((presetIndex * 3 + segmentIndex) / (allPresets.length * 3)) * 100;
-  const progressSpan = 100 / (allPresets.length * 3);
+  const progressSpan = 100 / (allPresets.length * qualityScenarios.length);
+  const progressBase = (presetIndex * qualityScenarios.length + qualityScenarios.indexOf(scenario)) * progressSpan;
+  let firstInput: number | undefined;
   let firstCompletion: number | undefined;
   let previousCompletion: number | undefined;
   let frameCount = 0;
@@ -153,15 +173,18 @@ function measureFrames(
     const finish = (error?: Error) => {
       if (rafId) cancelAnimationFrame(rafId);
       if (error) reject(error);
-      else resolve(intervals);
+      else resolve(metrics(scenario, intervals, targetFps));
     };
     const tick = (frameTime: number) => {
       try {
-        assertCurrentEnvironment();
-        onFrame?.(frameTime - (firstCompletion ?? frameTime));
+        assertCurrentEnvironment(scenario);
+        firstInput ??= frameTime;
+        onFrame?.(frameTime - firstInput);
+        const frame = scene!.renderer.info.render.frame;
         scene!.update(frameTime / 1000);
         const gl = scene!.renderer.getContext();
         if (gl.isContextLost()) throw new Error("WebGL 设备已中断，未提供画质建议。");
+        if (frame === scene!.renderer.info.render.frame) throw new Error("检测帧未绘制，未提供画质建议。");
         gl.finish();
         const completed = performance.now();
         if (firstCompletion === undefined) firstCompletion = completed;
@@ -187,12 +210,12 @@ function measureFrames(
   });
 }
 
-async function settleFrames(count: number) {
+async function settleFrames(scenario: QualityScenario, count: number) {
   let remaining = count;
   await new Promise<void>((resolve, reject) => {
     const tick = (time: number) => {
       try {
-        assertCurrentEnvironment();
+        assertCurrentEnvironment(scenario);
         scene!.update(time / 1000);
         const gl = scene!.renderer.getContext();
         if (gl.isContextLost()) throw new Error("WebGL 设备已中断。");
@@ -203,6 +226,35 @@ async function settleFrames(count: number) {
       } catch (error) { reject(error); }
     };
     requestAnimationFrame(tick);
+  });
+}
+
+async function browse(scene: ArchiveScene, style: MusicStyle, scenario: "matrix" | "shelf", presetIndex: number, targetFps: number) {
+  // Public MATRIX uses the looping array; ARRAY uses a finite shelf. Snap only
+  // the layout handoff, never the navigation inputs being timed.
+  const layout = scenario === "matrix" ? "array" : "shelf";
+  scene.setReduced(true);
+  configureMusicCatalog({ layout });
+  scene.setMusicStyle(style);
+  const keys = getMusicCatalogShelves(layout)[0]?.entryKeys;
+  if (!keys || keys.length < 2) throw new Error("合成货架没有足够的检测目标。");
+  const anchor = focusMusicEntry(keys[0])!;
+  scene.select(anchor.recordIndex);
+  scene.showMusicArchiveImmediately(performance.now() / 1000);
+  scene.setReduced(false);
+  await settleFrames(scenario, 12);
+  if (!scene.musicArchiveInteractive) throw new Error("检测布局尚未就绪，未提供画质建议。");
+
+  let nextInput = 90, slot = 0, direction = 1;
+  return measureFrames(scenario, presetIndex, targetFps, elapsed => {
+    // Follow adjacent entries in catalog order, not raw alternating genres.
+    // Reverse at finite ARRAY edges; MATRIX continues through its loop.
+    if (elapsed < nextInput) return;
+    nextInput += 180;
+    if (scenario === "shelf" && (slot + direction < 0 || slot + direction === keys.length)) direction *= -1;
+    slot = (slot + direction) % keys.length;
+    const entry = focusMusicEntry(keys[slot])!;
+    scene.select(entry.recordIndex, { axis: "row", direction });
   });
 }
 
@@ -218,14 +270,15 @@ async function runBenchmark(settings: BenchmarkInit): Promise<QualityDetectionRe
   const caseSettings = normalizeCaseSettings(settings.caseSettings, style.design);
   const { albums, genres } = makeSyntheticLibrary();
   setMusicAlbums(albums, genres, "genre");
-  configureMusicCatalog({ layout: "shelf", show: "albums", group: "genre", sort: "artist" }, "");
+  configureMusicCatalog({ layout: "array", show: "albums", group: "genre", sort: "artist" }, "");
   focusMusicEntry(albums[0].id);
 
-  progress("performance", "shelf", "loading", 0);
+  progress("performance", "matrix", "loading", 0);
+  const targetFps = await idleTargetFps(settings.maxFps);
   scene = new ArchiveScene(stage);
+  scene.enableSelectionLighting();
   await scene.load();
   if (cancelled) throw new Error("__CANCELLED__");
-  scene.enableSelectionLighting();
   scene.setTheme(settings.theme);
   scene.setMusicStyle(style);
   await scene.setCaseSettings(caseSettings);
@@ -234,49 +287,29 @@ async function runBenchmark(settings: BenchmarkInit): Promise<QualityDetectionRe
   const measurements: QualityPresetMetrics[] = [];
   for (let presetIndex = 0; presetIndex < allPresets.length; presetIndex++) {
     const preset = allPresets[presetIndex];
-    const quality = { ...qualityPresets[preset], ...settings.resolution };
-    progress(preset, "shelf", "warmup", (presetIndex / allPresets.length) * 100);
+    const quality = detectionQuality(preset, settings);
+    progress(preset, "matrix", "warmup", (presetIndex / allPresets.length) * 100);
     scene.setQuality(quality);
     await scene.setCaseSettings(caseSettings);
     await scene.warmup();
-    scene.showMusicArchiveImmediately(performance.now() / 1000);
-    scene.update(performance.now() / 1000);
-    const gl = scene.renderer.getContext();
-    if (gl.isContextLost()) throw new Error("WebGL 设备已中断，未提供画质建议。");
-    gl.finish();
-    assertCurrentEnvironment();
-    await settleFrames(12);
-
-    let shelfStep = -1;
-    const shelfIntervals = await measureFrames("shelf", presetIndex, 0, elapsedMs => {
-      const step = Math.floor(elapsedMs / 180);
-      if (step === shelfStep) return;
-      shelfStep = step;
-      const entry = getMusicEntry(step % albums.length);
-      if (!entry) return;
-      focusMusicEntry(entry.key);
-      scene!.select(entry.recordIndex, { axis: "row", direction: step % 2 ? 1 : -1 });
-    });
-
-    const anchor = getMusicEntry(0);
+    const matrix = await browse(scene, style, "matrix", presetIndex, targetFps);
+    const shelf = await browse(scene, style, "shelf", presetIndex, targetFps);
+    const anchor = focusMusicEntry(getMusicCatalogShelves("shelf")[0].entryKeys[0]);
     if (!anchor) throw new Error("合成货架没有固定开盒目标。");
-    focusMusicEntry(anchor.key);
     scene.select(anchor.recordIndex);
     scene.showMusicArchiveImmediately(performance.now() / 1000);
-    await settleFrames(8);
+    await settleFrames("shelf", 8);
     scene.setMode("detail");
-    const openingIntervals = await measureFrames("case", presetIndex, 1);
+    const opening = await measureFrames("opening", presetIndex, targetFps);
     scene.setMode("archive");
-    const closingIntervals = await measureFrames("case", presetIndex, 2);
-    const caseIntervals = [...openingIntervals, ...closingIntervals];
-    const scenarios = [metrics("shelf", shelfIntervals), metrics("case", caseIntervals)];
-    measurements.push({ preset, scenarios });
-    scene.setMode("archive");
-    await settleFrames(8);
+    const closing = await measureFrames("closing", presetIndex, targetFps);
+    measurements.push({ preset, scenarios: [matrix, shelf, opening, closing] });
+    await settleFrames("shelf", 8);
   }
 
   return {
-    recommendation: recommendQuality(measurements),
+    targetFps,
+    recommendation: recommendQuality(measurements, targetFps),
     effectiveLayout: "shelf",
     renderBackend: "three-webgl",
     measurements,
@@ -350,6 +383,8 @@ function onParentMessage(event: MessageEvent) {
     width: Number(event.data.width),
     height: Number(event.data.height),
     resolution: resolutionSettings(event.data.resolution),
+    maxFps: event.data.maxFps,
+    wave: event.data.wave,
     style: event.data.style,
     theme: event.data.theme,
     caseSettings: event.data.caseSettings,

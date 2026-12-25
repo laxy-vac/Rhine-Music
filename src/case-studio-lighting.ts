@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import type { RenderQuality } from "./render-quality";
+import { shadowEffects, shadowMapSize, type RenderQuality } from "./render-quality";
 
 /** Neutral specimen lighting shared by the editor and cached Punk projections.
  * The forward key lets surface labels cast a shadow onto the recessed inlay. */
@@ -43,7 +43,9 @@ export function createCaseStudioLighting(renderer: THREE.WebGLRenderer, scene: T
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.bias = -.00012;
   key.shadow.normalBias = .0015;
-  key.shadow.radius = 3.2;
+  const size = Math.min(renderer.capabilities.maxTextureSize, shadowMapSize);
+  key.shadow.mapSize.set(size, size);
+  key.shadow.radius = 3.2 * size / 2048;
   const fill = new THREE.DirectionalLight("#ffffff", .22);
   fill.position.set(5, 2, 5);
   scene.add(ambient, key, key.target, fill);
@@ -55,14 +57,9 @@ export function createCaseStudioLighting(renderer: THREE.WebGLRenderer, scene: T
       // Keep whites neutral instead of tinting every material blue or amber.
       renderer.toneMappingExposure = 1;
     },
-    setQuality(quality: Pick<RenderQuality, "shadows">) {
-      renderer.shadowMap.enabled = quality.shadows > 0;
+    setQuality(quality: Pick<RenderQuality, "shadowStyle">) {
+      renderer.shadowMap.enabled = shadowEffects(quality.shadowStyle).cast;
       key.castShadow = renderer.shadowMap.enabled;
-      const size = Math.max(512, Math.min(2048, quality.shadows));
-      if (key.shadow.mapSize.x !== size) {
-        key.shadow.map?.dispose(); key.shadow.map = null;
-        key.shadow.mapSize.set(size, size);
-      }
       renderer.shadowMap.needsUpdate = true;
     },
     dispose() {

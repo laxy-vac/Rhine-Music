@@ -8,7 +8,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { PlaybackGlassPass } from "./playback-glass";
 import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
 import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
-import { normalizeQuality, type RenderQuality } from "./render-quality";
+import { contactKernelSize, normalizeQuality, shadowEffects, shadowMapSize, textureFiltering, transmissionScale, type RenderQuality } from "./render-quality";
 import { applyTextureQuality, resizeQuality } from "./quality-renderer";
 import { CardAppearance } from "./appearance";
 import { configureInternalOptics } from "./internal-optics";
@@ -242,6 +242,7 @@ export class ArchiveScene {
   private targetReveal = 0;
   private last = 0;
   private pointer = new THREE.Vector2();
+  private readonly cancelPointer: () => void;
   private dragging = false;
   private rotation = 0;
   private targetRotation = 0;
@@ -288,7 +289,6 @@ export class ArchiveScene {
     return this.caseLayout.height + (this.shelfView ? MUSIC_SHELF_VIEW.inspectionGap : .12);
   }
   private smaa = new SMAAPass();
-  private aoKernelSize = 32;
   private displayHeight = 0;
   private layoutKind = "";
   onSelect?: (index: number, cell?: ArchiveCell) => void;
@@ -337,10 +337,13 @@ export class ArchiveScene {
       near: 0.1,
       far: 45,
     });
-    this.light.shadow.mapSize.set(2048, 2048);
+    const shadowSize = Math.min(shadowMapSize, this.renderer.capabilities.maxTextureSize);
+    this.light.shadow.mapSize.set(shadowSize, shadowSize);
     this.light.shadow.normalBias = lightingLook === "refined" ? 0.018 : 0.035;
     this.light.shadow.bias = lightingLook === "refined" ? -0.00012 : -0.0003;
-    this.light.shadow.radius = 4;
+    // PCF offsets are in texels. Match the previous 4 / 4096 penumbra
+    // without quadrupling its width when the map is smaller.
+    this.light.shadow.radius = shadowSize / 1024;
     const floor = this.floor = new THREE.Mesh(
       new THREE.PlaneGeometry(200, 200),
       new THREE.MeshStandardMaterial({ color: "#d8c9b9", roughness: 0.95 }),
@@ -371,6 +374,7 @@ export class ArchiveScene {
       this.camera,
       container.clientWidth,
       container.clientHeight,
+      contactKernelSize,
     );
     this.ao.adaptiveSampling = musicLibrary;
     if (musicLibrary) this.ao.auxiliaryShells = () => this.instances;
@@ -412,7 +416,7 @@ export class ArchiveScene {
       scene.covers?.clearPreparedSelections();
       scene.renderCombinationRevision++;
     });
-    this.bindPointer();
+    this.cancelPointer = this.bindPointer();
   }
   attachPlaybackGlass(host: HTMLElement) {
     this.playbackGlass?.attach(host, this.renderer.domElement);
@@ -582,7 +586,8 @@ export class ArchiveScene {
       this.instances.push(inst);
       this.scene.add(inst);
     }
-    this.covers = new CoverAtlas(count, this.renderer.capabilities.maxTextureSize, this.renderer.capabilities.getMaxAnisotropy(), this.selectionLighting);
+    const filtering = textureFiltering(this.renderer.capabilities.getMaxAnisotropy());
+    this.covers = new CoverAtlas(count, this.renderer.capabilities.maxTextureSize, filtering, this.selectionLighting);
     this.scene.add(this.covers.array);
     this.scene.add(this.covers.arrayInsert);
     this.model.add(this.covers.selected);
@@ -592,8 +597,7 @@ export class ArchiveScene {
       this.labelCanvas.height = 440;
       this.labelTexture = new THREE.CanvasTexture(this.labelCanvas);
       this.labelTexture.colorSpace = THREE.SRGBColorSpace;
-      this.labelTexture.anisotropy =
-        this.renderer.capabilities.getMaxAnisotropy();
+      this.labelTexture.anisotropy = filtering;
       const label = new THREE.Mesh(
         new THREE.PlaneGeometry(0.99, 0.46),
         new THREE.MeshBasicMaterial({
@@ -622,6 +626,7 @@ export class ArchiveScene {
   /** Call after setMusicAlbums; reuse the allocated display pool and cover atlas. */
   async refreshLibrary(selectedIndex = 0, { waitForCover = true } = {}) {
     if (!this.loaded || !this.covers) return;
+    this.cancelPointer();
     if (this.caseHitProxy) this.caseHitProxy.count = 0;
     this.musicPresentation.request("hidden");
     this.musicCamera = new MusicCameraMotion();
@@ -720,7 +725,7 @@ export class ArchiveScene {
     this.selectionLighting?.setTheme(theme, this.light, targets, this.musicStyle.design);
     this.sceneResources?.setStyle(this.musicStyle, theme === "night", stylePalette(this.musicStyle, theme === "night" ? "night" : "day"));
     this.sceneResources?.applyGroundFinish(this.floor.material);
-    applyTextureQuality(this.floor, this.renderer, this.quality);
+    applyTextureQuality(this.floor, this.renderer);
     this.themeTransition = animate && !this.reduced && musicLibrary ? targets : undefined;
     if (!this.themeTransition) targets.finish();
     this.syncThemeStars();
@@ -804,7 +809,7 @@ export class ArchiveScene {
     this.hoveredEntryKey = undefined;
     this.matrixHoverCell = undefined;
     this.matrixHover.clear();
-    this.matrixDrag.clear();
+    this.cancelPointer();
     this.arrayCaseMotion.clear();
     const chosen = this.cellPosition(this.selectedCell);
     this.shoulder = { value: this.selectedCell.row, velocity: 0 };
@@ -858,8 +863,8 @@ export class ArchiveScene {
     }
     this.sceneResources?.setStyle(this.musicStyle, this.theme === "night", stylePalette(this.musicStyle, this.theme === "night" ? "night" : "day"));
     this.sceneResources?.applyGroundFinish(this.floor.material);
-    applyTextureQuality(this.floor, this.renderer, this.quality);
-    if (this.sceneResources) applyTextureQuality(this.sceneResources.group, this.renderer, this.quality);
+    applyTextureQuality(this.floor, this.renderer);
+    if (this.sceneResources) applyTextureQuality(this.sceneResources.group, this.renderer);
     this.syncViewCanvases();
     if (previousView !== this.catalogView || previousCanvas !== this.displayLayout.canvas || previousGrid !== this.displayLayout.grid)
       this.syncDisplayCatalog();
@@ -1044,7 +1049,7 @@ export class ArchiveScene {
     if (!enabled) { this.rhineInfo?.setVisibility(false); return; }
     if (!this.rhineInfo) {
       this.rhineInfo = new CaseAlbumInfo(this.instanceCapacity, this.caseLayout,
-        this.renderer.capabilities.maxTextureSize, this.renderer.capabilities.getMaxAnisotropy(), structure as "rhine" | "punk");
+        this.renderer.capabilities.maxTextureSize, textureFiltering(this.renderer.capabilities.getMaxAnisotropy()), structure as "rhine" | "punk");
       this.model.add(this.rhineInfo.selectedLabel, this.rhineInfo.selectedBadge);
       this.scene.add(this.rhineInfo.arrayLabel, this.rhineInfo.arrayBadge);
     }
@@ -1089,7 +1094,7 @@ export class ArchiveScene {
       this.caseLayout = { ...this.caseLayout, width: size.x, height: size.y, depth: size.z, center: { x: center.x, y: center.y, z: center.z }, bounds: { min: bounds.min.toArray() as [number,number,number], max: bounds.max.toArray() as [number,number,number] } };
       this.model.userData.caseLayout = this.caseLayout;
     }
-    applyTextureQuality(this.model, this.renderer, this.quality);
+    applyTextureQuality(this.model, this.renderer);
   }
 
   private syncCaseAlbumOcclusion() {
@@ -1143,7 +1148,7 @@ export class ArchiveScene {
       });
       model.userData.musicShell = true;
       const info = this.caseSettings.structure !== "minimal" ? new CaseAlbumInfo(0, getCaseLayout(model),
-        this.renderer.capabilities.maxTextureSize, this.renderer.capabilities.getMaxAnisotropy(), this.caseSettings.structure) : undefined;
+        this.renderer.capabilities.maxTextureSize, textureFiltering(this.renderer.capabilities.getMaxAnisotropy()), this.caseSettings.structure) : undefined;
       if (info) {
         const index = fileAtSlot(this.selectedSlot);
         info.setVisibility(true);
@@ -1252,7 +1257,7 @@ export class ArchiveScene {
     canvas.getContext("2d")!.drawImage(this.labelCanvas, 0, 0);
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    texture.anisotropy = textureFiltering(this.renderer.capabilities.getMaxAnisotropy());
     const label = new THREE.Mesh(
       new THREE.PlaneGeometry(0.99, 0.46),
       new THREE.MeshBasicMaterial({
@@ -1280,7 +1285,8 @@ export class ArchiveScene {
     };
   }
   setMode(mode: "hidden" | "archive" | "detail") {
-    if (mode !== "archive") { this.clearLayoutTransition(); this.matrixDrag.clear(); this.matrixHoverCell = undefined; }
+    this.cancelPointer();
+    if (mode !== "archive") { this.clearLayoutTransition(); this.matrixHoverCell = undefined; }
     if (musicLibrary) this.musicPresentation.request(mode);
     if (musicLibrary && mode === "hidden") {
       this.musicCamera = new MusicCameraMotion();
@@ -1317,7 +1323,7 @@ export class ArchiveScene {
   }
   setReduced(value: boolean) {
     this.reduced = value;
-    if (value) { this.clearLayoutTransition(); this.matrixDrag.clear(); }
+    if (value) { this.clearLayoutTransition(); this.cancelPointer(); }
     this.rhineInfo?.setMotion(undefined, value);
     if (value && this.themeTransition) {
       this.themeTransition.finish();
@@ -1349,7 +1355,7 @@ export class ArchiveScene {
   }
   showMusicArchiveImmediately(nowSeconds: number) {
     if (!musicLibrary || !this.loaded) return;
-    this.clearLayoutTransition(); this.matrixDrag.clear();
+    this.clearLayoutTransition();
     this.musicPresentation = new MusicPresentation();
     this.musicCamera = new MusicCameraMotion();
     this.musicPlacement = new MusicPlacementMotion();
@@ -1397,29 +1403,17 @@ export class ArchiveScene {
         : normalizeQuality(value);
     const key = JSON.stringify(quality);
     if (this.appliedQuality === key) return;
+    const updateShell = !this.appliedQuality || this.quality.lighting !== quality.lighting ||
+      (this.caseSettings.structure !== "minimal" && this.quality.modelDetail !== quality.modelDetail);
     this.appliedQuality = key;
     this.quality = quality;
     this.selectionLighting?.setQuality(quality.lighting);
-    if (musicLibrary && this.loaded) void this.setCaseSettings(this.caseSettings).catch(error => this.onStyleError?.((error as Error).message));
-    if (quality.aoSamples && quality.aoSamples !== this.aoKernelSize) {
-      const old = this.ao;
-      this.ao = new MusicSSAOPass(this.scene, this.camera, 1, 1, quality.aoSamples);
-      this.ao.adaptiveSampling = musicLibrary;
-      if (musicLibrary) this.ao.auxiliaryShells = () => this.instances;
-      this.ao.kernelRadius = old.kernelRadius;
-      this.ao.minDistance = old.minDistance;
-      this.ao.maxDistance = old.maxDistance;
-      const index = this.composer.passes.indexOf(old);
-      this.composer.removePass(old);
-      this.composer.insertPass(this.ao, index);
-      old.dispose();
-      this.aoKernelSize = quality.aoSamples;
-      if (this.selectionLighting) this.softenMusicContactShadows();
-    }
-    this.ao.enabled = quality.aoSamples > 0;
+    if (updateShell && musicLibrary && this.loaded) void this.setCaseSettings(this.caseSettings).catch(error => this.onStyleError?.((error as Error).message));
+    const shadows = shadowEffects(quality.shadowStyle);
+    this.ao.enabled = shadows.contact;
     this.bokeh.enabled = quality.depthOfField > 0;
-    this.smaa.enabled = quality.antialias === "smaa";
-    this.scenePass.setAntialias(this.smaa.enabled, quality.transmission);
+    this.scenePass.setAntialias(quality.antialias !== "off", transmissionScale(quality));
+    this.smaa.enabled = quality.antialias === "smaa" || (quality.antialias === "msaa" && !this.scenePass.samples);
     this.arrayFade?.setSamples(this.scenePass.samples);
     // Geometry has its own multisample depth attachment. These ping-pong
     // buffers carry only colour through fullscreen passes; AA-off fallback
@@ -1430,18 +1424,12 @@ export class ArchiveScene {
       target.dispose();
       target.depthBuffer = composerDepth;
     }
-    this.renderer.shadowMap.enabled = quality.shadows > 0;
-    const size = Math.min(
-      quality.shadows || 1024,
-      this.renderer.capabilities.maxTextureSize,
-    );
-    if (this.light.shadow.mapSize.x !== size) {
-      this.light.shadow.map?.dispose();
-      this.light.shadow.map = null;
-      this.light.shadow.mapSize.set(size, size);
-    }
+    // Changing the shadow-casting light count also invalidates the shader
+    // variants of receivers that survive a preset change (notably the floor).
+    this.light.castShadow = shadows.cast;
+    this.renderer.shadowMap.enabled = shadows.cast;
     this.light.shadow.needsUpdate = true;
-    applyTextureQuality(this.scene, this.renderer, quality);
+    if (updateShell) applyTextureQuality(this.scene, this.renderer);
     this.resize();
   }
   private cellPosition(cell: ArchiveCell, target = new THREE.Vector3()) {
@@ -1527,7 +1515,7 @@ export class ArchiveScene {
   }
   select(index: number, navigation?: ArchiveNavigation, address?: ArchiveCell) {
     if (!records[index]) return;
-    this.matrixDrag.clear();
+    this.cancelPointer();
     // Browsing can resume before the return camera is fully settled. A new
     // browsing selection must not inherit the previous detail box's lift mode.
     if (musicLibrary && !this.musicPresentation.placed) this.musicNavigationLift = false;
@@ -1699,19 +1687,12 @@ export class ArchiveScene {
     }
     this.displayHeight = displayHeight;
     this.layoutKind = kind;
-    const dimensions = resizeQuality(
-      this.renderer,
-      this.composer,
-      this.container,
-      this.quality,
-    );
-    this.ao.setSize(
-      Math.max(1, Math.floor(dimensions.width * this.quality.aoResolution)),
-      Math.max(1, Math.floor(dimensions.height * this.quality.aoResolution)),
-    );
+    // The composer sizes the AO pass too. Native depth can then be reused by
+    // bokeh instead of drawing every case again for a separate depth buffer.
+    resizeQuality(this.renderer, this.composer, this.container, this.quality);
     this.container.dataset.renderQuality = JSON.stringify({
       ...JSON.parse(this.container.dataset.renderQuality!),
-      aoSamples: this.ao.enabled ? this.aoKernelSize : 0,
+      aoSamples: this.ao.enabled ? contactKernelSize : 0,
       aoWidth: this.ao.width,
       aoHeight: this.ao.height,
       shadows: this.renderer.shadowMap.enabled
@@ -1724,27 +1705,25 @@ export class ArchiveScene {
   }
   private bindPointer() {
     const canvas = this.renderer.domElement;
-    let startX = 0,
-      startY = 0;
-    let activePointer: number | null = null, previousX = 0, started = 0, cancelled = false;
-    const pointers = new Set<number>();
-    let pointerUpClick: {
-      eligible: boolean;
-      pointerType: string;
-      index: number | null;
-      cell: ArchiveCell | null;
-      design: MusicStyle["design"];
-    } = {
-      eligible: false,
-      pointerType: "",
-      index: null,
-      cell: null,
-      design: this.musicStyle.design,
+    const doubleClickSlop = 6;
+    type Hit = { index: number; cell: ArchiveCell };
+    type AlbumClick = Hit & { design: MusicStyle["design"]; detail: number };
+    let press: {
+      id: number; x: number; y: number; previousX: number; started: number;
+      matrix: boolean; travel: number; threshold: number;
+    } | undefined;
+    let released: Hit | undefined, clicked: AlbumClick | undefined;
+    const clearClicks = () => { released = clicked = undefined; };
+    const cancelPointer = () => {
+      const id = press?.id;
+      press = undefined;
+      clearClicks();
+      this.dragging = false;
+      if (this.matrixDrag.dragging) canvas.style.cursor = "grab";
+      this.matrixDrag.clear();
+      if (id !== undefined && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
     };
-    let firstAlbumClick: { index: number; cell: ArchiveCell; design: MusicStyle["design"] } | null = null;
-    let doubleAlbumClick: { index: number; cell: ArchiveCell; design: MusicStyle["design"] } | null = null;
-    let punkClick: { key:string;index:number;x:number;y:number;time:number } | null = null;
-    const hitAt = (clientX: number, clientY: number): { index: number; cell: ArchiveCell } | null => {
+    const hitAt = (clientX: number, clientY: number): Hit | null => {
       if (this.layoutTransition.active) return null;
       if (!this.model.visible || (this.catalogView && !getMusicCatalogShelves().length)) return null;
       const rect = canvas.getBoundingClientRect();
@@ -1770,49 +1749,53 @@ export class ArchiveScene {
       }
       return { index: fileAtSlot(this.selectedSlot), cell: { ...this.selectedCell } };
     };
+    const isCurrentHit = ({ index, cell }: Hit) => index === fileAtSlot(this.selectedSlot) &&
+      sameCell(cell, this.selectedCell) && (!musicLibrary || !cell.foobarEntryKey || cell.foobarEntryKey === getMusicFocusedEntry(index)?.key);
+    // A first click starts a new browsing lift. The presentation controller
+    // already waits for it to settle before entering the detail camera.
     const albumOpenInputReady = () =>
-      musicLibrary &&
-      this.musicPresentation.phase === "archive" &&
+      musicLibrary && this.musicArchiveInteractive && !this.displayLayout.grid &&
       this.detail <= 0.2 &&
       this.reveal >= 0.8 &&
-      this.loaded &&
       records.length > 0 &&
       !this.dragging &&
       !this.matrixDrag.moving &&
-      activePointer === null &&
-      !cancelled;
+      !press;
     canvas.addEventListener("pointerdown", (e) => {
-      if (e.pointerType === "mouse" && e.button !== 0) return;
-      if (e.pointerType !== "mouse") {
-        this.hoveredEntryKey = undefined;
-        punkClick = null;
-        firstAlbumClick = null;
-        doubleAlbumClick = null;
+      // An overlapping contact cancels the gesture. Do not keep a set of
+      // unowned pointer IDs: after a window switch their ups may never arrive.
+      if (press) {
+        const overlap = press.id !== e.pointerId;
+        cancelPointer();
+        if (overlap) return;
       }
-      pointers.add(e.pointerId);
-      if (pointers.size > 1) {
-        firstAlbumClick = null;
-        doubleAlbumClick = null;
-        cancelled = true;
-        this.dragging = false;
+      if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0) || !this.loaded ||
+        (musicLibrary && !this.canInspect && (!this.musicArchiveInteractive || this.displayLayout.grid))) {
+        clearClicks();
         return;
       }
-      pointerUpClick = {
-        eligible: false,
-        pointerType: e.pointerType,
-        index: null,
-        cell: null,
-        design: this.musicStyle.design,
+      released = undefined;
+      if (e.pointerType !== "mouse") {
+        this.hoveredEntryKey = undefined;
+        clicked = undefined;
+      }
+      // A native drag or window switch can retire the pointer before capture.
+      try { canvas.setPointerCapture(e.pointerId); }
+      catch (error) {
+        clearClicks();
+        if (error instanceof DOMException) return;
+        throw error;
+      }
+      if (!canvas.hasPointerCapture(e.pointerId)) { clearClicks(); return; }
+      // A pen or touch taking over a coast/snap holds its current center via
+      // begin/end too. Only a mouse may pan it; the new contact owns the swipe.
+      const matrix = (e.pointerType === "mouse" || this.matrixDrag.moving) && this.musicArchiveInteractive &&
+        !this.shelfView && !this.displayLayout.grid && !this.targetDetail && this.detail < .01;
+      press = {
+        id: e.pointerId, x: e.clientX, y: e.clientY, previousX: e.clientX, started: performance.now(),
+        matrix, travel: 0, threshold: musicLibrary ? musicPointerDragThreshold(this.displayLayout.effective) : 6,
       };
-      activePointer = e.pointerId;
-      cancelled = false;
-      previousX = e.clientX;
-      started = performance.now();
-      startX = e.clientX;
-      startY = e.clientY;
-      canvas.setPointerCapture(e.pointerId);
-      if (e.pointerType === "mouse" && this.musicArchiveInteractive && !this.shelfView && !this.displayLayout.grid &&
-        !this.targetDetail && this.detail < .01 && !this.layoutTransition.active) {
+      if (matrix) {
         const spacing = this.spatialSpacing;
         const origin = this.model.position.clone();
         const project = (point: THREE.Vector3) => {
@@ -1826,39 +1809,46 @@ export class ArchiveScene {
             row: (-this.rail.value - 2.17) / spacing.row + MUSIC_ARRAY_VIEW.centerRow },
           { lane: { x: lane.x - p.x, y: lane.y - p.y }, row: { x: row.x - p.x, y: row.y - p.y } }, performance.now());
       }
-      if (this.canInspect) {
-        this.dragging = true;
-        canvas.setPointerCapture(e.pointerId);
-      }
+      this.dragging = this.canInspect;
     });
     canvas.addEventListener("pointermove", (e) => {
-      if (activePointer !== null && e.pointerId !== activePointer) return;
-      if (cancelled) return;
+      const current = press;
+      if (current && e.pointerId !== current.id) return;
+      if (current && e.pointerType === "mouse" && !(e.buttons & 1)) { cancelPointer(); return; }
       const r = canvas.getBoundingClientRect();
+      if (!r.width || !r.height) { cancelPointer(); return; }
       if (e.pointerType === "mouse") this.pointer.set(
         (e.clientX - r.left) / r.width - 0.5,
         (e.clientY - r.top) / r.height - 0.5,
       );
-      if (this.matrixDrag.active && activePointer === e.pointerId && this.matrixDrag.move(e.clientX, e.clientY, performance.now())) {
+      // ARRAY tolerates a wider single pick, but neither half of a double-click
+      // may leave the smaller radius, even on a reversal within one frame.
+      if (current && current.travel <= current.threshold) {
+        const distance = (p: PointerEvent) => Math.hypot(p.clientX - current.x, p.clientY - current.y);
+        current.travel = Math.max(current.travel, distance(e));
+        if (current.travel <= current.threshold && e.getCoalescedEvents) {
+          for (const sample of e.getCoalescedEvents()) current.travel = Math.max(current.travel, distance(sample));
+        }
+        if (current.travel > doubleClickSlop) clearClicks();
+      }
+      if (current?.matrix && e.pointerType === "mouse" && this.matrixDrag.move(e.clientX, e.clientY, performance.now())) {
         this.hoveredEntryKey = undefined; this.matrixHoverCell = undefined;
-        firstAlbumClick = doubleAlbumClick = punkClick = null;
-        pointerUpClick.eligible = false;
         this.lastInteraction = this.clock;
         canvas.style.cursor = "grabbing";
         this.onHover?.(null);
         return;
       }
-      if (this.dragging) {
+      if (current && this.dragging) {
         if (!this.canInspect) {
           this.dragging = false;
           return;
         }
         this.targetRotation = THREE.MathUtils.clamp(
-          this.targetRotation + (e.clientX - previousX) * 0.004,
+          this.targetRotation + (e.clientX - current.previousX) * 0.004,
           -0.8,
           0.8,
         );
-        previousX = e.clientX;
+        current.previousX = e.clientX;
         return;
       }
       if (e.pointerType !== "mouse") return;
@@ -1873,140 +1863,72 @@ export class ArchiveScene {
       this.onHover?.(hit?.index ?? null);
     });
     canvas.addEventListener("pointerup", (e) => {
-      pointers.delete(e.pointerId);
-      if (e.pointerId !== activePointer) return;
-      activePointer = null;
+      if (!press || e.pointerId !== press.id) return;
+      const current = press;
+      press = undefined;
       this.dragging = false;
-      const matrixDragged = this.matrixDrag.active && this.matrixDrag.end(performance.now());
-      pointerUpClick = {
-        eligible: false,
-        pointerType: e.pointerType,
-        index: null,
-        cell: null,
-        design: this.musicStyle.design,
-      };
-      if (matrixDragged) { firstAlbumClick = doubleAlbumClick = punkClick = null; canvas.style.cursor = "grab"; return; }
-      if (cancelled) return;
+      if (current.matrix && this.matrixDrag.end(performance.now())) {
+        clearClicks(); canvas.style.cursor = "grab"; return;
+      }
+      const dx = e.clientX - current.x, dy = e.clientY - current.y;
       if (e.pointerType !== "mouse" && this.detail < 0.2 && this.reveal >= 0.8 && this.loaded) {
-        const swipe = swipeDirection(e.clientX - startX, e.clientY - startY, performance.now() - started);
+        const swipe = swipeDirection(dx, dy, performance.now() - current.started);
         if (swipe) { this.onNavigate?.(swipe.axis, swipe.direction); return; }
       }
-      if (
-        Math.hypot(e.clientX - startX, e.clientY - startY) > (musicLibrary ? musicPointerDragThreshold(this.displayLayout.effective) : 6) ||
-        this.detail > 0.2 ||
-        this.reveal < 0.8 ||
-        !this.loaded
-        || !records.length
-      ) { punkClick=null;return; }
-      if (musicLibrary) {
-        const hit = hitAt(e.clientX, e.clientY);
-        if (hit) {
-          const { index, cell } = hit;
-          const focused=getMusicFocusedEntry(fileAtSlot(this.selectedSlot));
-          const wasSelected=index===fileAtSlot(this.selectedSlot)&&sameCell(cell,this.selectedCell)&&(!cell.foobarEntryKey||cell.foobarEntryKey===focused?.key);
-          pointerUpClick = {
-            eligible: e.pointerType === "mouse",
-            pointerType: e.pointerType,
-            index,
-            cell,
-            design: this.musicStyle.design,
-          };
-          if (!wasSelected) this.onSelect?.(index, cell);
-          const now=performance.now(),key=cell.foobarEntryKey??String(index);
-          if(wasSelected&&e.pointerType==='mouse'&&albumOpenInputReady()) {
-            if(punkClick&&punkClick.key===key&&now-punkClick.time<=560&&Math.hypot(e.clientX-punkClick.x,e.clientY-punkClick.y)<=24) {
-              punkClick=null;firstAlbumClick=null;doubleAlbumClick=null;this.onOpenAlbum?.(index);
-            } else punkClick={key,index,x:e.clientX,y:e.clientY,time:now};
-          } else punkClick=null;
-        } else punkClick=null;
-        return;
+      const travel = Math.max(current.travel, Math.hypot(dx, dy));
+      if (travel > current.threshold || (e.pointerType === "mouse" && e.button !== 0) ||
+        this.detail > 0.2 || this.reveal < 0.8 || !this.loaded || !records.length) {
+        clearClicks(); return;
       }
       const hit = hitAt(e.clientX, e.clientY);
-      if (hit) {
-        const { index, cell } = hit;
-        pointerUpClick = {
-          eligible: e.pointerType === "mouse",
-          pointerType: e.pointerType,
-          index,
-          cell,
-          design: this.musicStyle.design,
-        };
-        if (index !== fileAtSlot(this.selectedSlot) || !sameCell(cell, this.selectedCell))
-          this.onSelect?.(index, cell);
+      if (!hit) { clearClicks(); return; }
+      if (!isCurrentHit(hit)) {
+        clearClicks();
+        this.onSelect?.(hit.index, hit.cell);
+        // The first click may itself select the case. A deferred or rejected
+        // selection cannot start a double-click on whatever replaces it.
+        if (!isCurrentHit(hit)) return;
       }
+      if (e.pointerType === "mouse" && travel <= doubleClickSlop && albumOpenInputReady()) released = hit;
+      else clearClicks();
     });
+    // Let the platform decide what constitutes a double-click. Two nearby
+    // pointerups also occur during a re-grab and need not be a double-click.
+    const sameHit = (a: Hit, b: Hit) => a.index === b.index && sameCell(a.cell, b.cell) &&
+      a.cell.foobarEntryKey === b.cell.foobarEntryKey;
     canvas.addEventListener("click", (e) => {
-      const eventPointerType = "pointerType" in e ? (e as PointerEvent).pointerType : "";
-      if (
-        !albumOpenInputReady() ||
-        !pointerUpClick.eligible ||
-        pointerUpClick.pointerType !== "mouse" ||
-        (eventPointerType && eventPointerType !== "mouse") ||
-        pointerUpClick.index === null ||
-        !pointerUpClick.cell
-      ) {
-        firstAlbumClick = null;
-        doubleAlbumClick = null;
-        return;
-      }
-      if (e.detail === 1) {
-        firstAlbumClick = {
-          index: pointerUpClick.index,
-          cell: { ...pointerUpClick.cell },
-          design: pointerUpClick.design,
-        };
-        doubleAlbumClick = null;
-      } else if (
-        e.detail === 2 &&
-        firstAlbumClick?.index === pointerUpClick.index &&
-        firstAlbumClick.design === pointerUpClick.design &&
-        (musicLibrary ? firstAlbumClick.cell.foobarEntryKey===pointerUpClick.cell.foobarEntryKey : sameCell(firstAlbumClick.cell, pointerUpClick.cell))
-      ) {
-        doubleAlbumClick = {
-          index: pointerUpClick.index,
-          cell: { ...pointerUpClick.cell },
-          design: pointerUpClick.design,
-        };
-      } else {
-        firstAlbumClick = null;
-        doubleAlbumClick = null;
+      const hit = released, previous = clicked;
+      clearClicks();
+      if (!hit || !albumOpenInputReady() || ("pointerType" in e && e.pointerType && e.pointerType !== "mouse")) return;
+      if (e.detail === 1 || (e.detail === 2 && previous?.detail === 1 &&
+        previous.design === this.musicStyle.design && sameHit(previous, hit))) {
+        clicked = { ...hit, design: this.musicStyle.design, detail: e.detail };
       }
     });
     canvas.addEventListener("dblclick", (e) => {
-      const clickTarget = doubleAlbumClick;
-      doubleAlbumClick = null;
-      if (
-        e.detail !== 2 ||
-        !clickTarget ||
-        !pointerUpClick.eligible ||
-        pointerUpClick.pointerType !== "mouse" ||
-        !albumOpenInputReady() ||
-        clickTarget.design !== this.musicStyle.design
-      ) return;
+      const target = clicked;
+      clearClicks();
+      if (e.detail !== 2 || target?.detail !== 2 || !albumOpenInputReady() || target.design !== this.musicStyle.design) return;
       const hit = hitAt(e.clientX, e.clientY);
-      if (!hit || hit.index !== clickTarget.index || hit.index !== fileAtSlot(this.selectedSlot)) return;
-      if(musicLibrary&&hit.cell.foobarEntryKey!==clickTarget.cell.foobarEntryKey)return;
-      if (!musicLibrary &&
-        (!sameCell(hit.cell, clickTarget.cell) || !sameCell(hit.cell, this.selectedCell))) return;
-      this.onOpenAlbum?.(hit.index);
-      firstAlbumClick = null;
+      if (hit && sameHit(hit, target) && isCurrentHit(hit))
+        this.onOpenAlbum?.(hit.index);
     });
-    canvas.addEventListener("pointercancel", (e) => {
-      this.matrixDrag.clear();
-      pointers.delete(e.pointerId);
-      if (e.pointerId === activePointer) { activePointer = null; cancelled = true; this.dragging = false; }
-    });
-    canvas.addEventListener("lostpointercapture", (e) => {
-      pointers.delete(e.pointerId);
-      if (e.pointerId === activePointer) { activePointer = null; this.dragging = false; this.matrixDrag.clear(); }
-    });
-    canvas.addEventListener("pointerleave", () => {
+    const clearHover = () => {
       this.pointer.set(0, 0);
       this.hoveredEntryKey = undefined;
       this.matrixHoverCell = undefined;
       this.onHover?.(null);
-    });
-    window.addEventListener("blur", () => { this.matrixDrag.clear(); this.matrixHoverCell = undefined; });
+    };
+    const interrupt = () => { cancelPointer(); clearHover(); };
+    // Normal pointerup also releases capture, before click. Only an unexpected
+    // loss while still pressed should suppress the click or discard inertia.
+    const lost = (e: PointerEvent) => { if (press?.id === e.pointerId) interrupt(); };
+    canvas.addEventListener("pointercancel", lost);
+    canvas.addEventListener("lostpointercapture", lost);
+    canvas.addEventListener("pointerleave", clearHover);
+    window.addEventListener("blur", interrupt);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) interrupt(); });
+    return cancelPointer;
   }
   /** Keep input/animation updates current without queuing obsolete GPU frames. */
   updateForDisplay(time: number, cinematic?: Parameters<ArchiveScene["update"]>[1],

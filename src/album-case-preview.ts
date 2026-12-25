@@ -13,8 +13,7 @@ import { isHiResAlbum } from "./hi-res";
 import { prepareHiResGold } from "./hi-res-gold";
 import { createAlbumPrintMaterial } from "./music-model.ts";
 import { CaseAlbumInfo } from "./rhine-album-info";
-import { previewDimensions } from "./render-quality";
-import type { RenderQuality } from "./render-quality.ts";
+import { previewDimensions, textureFiltering, transmissionScale, type RenderQuality } from "./render-quality";
 
 export type AlbumCasePreviewOptions = {
   getSettings: () => CaseSettings;
@@ -88,6 +87,7 @@ export function setupAlbumCasePreview(
   let cachedSettingsDesign: "rhine" | "archive" | undefined;
   let cachedSettings: CaseSettings | undefined;
   let renderer: THREE.WebGLRenderer | undefined;
+  let rendererAntialias = false;
   let scene: THREE.Scene | undefined;
   let camera: THREE.PerspectiveCamera | undefined;
   let studio: ReturnType<typeof createCaseStudioLighting> | undefined;
@@ -144,7 +144,6 @@ export function setupAlbumCasePreview(
       settings.appearances[structure],
       theme,
       quality.lighting,
-      quality.transmission,
     ]);
     const coverKey = coverKeyFor(album, theme);
     const albumInfoKey = albumInfoKeyFor(album);
@@ -191,10 +190,10 @@ export function setupAlbumCasePreview(
     if (!renderer || !studio) return;
     studio.setTheme(next.theme);
     studio.setQuality(next.quality);
-    renderer.transmissionResolutionScale = next.quality.transmission;
+    renderer.transmissionResolutionScale = transmissionScale(next.quality);
     const coverTexture = coverMaterial?.map;
     if (coverTexture) {
-      const anisotropy = Math.max(1, Math.min(next.quality.anisotropy, renderer.capabilities.getMaxAnisotropy()));
+      const anisotropy = textureFiltering(renderer.capabilities.getMaxAnisotropy());
       if (coverTexture.anisotropy !== anisotropy) {
         coverTexture.anisotropy = anisotropy;
         coverTexture.needsUpdate = true;
@@ -204,13 +203,18 @@ export function setupAlbumCasePreview(
   }
 
   function createRenderer(next: PreviewSnapshot): boolean {
-    if (renderer) return true;
+    // Snapshots can advance while hidden. Compare the immutable context option
+    // we actually requested, not the last (possibly unrendered) snapshot.
+    const antialias = next.quality.antialias !== "off";
+    if (renderer && rendererAntialias === antialias) return true;
+    if (renderer) disposeRenderer();
     try {
       renderer = new THREE.WebGLRenderer({
         alpha: true,
-        antialias: next.quality.antialias !== "off",
+        antialias,
         premultipliedAlpha: false,
       });
+      rendererAntialias = antialias;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = next.theme === "night" ? 1.08 : 1.05;
@@ -234,7 +238,7 @@ export function setupAlbumCasePreview(
       studio = createCaseStudioLighting(renderer, scene);
       studio.setTheme(next.theme);
       studio.setQuality(next.quality);
-      renderer.transmissionResolutionScale = next.quality.transmission;
+      renderer.transmissionResolutionScale = transmissionScale(next.quality);
       if (!coverMesh) {
         const cover = getCaseLayout().cover;
         coverGeometry = new THREE.PlaneGeometry(cover.width, cover.height);
@@ -297,7 +301,7 @@ export function setupAlbumCasePreview(
       renderer.capabilities.maxTextureSize,
     );
     renderer.setDrawingBufferSize(dimensions.width, dimensions.height, 1);
-    renderer.transmissionResolutionScale = snapshot.quality.transmission;
+    renderer.transmissionResolutionScale = transmissionScale(snapshot.quality);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     if (model) fitCamera();
@@ -383,7 +387,7 @@ export function setupAlbumCasePreview(
           }
           loaded.colorSpace = THREE.SRGBColorSpace;
           loaded.anisotropy = renderer
-            ? Math.max(1, Math.min(next.quality.anisotropy, renderer.capabilities.getMaxAnisotropy()))
+            ? textureFiltering(renderer.capabilities.getMaxAnisotropy())
             : 1;
           loaded.needsUpdate = true;
           setCoverTexture(loaded);
@@ -460,7 +464,7 @@ export function setupAlbumCasePreview(
       disposeAlbumInfo();
       return;
     }
-    const anisotropy = Math.max(1, Math.min(next.quality.anisotropy, renderer.capabilities.getMaxAnisotropy()));
+    const anisotropy = textureFiltering(renderer.capabilities.getMaxAnisotropy());
     if (!albumInfo || albumInfoStructure !== next.structure || albumInfoAnisotropy !== anisotropy) {
       disposeAlbumInfo();
       const info = albumInfo = new CaseAlbumInfo(
@@ -542,10 +546,7 @@ export function setupAlbumCasePreview(
     if (!model || !scene || !camera || !renderer) return;
     if (next.structure === "minimal") prepareHiResGold(model, isHiResAlbum(next.album.record?.album));
     if (forceAppearance || appearanceKey !== next.appearanceKey) {
-      applyCaseAppearance(model, next.settings.appearances[next.structure], {
-        lighting: next.theme === "night" ? "refined" : "baseline",
-        transmission: next.quality.transmission,
-      });
+      applyCaseAppearance(model, next.settings.appearances[next.structure]);
       appearanceKey = next.appearanceKey;
     }
     updateCoverLayout();
@@ -605,14 +606,6 @@ export function setupAlbumCasePreview(
   function applySnapshot(next: PreviewSnapshot, previous?: PreviewSnapshot): void {
     host.dataset.caseStructure = next.structure;
     if (!createRenderer(next)) return;
-
-    const antialiasChanged = !!previous && (previous.quality.antialias !== next.quality.antialias);
-    if (antialiasChanged && renderer) {
-      const wasReady = model && modelKey === next.modelKey;
-      disposeRenderer();
-      if (!createRenderer(next)) return;
-      if (wasReady && readonlyCanvas) readonlyCanvas.hidden = false;
-    }
 
     applyThemeAndQuality(next);
     setCover(next);

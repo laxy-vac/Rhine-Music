@@ -33,7 +33,7 @@ function fixture(t, kernel = 64) {
 }
 
 test('AO preserves full-resolution shared depth and all samples across spatial phases', t => {
-  for (const [size, phases] of [[64, 4], [32, 2], [16, 1]]) {
+  for (const [size, phases] of [[64, 4], [32, 4], [16, 1]]) {
     const { ao, draw, renderer, read } = fixture(t, size);
     const depth = ao.normalRenderTarget.depthTexture;
     ao.adaptiveSampling = true;
@@ -47,6 +47,7 @@ test('AO preserves full-resolution shared depth and all samples across spatial p
     assert.equal(ao.ssaoMaterial.defines.KERNEL_SIZE, size);
     assert.equal(ao.ssaoMaterial.defines.MUSIC_AO_PHASES, phases);
     assert.equal(ao.blurMaterial.defines.MUSIC_AO_PHASES, phases);
+    if (size === 32) assert.equal(size / phases, 8, 'native contact-shadow tap budget');
     const weights = [1, 2, 2, 2, 1];
     function phaseAt(x, y) {
       const a = (x ^ (y >> 1)) & 1, b = (y ^ (x >> 1)) & 1;

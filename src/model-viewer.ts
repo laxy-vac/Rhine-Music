@@ -9,7 +9,7 @@ import { getCaseLayout } from "./case-layout.ts";
 import { setCaseAlbumOcclusion } from "./case-materials";
 import type { MusicAlbum } from "./music-types";
 import { ViewerTheme, type ViewerThemeName } from "./viewer-theme";
-import { normalizeQuality, type RenderQuality } from "./render-quality";
+import { normalizeQuality, textureFiltering, type RenderQuality } from "./render-quality";
 import {
   applyTextureQuality,
   createViewerPipeline,
@@ -43,6 +43,7 @@ export class ModelViewer {
   private renderer: THREE.WebGLRenderer;
   private pipeline: ReturnType<typeof createViewerPipeline>;
   private quality = normalizeQuality(undefined);
+  private useComposer = false;
   private appliedQuality = "";
   private scene = new THREE.Scene();
   private theme?: ViewerThemeName;
@@ -232,7 +233,7 @@ export class ModelViewer {
     });
     const cover = new ViewerAlbumCover(
       this.album,
-      this.renderer.capabilities.getMaxAnisotropy(),
+      textureFiltering(this.renderer.capabilities.getMaxAnisotropy()),
       layout.cover,
       thickness,
     );
@@ -244,7 +245,7 @@ export class ModelViewer {
     printGroup.add(cover.mesh);
     if (thickness > 0 && cover.insert?.visible)
       setCaseAlbumOcclusion(this.source.model, true);
-    applyTextureQuality(cover.mesh, this.renderer, this.quality);
+    applyTextureQuality(cover.mesh, this.renderer);
     void cover.ready.then(() => {
       if (this.albumCover === cover && this.isOpen && !this.closing) this.update(this.lastTime);
     });
@@ -319,7 +320,7 @@ export class ModelViewer {
       this.scene.add(source.model);
       if (this.theme) this.themeAppearance.applyModel(source.model);
       this.attachAlbumCover();
-      applyTextureQuality(source.model, this.renderer, this.quality);
+      applyTextureQuality(source.model, this.renderer);
       this.loading = false;
       loading.hidden = true;
       this.controls.enabled = true;
@@ -598,8 +599,7 @@ export class ModelViewer {
     if (this.appliedQuality === key) return;
     this.appliedQuality = key;
     this.quality = normalizeQuality(quality);
-    this.pipeline.smaa.enabled = this.quality.antialias === "smaa";
-    applyTextureQuality(this.scene, this.renderer, this.quality);
+    applyTextureQuality(this.scene, this.renderer);
     this.resize();
   }
 
@@ -607,12 +607,17 @@ export class ModelViewer {
     if (!this.isOpen) return;
     const width = this.canvasHost.clientWidth,
       height = this.canvasHost.clientHeight;
-    resizeQuality(
+    const size = resizeQuality(
       this.renderer,
       this.pipeline.composer,
       this.canvasHost,
       this.quality,
     );
+    // The directly antialiased canvas cannot produce a different internal
+    // resolution. Use the fullscreen output pass for either scaling direction.
+    const scaled = size.width !== size.displayWidth || size.height !== size.displayHeight;
+    this.useComposer = scaled || this.quality.antialias === "smaa";
+    this.pipeline.smaa.enabled = this.useComposer && this.quality.antialias !== "off";
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.controlCamera.aspect = this.camera.aspect;
@@ -674,7 +679,7 @@ export class ModelViewer {
     fog.near = Math.max(0, objectDistance - 1);
     fog.far = objectDistance + 12;
     if (this.theme) this.themeAppearance.update(this.camera);
-    if (this.quality.antialias === "smaa") this.pipeline.composer.render();
+    if (this.useComposer) this.pipeline.composer.render();
     else this.renderer.render(this.scene, this.camera);
     this.root.dataset.stats = JSON.stringify({
       ready: Boolean(this.source),

@@ -1,9 +1,10 @@
-import { trUi, ui } from "./i18n.ts";
-import { presetLabels, qualityPresets, resolutionSettings, type QualityPreset, type RenderQuality, type ResolutionSettings } from "./render-quality.ts";
+import { trUi, ui, uiLanguage } from "./i18n.ts";
+import { frameRateLimits, normalizeQuality, presetLabels, qualityPresets, resolutionSettings, type QualityPreset, type RenderQuality, type ResolutionSettings } from "./render-quality.ts";
 import type { CaseSettings } from "./case-settings";
 import type { MusicStyle } from "./music-style";
 
-export type QualityScenario = "shelf" | "case";
+export const qualityScenarios = ["matrix", "shelf", "opening", "closing"] as const;
+export type QualityScenario = (typeof qualityScenarios)[number];
 
 export type QualityScenarioMetrics = {
   scenario: QualityScenario;
@@ -19,6 +20,7 @@ export type QualityPresetMetrics = {
 };
 
 export type QualityDetectionResult = {
+  targetFps: number;
   recommendation: QualityPreset | null;
   effectiveLayout: "shelf";
   renderBackend: "three-webgl";
@@ -31,42 +33,59 @@ export type QualityDetectionOptions = {
   getCaseSettings: () => CaseSettings;
   getSize: () => { width: number; height: number };
   getResolution: () => ResolutionSettings;
+  getMaxFps: () => RenderQuality["maxFps"];
+  getWave: () => RenderQuality["wave"];
   apply: (quality: RenderQuality) => void;
 };
 
-export const QUALITY_DETECTION_TARGET_FPS = 60;
+type DetectionSettings = Pick<RenderQuality, "maxFps" | "wave"> & { resolution: ResolutionSettings };
+
+export function isDetectionWave(value: unknown): value is RenderQuality["wave"] {
+  return typeof value === "string" && normalizeQuality({ wave: value }).wave === value;
+}
+
+export function detectionQuality(preset: QualityPreset, { resolution, maxFps, wave }: DetectionSettings): RenderQuality {
+  return { ...qualityPresets[preset], ...resolutionSettings(resolution), maxFps, wave };
+}
+
+const MAX_TARGET_FPS = 120;
 export const QUALITY_DETECTION_MIN_SAMPLES = 60;
-const QUALITY_DETECTION_STABLE_FPS = 59.5;
-const QUALITY_DETECTION_MAX_P95_MS = (1000 / QUALITY_DETECTION_TARGET_FPS) * 1.5;
 const QUALITY_DETECTION_MAX_SLOW_PERCENT = 5;
 const PROTOCOL = "personal-music-player-quality-benchmark-v1";
 const PRESET_ORDER = Object.keys(qualityPresets) as QualityPreset[];
-const REQUIRED_SCENARIOS: QualityScenario[] = ["shelf", "case"];
+export function detectionTargetFps(intervals: readonly number[], maxFps: RenderQuality["maxFps"]): number {
+  if (!frameRateLimits.includes(maxFps) || !intervals.length || intervals.some(ms => !Number.isFinite(ms) || ms <= 0))
+    throw new Error("检测刷新率无效，请重新检测。");
+  const sorted = [...intervals].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  return Math.min(MAX_TARGET_FPS, maxFps || MAX_TARGET_FPS, Math.round(1000 / median));
+}
 
-export function isStableQualityScenario(value: QualityScenarioMetrics | undefined): boolean {
-  return !!value && Number.isFinite(value.fps) && value.fps >= 0 &&
+export const slowFrameThreshold = (targetFps: number) => 1500 / targetFps;
+
+export function isStableQualityScenario(value: QualityScenarioMetrics | undefined, targetFps: number): boolean {
+  return Number.isInteger(targetFps) && targetFps > 0 && targetFps <= MAX_TARGET_FPS &&
+    !!value && Number.isFinite(value.fps) && value.fps >= targetFps - 0.5 &&
     Number.isFinite(value.p95FrameMs) && value.p95FrameMs >= 0 &&
     Number.isFinite(value.slowFramePercent) && value.slowFramePercent >= 0 && value.slowFramePercent <= 100 &&
     Number.isInteger(value.samples) && value.samples >= QUALITY_DETECTION_MIN_SAMPLES &&
-    value.fps >= QUALITY_DETECTION_STABLE_FPS &&
-    value.p95FrameMs <= QUALITY_DETECTION_MAX_P95_MS &&
+    value.p95FrameMs <= slowFrameThreshold(targetFps) &&
     value.slowFramePercent <= QUALITY_DETECTION_MAX_SLOW_PERCENT;
 }
 
-export function recommendQuality(measurements: readonly QualityPresetMetrics[]): QualityPreset | null {
+export function recommendQuality(measurements: readonly QualityPresetMetrics[], targetFps: number): QualityPreset | null {
   if (measurements.length !== PRESET_ORDER.length) return null;
   const byPreset = new Map(measurements.map(result => [result.preset, result]));
   if (byPreset.size !== PRESET_ORDER.length || PRESET_ORDER.some(preset => !byPreset.has(preset))) return null;
   for (const result of measurements) {
-    if (result.scenarios.length !== REQUIRED_SCENARIOS.length ||
-        new Set(result.scenarios.map(item => item.scenario)).size !== REQUIRED_SCENARIOS.length ||
-        REQUIRED_SCENARIOS.some(scenario => !result.scenarios.some(item => item.scenario === scenario))) return null;
+    if (result.scenarios.length !== qualityScenarios.length ||
+        qualityScenarios.some(scenario => !result.scenarios.some(item => item.scenario === scenario))) return null;
   }
   let recommendation: QualityPreset | null = null;
   for (const preset of PRESET_ORDER) {
     const result = byPreset.get(preset);
-    if (!result || REQUIRED_SCENARIOS.some(scenario =>
-      !isStableQualityScenario(result.scenarios.find(item => item.scenario === scenario)))) continue;
+    if (!result || !result.scenarios.every(item => isStableQualityScenario(item, targetFps))) continue;
     recommendation = preset;
   }
   return recommendation;
@@ -93,7 +112,7 @@ function isPreset(value: unknown): value is QualityPreset {
 
 function parseScenarioMetrics(value: unknown): value is QualityScenarioMetrics {
   if (!isRecord(value)) return false;
-  return (value.scenario === "shelf" || value.scenario === "case") &&
+  return qualityScenarios.some(scenario => scenario === value.scenario) &&
     typeof value.fps === "number" && Number.isFinite(value.fps) &&
     typeof value.p95FrameMs === "number" && Number.isFinite(value.p95FrameMs) &&
     typeof value.slowFramePercent === "number" && Number.isFinite(value.slowFramePercent) &&
@@ -101,24 +120,26 @@ function parseScenarioMetrics(value: unknown): value is QualityScenarioMetrics {
     typeof value.samples === "number" && Number.isFinite(value.samples) && Number.isInteger(value.samples) && value.samples >= 0;
 }
 
-function parseDetectionResult(value: unknown): QualityDetectionResult | undefined {
+export function parseDetectionResult(value: unknown, maxFps: RenderQuality["maxFps"]): QualityDetectionResult | undefined {
   if (!isRecord(value) || value.effectiveLayout !== "shelf" || value.renderBackend !== "three-webgl" ||
+      typeof value.targetFps !== "number" || !Number.isInteger(value.targetFps) || value.targetFps <= 0 ||
+      value.targetFps > Math.min(MAX_TARGET_FPS, maxFps || MAX_TARGET_FPS) ||
       !Array.isArray(value.measurements) || value.measurements.length !== PRESET_ORDER.length) return;
   const measurements: QualityPresetMetrics[] = [];
   const seenPresets = new Set<QualityPreset>();
   for (const entry of value.measurements) {
     if (!isRecord(entry) || !isPreset(entry.preset) || !Array.isArray(entry.scenarios) ||
-        entry.scenarios.length !== REQUIRED_SCENARIOS.length || !entry.scenarios.every(parseScenarioMetrics) ||
+        entry.scenarios.length !== qualityScenarios.length || !entry.scenarios.every(parseScenarioMetrics) ||
         seenPresets.has(entry.preset)) return;
     const scenarios = entry.scenarios as QualityScenarioMetrics[];
-    if (new Set(scenarios.map(item => item.scenario)).size !== REQUIRED_SCENARIOS.length ||
-        REQUIRED_SCENARIOS.some(scenario => !scenarios.some(item => item.scenario === scenario))) return;
+    if (qualityScenarios.some(scenario => !scenarios.some(item => item.scenario === scenario))) return;
     seenPresets.add(entry.preset);
     measurements.push({ preset: entry.preset, scenarios });
   }
   if (PRESET_ORDER.some(preset => !seenPresets.has(preset))) return;
   return {
-    recommendation: recommendQuality(measurements),
+    targetFps: value.targetFps,
+    recommendation: recommendQuality(measurements, value.targetFps),
     effectiveLayout: "shelf",
     renderBackend: "three-webgl",
     measurements,
@@ -181,7 +202,10 @@ function makeStyles(doc: Document): HTMLStyleElement {
 }
 
 function scenarioLabel(scenario: QualityScenario): string {
-  return scenario === "shelf" ? trUi("货架浏览") : trUi("开盒与收盒");
+  if (scenario === "matrix") return "MATRIX";
+  if (scenario === "shelf") return "ARRAY";
+  if (scenario === "opening") return uiLanguage() === "en" ? "Open" : "开盒";
+  return uiLanguage() === "en" ? "Close" : "收盒";
 }
 
 function formatMetric(value: number | undefined, suffix = ""): string {
@@ -192,15 +216,16 @@ function renderResultTable(root: HTMLElement, result: QualityDetectionResult) {
   root.replaceChildren();
   const recommendation = document.createElement("p");
   recommendation.className = "quality-detection__recommendation";
-  recommendation.textContent = result.recommendation
+  const target = uiLanguage() === "en" ? "Conservative target" : "保守检测目标";
+  recommendation.textContent = `${target} ${result.targetFps} FPS · ` + (result.recommendation
     ? ui`建议采用 ${presetLabels[result.recommendation]}。`
-    : ui`最低画质也未达到稳定 60 FPS，本次没有画质建议。`;
+    : uiLanguage() === "en" ? "No preset reached the target consistently. Settings unchanged." : "没有档位稳定达标，设置未更改。");
   root.append(recommendation);
 
   const table = document.createElement("table");
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
-  for (const label of [trUi("预设"), trUi("货架 FPS"), trUi("开盒/收盒 FPS"), `P95 ${trUi("帧间隔")}`, trUi("慢帧"), trUi("有效帧")]) {
+  for (const label of [trUi("预设"), ...qualityScenarios.map(scenario => `${scenarioLabel(scenario)} FPS`), `P95 ${trUi("帧间隔")}`, trUi("慢帧"), trUi("有效帧")]) {
     const cell = document.createElement("th");
     cell.textContent = label;
     headRow.append(cell);
@@ -209,15 +234,13 @@ function renderResultTable(root: HTMLElement, result: QualityDetectionResult) {
   const body = document.createElement("tbody");
   for (const measurement of result.measurements) {
     const row = document.createElement("tr");
-    const shelf = measurement.scenarios.find(item => item.scenario === "shelf");
-    const caseScene = measurement.scenarios.find(item => item.scenario === "case");
+    const { scenarios } = measurement;
     const values = [
       presetLabels[measurement.preset],
-      formatMetric(shelf?.fps),
-      formatMetric(caseScene?.fps),
-      formatMetric(Math.max(shelf?.p95FrameMs ?? 0, caseScene?.p95FrameMs ?? 0), " ms"),
-      formatMetric(Math.max(shelf?.slowFramePercent ?? 0, caseScene?.slowFramePercent ?? 0), "%"),
-      String(Math.min(shelf?.samples ?? 0, caseScene?.samples ?? 0)),
+      ...qualityScenarios.map(scenario => formatMetric(scenarios.find(item => item.scenario === scenario)?.fps)),
+      formatMetric(Math.max(...scenarios.map(item => item.p95FrameMs)), " ms"),
+      formatMetric(Math.max(...scenarios.map(item => item.slowFramePercent)), "%"),
+      String(Math.min(...scenarios.map(item => item.samples))),
     ];
     for (const value of values) {
       const cell = document.createElement("td");
@@ -240,7 +263,10 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
   section.dataset.design = options.getStyle().design;
   section.dataset.theme = options.getTheme();
   section.setAttribute("aria-label", trUi("主动性能检测"));
-  section.innerHTML = ui`<div class="quality-detection__head"><div><h3>PERFORMANCE CHECK</h3><p>${trUi("使用固定合成场景检查货架移动与开盒动画，不读取曲库，也不会播放音频。")}</p></div><button type="button" class="quality-detection__button" data-quality-detection-start>${trUi("开始检测")}</button></div><p class="quality-detection__status" data-quality-detection-status aria-live="polite">${trUi("建议在播放器前台运行检测。")}</p><div class="quality-detection__results" data-quality-detection-results hidden></div><button type="button" class="quality-detection__button quality-detection__apply" data-quality-detection-apply hidden>${trUi("采用推荐画质")}</button><p class="quality-detection__note">${trUi("检测会逐帧等待 GPU 完成，结果偏保守；日常使用不会自动切换画质。")}</p>`;
+  const description = uiLanguage() === "en"
+    ? "Test MATRIX, ARRAY and case opening/closing with synthetic albums. No library access or audio. The target follows idle refresh and your frame limit, up to 120 FPS."
+    : "用合成专辑检测 MATRIX 连切、ARRAY 同架浏览和开合，不读取曲库或播放音频。目标取空载刷新率与帧率上限的较低值，最高 120 FPS。";
+  section.innerHTML = ui`<div class="quality-detection__head"><div><h3>PERFORMANCE CHECK</h3><p>${description}</p></div><button type="button" class="quality-detection__button" data-quality-detection-start>${trUi("开始检测")}</button></div><p class="quality-detection__status" data-quality-detection-status aria-live="polite">${trUi("建议在播放器前台运行检测。")}</p><div class="quality-detection__results" data-quality-detection-results hidden></div><button type="button" class="quality-detection__button quality-detection__apply" data-quality-detection-apply hidden>${trUi("采用推荐画质")}</button><p class="quality-detection__note">${trUi("检测会逐帧等待 GPU 完成，结果偏保守；日常使用不会自动切换画质。")}</p>`;
   host.append(style, section);
 
   const startButton = section.querySelector<HTMLButtonElement>("[data-quality-detection-start]")!;
@@ -254,16 +280,39 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
   let cleanupActiveRun: (() => void) | undefined;
 
   const setStatus = (message: string) => { if (mounted) status.textContent = message; };
-  const readResolution = () => resolutionSettings(options.getResolution());
-  const contextKey = (resolution = readResolution()) => JSON.stringify({ size: readSize(options), dpr: win.devicePixelRatio, resolution,
+  const readSettings = (): DetectionSettings => ({
+    resolution: resolutionSettings(options.getResolution()), maxFps: options.getMaxFps(), wave: options.getWave(),
+  });
+  const contextKey = (settings = readSettings()) => JSON.stringify({ size: readSize(options), dpr: win.devicePixelRatio, settings,
     style: options.getStyle(), theme: options.getTheme(), caseSettings: options.getCaseSettings() });
 
-  const run = () => {
-    if (!mounted || cancelActiveRun) return;
+  const clearResult = () => {
     resultsRoot.hidden = true;
+    resultsRoot.replaceChildren();
     applyButton.hidden = true;
     lastResult = undefined;
     lastResultContext = "";
+  };
+  const invalidateResult = () => {
+    clearResult();
+    setStatus(trUi("场景或显示尺寸已改变，请重新检测。"));
+  };
+  // Read after delegated settings handlers have committed. No idle polling.
+  let pendingCheck: number | undefined;
+  const scheduleResultCheck = () => {
+    if (!lastResult || pendingCheck !== undefined) return;
+    pendingCheck = win.setTimeout(() => {
+      pendingCheck = undefined;
+      if (!mounted || !lastResult) return;
+      try { if (contextKey() === lastResultContext) return; }
+      catch { /* A temporarily invalid stage size also invalidates the result. */ }
+      invalidateResult();
+    }, 0);
+  };
+
+  const run = () => {
+    if (!mounted || cancelActiveRun) return;
+    clearResult();
 
     let size: { width: number; height: number };
     let token: string;
@@ -282,8 +331,8 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
     setStatus(trUi("正在准备隔离检测场景…"));
     const initialDpr = win.devicePixelRatio;
     const initialTheme = options.getTheme();
-    const resolution = readResolution();
-    const initialContext = contextKey(resolution);
+    const settings = readSettings();
+    const initialContext = contextKey(settings);
     const overlay = doc.createElement("div");
     overlay.className = "quality-benchmark-overlay";
     overlay.dataset.design = options.getStyle().design;
@@ -418,7 +467,7 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
         token,
         width: size.width,
         height: size.height,
-        resolution,
+        ...settings,
         style: cloneForMessage(options.getStyle()),
         theme: options.getTheme(),
         caseSettings: cloneForMessage(options.getCaseSettings()),
@@ -442,8 +491,8 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
         return;
       }
       if (message.type === "progress") {
-        if (!isPreset(message.preset) || (message.scenario !== "shelf" && message.scenario !== "case") ||
-            !Number.isFinite(message.progress) || !message.phase) return;
+        if (!isPreset(message.preset) || !message.scenario || !qualityScenarios.includes(message.scenario) ||
+            !Number.isFinite(message.progress) || !message.phase || !["loading", "warmup", "measuring"].includes(message.phase)) return;
         const progress = Math.max(0, Math.min(100, Number(message.progress)));
         progressFill.style.width = `${progress}%`;
         const phaseLabel = message.phase === "loading" ? trUi("初始化") : message.phase === "warmup" ? trUi("预热") : trUi("测量");
@@ -452,7 +501,7 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
       }
       if (message.type === "result") {
         if (!environmentIsUnchanged()) { cancelForEnvironmentChange(); return; }
-        const parsed = parseDetectionResult(message.result);
+        const parsed = parseDetectionResult(message.result, settings.maxFps);
         if (!parsed) {
           fail(trUi("检测结果无效，本次没有画质建议。"));
           return;
@@ -464,7 +513,7 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
         renderResultTable(resultsRoot, parsed);
         resultsRoot.hidden = false;
         applyButton.hidden = parsed.recommendation === null;
-        setStatus(trUi("检测完成。采用建议后才会更新播放器设置。"));
+        setStatus(parsed.recommendation ? trUi("检测完成。采用建议后才会更新播放器设置。") : "");
         startButton.focus({ preventScroll: true });
         return;
       }
@@ -505,13 +554,12 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
   const onApply = () => {
     if (!mounted || !lastResult?.recommendation) return;
     try {
-      const resolution = readResolution();
-      if (contextKey(resolution) !== lastResultContext) {
-        lastResult = undefined; lastResultContext = ""; applyButton.hidden = true; resultsRoot.hidden = true;
-        setStatus(trUi("场景或显示尺寸已改变，请重新检测。"));
+      const settings = readSettings();
+      if (contextKey(settings) !== lastResultContext) {
+        invalidateResult();
         return;
       }
-      options.apply({ ...qualityPresets[lastResult.recommendation], ...resolution });
+      options.apply(detectionQuality(lastResult.recommendation, settings));
       setStatus(ui`已采用 ${presetLabels[lastResult.recommendation]}。`);
     } catch (error) {
       setStatus((error as Error).message || trUi("无法应用推荐画质。"));
@@ -519,6 +567,10 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
   };
   startButton.addEventListener("click", onStart);
   applyButton.addEventListener("click", onApply);
+  doc.addEventListener("change", scheduleResultCheck, true);
+  doc.addEventListener("input", scheduleResultCheck, true);
+  win.addEventListener("resize", scheduleResultCheck);
+  win.visualViewport?.addEventListener("resize", scheduleResultCheck);
 
   return () => {
     if (!mounted) return;
@@ -527,6 +579,11 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
     cancelActiveRun?.();
     startButton.removeEventListener("click", onStart);
     applyButton.removeEventListener("click", onApply);
+    doc.removeEventListener("change", scheduleResultCheck, true);
+    doc.removeEventListener("input", scheduleResultCheck, true);
+    win.removeEventListener("resize", scheduleResultCheck);
+    win.visualViewport?.removeEventListener("resize", scheduleResultCheck);
+    win.clearTimeout(pendingCheck);
     section.remove();
     style.remove();
   };

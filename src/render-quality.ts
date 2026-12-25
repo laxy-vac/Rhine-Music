@@ -27,30 +27,40 @@ export type RenderQuality = {
   terminalLight: "off" | "local" | "full";
   renderResolution: Resolution;
   displayResolution: Resolution;
-  antialias: "off" | "smaa";
-  shadows: number;
-  aoSamples: number;
-  aoResolution: number;
+  antialias: "off" | "msaa" | "smaa";
+  shadowStyle: "off" | "cast" | "contact" | "full";
   depthOfField: number;
-  transmission: number;
-  anisotropy: number;
 };
+
+// These are implementation budgets, not separate quality sliders. The key
+// covers a fixed light-space window; preserve the original PCF footprint.
+export const shadowMapSize = 1024;
+export const contactKernelSize = 32;
+export function shadowEffects(style: RenderQuality["shadowStyle"]) {
+  return { cast: style === "cast" || style === "full", contact: style === "contact" || style === "full" };
+}
+
+export function textureFiltering(hardwareLimit: number) {
+  return Math.max(1, Math.min(8, hardwareLimit));
+}
+
+// Keep the glass and geometry on the same grid for the shared MSAA pass.
+// Fractional transmission is worthwhile only on the lightweight path.
+export function transmissionScale(quality: Pick<RenderQuality, "antialias">) {
+  return quality.antialias === "off" ? .5 : 1;
+}
 
 export const qualityPresets = {
   performance: {
     maxFps: 0,
     wave: "basic",
-    modelDetail: "low",
+    modelDetail: "medium",
     lighting: "basic",
     terminalLight: "off",
     ...automatic,
     antialias: "off",
-    shadows: 1024,
-    aoSamples: 0,
-    aoResolution: 0.5,
+    shadowStyle: "off",
     depthOfField: 0,
-    transmission: 0.5,
-    anisotropy: 4,
   },
   original: {
     maxFps: 0,
@@ -59,13 +69,9 @@ export const qualityPresets = {
     lighting: "high",
     terminalLight: "local",
     ...automatic,
-    antialias: "off",
-    shadows: 2048,
-    aoSamples: 32,
-    aoResolution: 1,
+    antialias: "msaa",
+    shadowStyle: "contact",
     depthOfField: 100,
-    transmission: 1,
-    anisotropy: 16,
   },
   high: {
     maxFps: 0,
@@ -74,13 +80,9 @@ export const qualityPresets = {
     lighting: "high",
     terminalLight: "full",
     ...automatic,
-    antialias: "smaa",
-    shadows: 4096,
-    aoSamples: 32,
-    aoResolution: 1,
+    antialias: "msaa",
+    shadowStyle: "full",
     depthOfField: 100,
-    transmission: 1,
-    anisotropy: 16,
   },
   ultra: {
     maxFps: 0,
@@ -90,12 +92,8 @@ export const qualityPresets = {
     terminalLight: "full",
     ...automatic,
     antialias: "smaa",
-    shadows: 4096,
-    aoSamples: 64,
-    aoResolution: 1,
+    shadowStyle: "full",
     depthOfField: 100,
-    transmission: 1,
-    anisotropy: 16,
   },
 } as const satisfies Record<string, RenderQuality>;
 export type QualityPreset = keyof typeof qualityPresets;
@@ -105,6 +103,26 @@ export const presetLabels: Record<QualityPreset, string> = {
   high: trUi("高画质"),
   ultra: trUi("极致"),
 };
+
+// Recognize the old factory profiles by their complete 3D settings, not the
+// last preset button clicked. The latter also survives custom edits.
+function previousPreset(v: Record<string, unknown>): QualityPreset | undefined {
+  if (v.shadowStyle !== undefined || typeof v.shadows !== "number") return;
+  const old = [v.modelDetail, v.lighting, v.antialias, v.shadows, v.aoSamples, v.aoResolution,
+    v.depthOfField, v.transmission, v.anisotropy];
+  const matches = (...values: unknown[]) => values.every((item, index) => item === old[index]);
+  if (matches("low", "basic", "off", 1024, 0, .5, 0, .5, 4)) return "performance";
+  if (matches("medium", "high", "off", 2048, 32, 1, 100, 1, 16)) return "original";
+  if (matches("high", "high", "smaa", 4096, 32, 1, 100, 1, 16)) return "high";
+  if (matches("high", "full", "smaa", 4096, 64, 1, 100, 1, 16)) return "ultra";
+}
+
+function legacyShadows(v: Record<string, unknown>, fallback: RenderQuality["shadowStyle"]) {
+  const defaults = shadowEffects(fallback);
+  const cast = member(v.shadows, [0, 1024, 2048, 4096], Number(defaults.cast)) > 0;
+  const contact = member(v.aoSamples, [0, 16, 32, 64], Number(defaults.contact)) > 0;
+  return cast ? contact ? "full" : "cast" : contact ? "contact" : "off";
+}
 
 const member = <T>(value: unknown, choices: readonly T[], fallback: T): T =>
   choices.includes(value as T) ? (value as T) : fallback;
@@ -123,19 +141,18 @@ export function normalizeQuality(
   value: unknown,
   legacyHigh = true,
 ): RenderQuality {
-  const base = qualityPresets.original;
-  const v =
+  const saved =
     value && typeof value === "object"
       ? (value as Record<string, unknown>)
       : {};
-  // Older low quality retained full resolution, shadows and transmission.
-  const fallback = legacyHigh
-    ? base
-    : { ...base, aoSamples: 0, depthOfField: 0 };
+  const oldPreset = previousPreset(saved);
+  const base = qualityPresets[oldPreset ?? "original"];
+  const v = oldPreset ? base : saved;
+  const fallback = legacyHigh ? base : { ...base, shadowStyle: "cast" as const, depthOfField: 0 };
   return {
-    maxFps: member(v.maxFps, frameRateLimits, 0),
+    maxFps: member(saved.maxFps, frameRateLimits, 0),
     wave: member(
-      v.wave,
+      saved.wave,
       ["off", "basic", "reduced", "full"] as const,
       base.wave,
     ),
@@ -150,26 +167,22 @@ export function normalizeQuality(
       base.lighting,
     ),
     terminalLight: member(
-      v.terminalLight,
+      saved.terminalLight,
       ["off", "local", "full"] as const,
       base.terminalLight,
     ),
-    ...resolutionSettings(v),
+    ...resolutionSettings(saved),
+    // In legacy custom profiles, off meant no SMAA, not blurry glass.
+    // Keep high-resolution transmission on the clear (non-SMAA) path.
     antialias: member(
-      v.antialias,
-      ["off", "smaa"] as const,
+      !oldPreset && saved.antialias === "off" && (saved.transmission === 1 || saved.transmission === .75)
+        ? "msaa" : v.antialias,
+      ["off", "msaa", "smaa"] as const,
       fallback.antialias,
     ),
-    shadows: member(v.shadows, [0, 1024, 2048, 4096], fallback.shadows),
-    aoSamples: member(v.aoSamples, [0, 16, 32, 64], fallback.aoSamples),
-    aoResolution: member(v.aoResolution, [0.5, 0.75, 1], fallback.aoResolution),
+    shadowStyle: member(v.shadowStyle, ["off", "cast", "contact", "full"] as const,
+      legacyShadows(saved, fallback.shadowStyle)),
     depthOfField: range(v.depthOfField, 0, 100, 5, fallback.depthOfField),
-    transmission: member(
-      v.transmission,
-      [0.25, 0.5, 0.75, 1],
-      fallback.transmission,
-    ),
-    anisotropy: member(v.anisotropy, [1, 2, 4, 8, 16], fallback.anisotropy),
   };
 }
 
@@ -181,11 +194,17 @@ export function matchingPreset(
     (Object.keys(qualityPresets) as QualityPreset[]).find((key) =>
       Object.entries(qualityPresets[key]).every(
         ([field, value]) => field === "maxFps" || field === "renderResolution" || field === "displayResolution" ||
-          (independentMotion && field === "wave") ||
+          (independentMotion && (field === "wave" || field === "terminalLight")) ||
           quality[field as keyof RenderQuality] === value,
       ),
     ) ?? "custom"
   );
+}
+
+/** Both the manual picker and the benchmark change only the 3D appearance. */
+export function applyMusicQualityPreset(current: RenderQuality, preset: RenderQuality): RenderQuality {
+  const { maxFps, wave, terminalLight, renderResolution, displayResolution } = current;
+  return normalizeQuality({ ...preset, maxFps, wave, terminalLight, renderResolution, displayResolution });
 }
 
 /** Parse the control by schema, retaining string-valued quality tiers. */

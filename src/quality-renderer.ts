@@ -3,18 +3,14 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
-import { renderDimensions, type RenderQuality } from "./render-quality";
+import { renderDimensions, textureFiltering, transmissionScale, type RenderQuality } from "./render-quality";
 import { retainGeneratedTexture } from "./render-texture-cache";
 
 export function applyTextureQuality(
   root: THREE.Object3D,
   renderer: THREE.WebGLRenderer,
-  quality: RenderQuality,
 ) {
-  const maximum = Math.min(
-    quality.anisotropy,
-    renderer.capabilities.getMaxAnisotropy(),
-  );
+  const maximum = textureFiltering(renderer.capabilities.getMaxAnisotropy());
   const textures = new Set<THREE.Texture>();
   root.traverse((object) => {
     if (!(object instanceof THREE.Mesh)) return;
@@ -28,7 +24,11 @@ export function applyTextureQuality(
     }
   });
   for (const texture of textures) {
-    if (texture.anisotropy !== maximum) {
+    // Three ignores AF for non-mipped atlases. Changing their sampler key
+    // anyway can trigger a full texture upload during a preset switch.
+    const filter = texture.minFilter;
+    if ((filter === THREE.LinearMipmapLinearFilter || filter === THREE.NearestMipmapLinearFilter) &&
+        texture.magFilter !== THREE.NearestFilter && texture.anisotropy !== maximum) {
       texture.anisotropy = maximum;
       texture.needsUpdate = true;
     }
@@ -62,15 +62,12 @@ export function resizeQuality(
   // Both composers are created with renderer DPR 1. Keep every intermediate
   // target and shader uniform on the same integer grid, regardless of output.
   composer.setSize(dimensions.width, dimensions.height);
-  renderer.transmissionResolutionScale = quality.transmission;
+  renderer.transmissionResolutionScale = transmissionScale(quality);
   host.dataset.renderQuality = JSON.stringify({
     ...dimensions,
     antialias: quality.antialias,
-    transmission: quality.transmission,
-    anisotropy: Math.min(
-      quality.anisotropy,
-      renderer.capabilities.getMaxAnisotropy(),
-    ),
+    transmission: renderer.transmissionResolutionScale,
+    anisotropy: textureFiltering(renderer.capabilities.getMaxAnisotropy()),
   });
   return dimensions;
 }

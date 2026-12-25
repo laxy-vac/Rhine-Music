@@ -1,5 +1,6 @@
 import { trUi, ui, uiLanguage } from "./i18n.ts";
 import type { MusicLayout } from "./music-view-settings";
+import type { CaseStructure } from "./case-settings";
 import {
   frameRateLimits,
   matchingPreset,
@@ -71,6 +72,7 @@ export function qualityMarkup(
   design?: "rhine" | "archive",
   layout?: MusicLayout,
   separateMotion = false,
+  structure?: CaseStructure,
 ) {
   const preset = matchingPreset(quality, separateMotion);
   const english = uiLanguage() === "en";
@@ -84,100 +86,42 @@ export function qualityMarkup(
       ${select(quality, "displayResolution", trUi("显示分辨率"), trUi("3D 画面的输出尺寸，不改变窗口或界面文字。"),
         [["auto", trUi("跟随窗口")], ...sizes])}
     </div>
-    ${separateMotion ? `<p class="quality-note">${trUi("画质预设不会更改动态效果。")}</p>` : ""}
     ${design ? `<div class="quality-grid quality-core-grid">
     ${separateMotion ? "" : waveQualityMarkup(quality, design, layout)}
     ${select(
       quality,
-      "modelDetail",
-      trUi("盒体细节"),
-      trUi("适用于可调的 3D 盒体"),
-      [
-        ["low", trUi("简洁")],
-        ["medium", trUi("标准")],
-        ["high", trUi("精细")],
-      ],
+      "maxFps",
+      english ? "Maximum frame rate" : "最高帧率",
+      english ? "Applies to 3D views, including album details." : "限制三维视图和专辑详情的帧率。",
+      frameRateLimits.map((fps) => [fps, fps ? `${fps} FPS` : english ? "Unlimited" : "不限"]),
     )}
-    ${select(
-      quality,
-      "lighting",
-      trUi("盒体光影"),
-      trUi("适用于可调的 3D 盒体"),
-      [
-        ["basic", trUi("基础")],
-        ["high", trUi("增强")],
-        ["full", trUi("完整")],
-      ],
-    )}
-    ${select(
+    ${design === "rhine" ? select(
       quality,
       "terminalLight",
-      trUi("终端局部受光"),
-      trUi("面板与悬浮控件之间的光照影响"),
+      english ? "Interface lighting" : "界面受光",
+      english ? "Light around active controls and panels." : "控制按钮与面板周围的光晕。",
       [
         ["off", trUi("关闭")],
         ["local", trUi("局部")],
         ["full", trUi("完整")],
       ],
-    )}
-    ${select(
-      quality,
-      "maxFps",
-      english ? "Maximum frame rate" : "最高帧率",
-      english ? "3D views, including album details. Independent of quality presets." : "限制三维视图（含专辑详情），不随画质预设更改。",
-      frameRateLimits.map((fps) => [fps, fps ? `${fps} FPS` : english ? "Unlimited" : "不限"]),
-    )}
+    ) : ""}
     </div>` : ""}
-    <details class="quality-advanced"><summary>精细设置 <span>清晰度 / 材质 / 阴影</span></summary><div class="quality-grid">
-    ${select(quality, "antialias", trUi("抗锯齿"), trUi("让专辑卡片和场景边缘更平滑"), [
-      ["off", trUi("原始")],
-      ["smaa", "SMAA"],
-    ])}
-    ${select(
-      quality,
-      "anisotropy",
-      trUi("纹理过滤"),
-      trUi("让倾斜角度下的封面和文字更清晰"),
-      [1, 2, 4, 8, 16].map((v) => [v, `${v}×`]),
-    )}
-    ${select(
-      quality,
-      "transmission",
-      trUi("透明材质分辨率"),
-      trUi("调整透过玻璃看到的画面清晰度"),
-      [0.25, 0.5, 0.75, 1].map((v) => [v, `${v * 100}%`]),
-    )}
-    ${select(
-      quality,
-      "shadows",
-      trUi("阴影分辨率 · 阵列"),
-      trUi("提高可让阴影边缘更细腻，但会增加显卡负担"),
-      [
-        [0, trUi("关闭")],
-        [1024, "1024"],
-        [2048, "2048"],
-        [4096, "4096"],
-      ],
-    )}
-    ${select(
-      quality,
-      "aoSamples",
-      trUi("环境遮蔽 · 阵列"),
-      trUi("调整卡片接缝和遮挡处的暗部细节"),
-      [
-        [0, trUi("关闭")],
-        [16, trUi("16 采样")],
-        [32, trUi("32 采样")],
-        [64, trUi("64 采样")],
-      ],
-    )}
-    ${select(
-      quality,
-      "aoResolution",
-      trUi("遮蔽分辨率 · 阵列"),
-      trUi("降低可提高流畅度，提高可让暗部更细腻"),
-      [0.5, 0.75, 1].map((v) => [v, `${v * 100}%`]),
-    )}
+    ${separateMotion ? `<p class="quality-note">${english ? "Presets only change the 3D effects below." : "画质预设只更改下方的三维效果。"}</p>` : ""}
+    <details class="quality-advanced"><summary>精细设置 <span>${english ? "Glass / shadows / focus" : "玻璃 / 阴影 / 景深"}</span></summary><div class="quality-grid">
+    ${design && structure !== "minimal" ? select(quality, "modelDetail", trUi("盒体细节"),
+      english ? "Inlays, engraving and raised lettering." : "控制嵌饰、刻线和浮雕文字。",
+      [["low", trUi("简洁")], ["medium", trUi("标准")], ["high", trUi("精细")]]) : ""}
+    ${design ? select(quality, "lighting", trUi("盒体光影"),
+      english ? "Rim light and reflected light on the selected case." : "调整选中盒体的边缘散射和反射补光。",
+      [["basic", trUi("基础")], ["high", trUi("增强")], ["full", trUi("完整")]]) : ""}
+    ${select(quality, "antialias", english ? "Glass and edges" : "玻璃与边缘",
+      english ? "Clear keeps cover detail. Smooth also softens jagged fine lines." : "清晰保留玻璃后的封面细节，平滑进一步减少细线锯齿。",
+      [["off", english ? "Lightweight" : "轻量"], ["msaa", english ? "Clear" : "清晰"], ["smaa", english ? "Smooth" : "平滑"]])}
+    ${select(quality, "shadowStyle", english ? "Shadows" : "空间阴影",
+      english ? "Contact darkens seams. Cast follows the main light." : "接触阴影加深缝隙，投影随主光方向延伸。",
+      [["off", trUi("关闭")], ["contact", english ? "Contact" : "仅接触阴影"], ["cast", english ? "Cast" : "仅投影"],
+        ["full", english ? "Contact + cast" : "接触阴影与投影"]])}
     ${range(quality, "depthOfField", trUi("景深强度 · 阵列"), trUi("调整远处景物的虚化程度，设为 0% 可关闭"), 0, 100)}
     </div></details><p class="quality-note">${trUi("分辨率独立保存，不随画质预设改变。窗口比例不同时，画面会在所选尺寸内等比适配。")}</p>
   </section>`;
@@ -192,7 +136,6 @@ export function syncQualityUI(quality: RenderQuality, independentMotion = false)
     .forEach((control) => {
       const key = control.dataset.quality as keyof RenderQuality;
       control.value = String(quality[key]);
-      control.disabled = key === "aoResolution" && quality.aoSamples === 0;
     });
   document
     .querySelectorAll<HTMLOutputElement>("[data-quality-output]")

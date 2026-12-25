@@ -15,7 +15,7 @@ export function supportsSparseSSAOProjection(camera: Camera, projection: Matrix4
     Number.isFinite(m[8]) && Number.isFinite(m[9]);
 }
 
-// Spatial, not temporal: every 2x2 footprint visits all 64 entries in Three's
+// Spatial, not temporal: every aligned 2x2 footprint visits all entries in Three's
 // radially ordered kernel. Each pixel keeps its own depth, normal and coverage,
 // including thin edges and the moving ARRAY dissolve. No half-res depth resolve.
 const interleavedKernel = /* glsl */ `
@@ -23,11 +23,7 @@ const interleavedKernel = /* glsl */ `
   // Cross the next bits so even a 25%-visible row visits every phase.
   ivec2 pixel = ivec2(gl_FragCoord.xy);
   ivec2 parity = (pixel ^ (pixel.yx >> 1)) & ivec2(1);
-  #if MUSIC_AO_PHASES == 4
-    int phase = parity.x + 2 * parity.y;
-  #else
-    int phase = parity.x ^ parity.y;
-  #endif
+  int phase = parity.x + 2 * parity.y;
   // Project offsets about the current UV. For clip.w = -z, the numerator
   // of deltaUV is linear in the kernel vector, even with a shifted frustum.
   // Transform the three basis vectors once instead of projecting every tap.
@@ -158,7 +154,9 @@ ${matched}
       // The camera animates after SSAOPass.setSize's projection snapshot.
       // Keep the snapshot intact for the stock and diagnostic paths.
       this.projection.set(m[0], m[5], m[8], m[9]);
-      phases = size / 16;
+      // Eight taps per native pixel cover the whole 32-point kernel after
+      // reconstruction. Keep the same pattern for 64-point comparison runs.
+      phases = 4;
     }
     if (material.defines.MUSIC_AO_PHASES === phases) return;
     for (const pass of [material, this.blurMaterial]) {

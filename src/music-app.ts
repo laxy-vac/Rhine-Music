@@ -97,6 +97,8 @@ import {
 } from "./data";
 import { wrap, type ArchiveCell, type ArchiveNavigation } from "./archive-loop";
 import {
+  applyMusicQualityPreset,
+  matchingPreset,
   normalizeQuality,
   resolutionSettings,
   withQualityField,
@@ -2459,8 +2461,10 @@ function mountDisplaySettings() {
     getTheme: () => preferences.theme === "night" ? "night" : "day",
     getCaseSettings: activeCaseSettings,
     getResolution: () => resolutionSettings(renderQuality),
+    getMaxFps: () => renderQuality.maxFps,
+    getWave: () => renderQuality.wave,
     getSize: () => { const rect = stage.getBoundingClientRect(); return { width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) }; },
-    apply: quality => { renderQuality = normalizeQuality({ ...quality, wave: renderQuality.wave, maxFps: renderQuality.maxFps }); updateQuality(); },
+    apply: quality => { renderQuality = applyMusicQualityPreset(renderQuality, quality); updateQuality(); },
   });
   syncFullscreenUI();
 }
@@ -3898,7 +3902,7 @@ function renderSettingsPage() {
   content.innerHTML =
     ui`<section class="panel-section" id="interface-settings"><h3>界面语言</h3><p>主题、配色与唱片盒外观在 STYLE 中调整。</p><button type="button" class="text-button" data-action="theme">打开 STYLE ↗</button></section>
     ${motionSettingsMarkup(renderQuality, preferences.style.design, musicApplication.view.layout, preferences.reduced)}
-    ${displaySettingsMarkup(renderQuality, preferences.style.design, musicApplication.view.layout, preferences.windowAspect)}
+    ${displaySettingsMarkup(renderQuality, preferences.style.design, musicApplication.view.layout, preferences.windowAspect, activeCaseSettings().structure)}
     ${libraryBrowseOrderMarkup()}
     <section class="panel-section" id="introduction-settings"><h3>${uiLanguage() === "en" ? "Inherited album information" : "全局继承的专辑资料"}</h3><p>${uiLanguage() === "en" ? "Albums use the global source order by default. A usable result is selected automatically; manual album information is retained. Adjust the priority and overwrite scope in Data providers." : "专辑默认继承全局来源顺序，自动采用一个可用结果；这里更新自动继承项，保留手工修改。来源优先级和完全覆盖操作在“资料来源”中管理。"}</p><p id="introduction-coverage"></p><button class="primary-button" id="introduction-refresh" data-action="introductions-library">${uiLanguage() === "en" ? "Update inherited album information" : "按全局顺序更新专辑资料"} ↗</button><progress id="introduction-progress" aria-label="专辑介绍查询进度" max="1" value="0" hidden></progress><p id="introduction-status" class="scan-status" role="status" aria-live="polite"></p><details id="introduction-missing" hidden><summary></summary><ul></ul></details><p>${uiLanguage() === "en" ? "To replace the selected result or write album-specific information, open Album details → About → Edit album information. Changes there override global inheritance for that album." : "要更换默认结果或手写专辑介绍，请到“专辑详情 → 专辑介绍 → 编辑专辑信息”；明确修改后，该专辑优先使用你的设置。"}</p><button class="text-button" data-library-target="providers">${uiLanguage() === "en" ? "Manage global source priority →" : "管理全局来源优先级 →"}</button></section>
     <section class="panel-section" id="current-audio-settings"><h3>当前音源</h3><p id="current-audio-source"></p><p>歌曲文件的格式与音质信息。播放时的处理和输出方式可在音频链路中查看。</p><button class="text-button" data-action="audio-info">查看音频链路 ↗</button></section>
@@ -4357,6 +4361,8 @@ async function ftpAction(action: string) {
 function updateQuality() {
   renderQuality = normalizeQuality(renderQuality);
   preferences.renderQuality = renderQuality;
+  const preset = matchingPreset(renderQuality, true);
+  if (preset !== "custom") preferences.quality = preset;
   scene?.setQuality(renderQuality);
   viewer?.setQuality(renderQuality);
   syncQualityUI(renderQuality, true);
@@ -4372,11 +4378,7 @@ function updateQuality() {
 function syncQualitySummary() {
   const summary = document.querySelector("#quality-summary");
   const metrics = scene?.renderer.domElement.parentElement?.dataset.renderQuality;
-  if (summary && metrics) {
-    summary.textContent = resolutionSummary(JSON.parse(metrics));
-    if (preferences.style.design === "rhine")
-      summary.textContent += ` · ${renderQuality.antialias === "off" ? trUi("原始抗锯齿") : "SMAA"}`;
-  }
+  if (summary && metrics) summary.textContent = resolutionSummary(JSON.parse(metrics));
 }
 async function editGenres() {
   if (genreRulesEditor) return;
@@ -5160,10 +5162,8 @@ document.addEventListener("change", (e) => {
     applyMusicView({ [el.dataset.libraryBrowseField]: el.value } as Partial<MusicViewSettings>);
     return;
   }
-  if (el.id === "quality-preset") {
-    preferences.quality = el.value as QualityPreset;
-    renderQuality = normalizeQuality({ ...qualityPresets[preferences.quality], ...resolutionSettings(renderQuality),
-      wave: renderQuality.wave, maxFps: renderQuality.maxFps });
+  if (el.id === "quality-preset" && Object.hasOwn(qualityPresets, el.value)) {
+    renderQuality = applyMusicQualityPreset(renderQuality, qualityPresets[el.value as QualityPreset]);
     updateQuality();
   }
   if (el.matches("[data-window-aspect]")) {
@@ -5174,9 +5174,10 @@ document.addEventListener("change", (e) => {
   }
   if (el.dataset.quality) {
     renderQuality = withQualityField(renderQuality, el.dataset.quality, el.value);
-    if (el.dataset.quality === "maxFps") {
-      // Pacing is a submission policy, not a reason to rebuild the scene.
+    if (el.dataset.quality === "maxFps" || el.dataset.quality === "terminalLight") {
+      // Neither the submission cap nor DOM lighting changes the 3D scene.
       preferences.renderQuality = renderQuality;
+      if (el.dataset.quality === "terminalLight") terminalLighting.setQuality(renderQuality);
       settingsSelectControls?.sync();
       savePrefs();
       return;
@@ -5485,6 +5486,9 @@ async function start() {
   try {
     fit();
     scene = new ArchiveScene($("#three-scene"));
+    // A wheel/key step queued earlier in this frame must not cancel a newer
+    // press when its pose is committed. Flush before the canvas takes capture.
+    scene.renderer.domElement.addEventListener("pointerdown", flushArchiveVisual, true);
     scene.onStyleError = notify;
     scene.attachPlaybackGlass($("#music-playback"));
     // Keep a direct visual comparison URL without adding another user setting.

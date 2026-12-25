@@ -32,8 +32,7 @@ import {
 import { MUSIC_MODEL, createAlbumPrintMaterial } from "./music-model.ts";
 import { createAlbumInsert, albumInsertGeometry } from "./album-insert";
 import { getCaseLayout } from "./case-layout.ts";
-import type { RenderQuality } from "./render-quality.ts";
-import { previewDimensions } from "./render-quality";
+import { previewDimensions, textureFiltering, transmissionScale, type RenderQuality } from "./render-quality";
 import "./case-editor.css";
 import { CaseAlbumInfo } from "./rhine-album-info";
 import type { ArchiveRecord } from "./data";
@@ -785,10 +784,7 @@ export function setupCaseEditor(
     updateCoverLayout();
     if (settings.structure === "minimal")
       prepareHiResGold(model, isHiResAlbum(options.getAlbumInfo?.().record?.album));
-    applyCaseAppearance(model, previewAppearance(), {
-      lighting: options.getTheme() === "night" ? "refined" : "baseline",
-      transmission: options.getQuality().transmission,
-    });
+    applyCaseAppearance(model, previewAppearance());
     illumination?.apply(previewAppearance(), options.getQuality());
     illumination?.update(model);
     syncAlbumInfo();
@@ -802,7 +798,7 @@ export function setupCaseEditor(
       return;
     }
     if (!albumInfo) {
-      const info = albumInfo = new CaseAlbumInfo(0, getCaseLayout(model), renderer.capabilities.maxTextureSize, renderer.capabilities.getMaxAnisotropy(), settings.structure);
+      const info = albumInfo = new CaseAlbumInfo(0, getCaseLayout(model), renderer.capabilities.maxTextureSize, textureFiltering(renderer.capabilities.getMaxAnisotropy()), settings.structure);
       scene.add(info.selectedLabel, info.selectedBadge);
       void info.ready.then(() => { if (!destroyed && albumInfo === info) { render(); startBadgeAnimation(); } });
     }
@@ -896,7 +892,7 @@ export function setupCaseEditor(
     studio?.setQuality(quality);
     const dimensions = previewDimensions(quality, width, height, window.devicePixelRatio || 1, renderer.capabilities.maxTextureSize);
     renderer.setDrawingBufferSize(dimensions.width, dimensions.height, 1);
-    renderer.transmissionResolutionScale = quality.transmission;
+    renderer.transmissionResolutionScale = transmissionScale(quality);
     camera.aspect = width / height;
     // Keep the original square framing on tall panels without moving the orbit target.
     camera.zoom = Math.min(1, camera.aspect);

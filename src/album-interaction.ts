@@ -214,6 +214,8 @@ export function setupAlbumInteraction(
     if (!callbacks.enabled() || event.ctrlKey || event.metaKey || event.deltaY === 0) return;
     const target = eventElement(event);
     if (!target || ignoredTarget(target)) return;
+    const tools = target.closest(".music-browse-tools");
+    if (tools && tools.scrollHeight > tools.clientHeight) return;
 
     consume(event);
     if (readSide(root) === "left") {
