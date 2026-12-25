@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { MusicArrayAppearance } from "./music-array-appearance";
+import { applyAffineBounds } from "./music-affine-box.ts";
 import type { MusicStyle, StylePalette } from "./music-style";
 import { MusicShelf, musicShelfFinish } from "./music-shelf";
 import { createMusicShelfRailGeometry, MUSIC_SHELF_TRAY_THICKNESS } from "./music-shelf-rail";
@@ -146,7 +147,6 @@ export class MusicSceneResources {
   private lastShelfFrame?: Omit<MusicSceneResourceUpdate, "deployment">;
   private shelfReady = false;
   private readonly flightRig = new THREE.Group();
-  private cachedFlightSlots?: readonly MusicSceneSlot[];
   private readonly cachedFlightBounds = new THREE.Box3();
 
   constructor(count: number, appearance?: MusicArrayAppearance) {
@@ -239,9 +239,10 @@ export class MusicSceneResources {
   get deployment() { return this.group.visible ? this.visibleDeployment : 0; }
 
   get flightBounds() {
-    if (this.cachedFlightSlots === this.lastShelfFrame?.slots && !this.cachedFlightBounds.isEmpty()) return this.cachedFlightBounds;
-    this.cachedFlightSlots = this.lastShelfFrame?.slots;
-    this.cachedFlightBounds.makeEmpty();
+    if (!this.cachedFlightBounds.isEmpty()) return this.cachedFlightBounds;
+    // One scratch transform and box cover every tray, tick and foot. Keep
+    // the hierarchy transform local to the recursion, not the instances.
+    const matrix = new THREE.Matrix4(), world = new THREE.Box3(), identity = new THREE.Matrix4();
     const visit = (object: THREE.Object3D, parent: THREE.Matrix4) => {
       if (!object.visible) return;
       if (object.matrixAutoUpdate) object.updateMatrix();
@@ -251,14 +252,14 @@ export class MusicSceneResources {
         const box = object.geometry.boundingBox;
         if (box && object instanceof THREE.InstancedMesh) {
           for (let index = 0; index < object.count; index++) {
-            const matrix = new THREE.Matrix4(); object.getMatrixAt(index, matrix); matrix.premultiply(transform);
-            if (Math.abs(matrix.determinant()) > 1e-12) this.cachedFlightBounds.union(box.clone().applyMatrix4(matrix));
+            object.getMatrixAt(index, matrix); matrix.premultiply(transform);
+            if (Math.abs(matrix.determinant()) > 1e-12) this.cachedFlightBounds.union(applyAffineBounds(world.copy(box), matrix));
           }
-        } else if (box) this.cachedFlightBounds.union(box.clone().applyMatrix4(transform));
+        } else if (box) this.cachedFlightBounds.union(applyAffineBounds(world.copy(box), transform));
       }
       for (const child of object.children) visit(child, transform);
     };
-    for (const child of this.flightRig.children) visit(child, new THREE.Matrix4());
+    for (const child of this.flightRig.children) visit(child, identity);
     return this.cachedFlightBounds;
   }
   setFlightTransform(matrix: THREE.Matrix4, visible: boolean) {
@@ -405,6 +406,9 @@ export class MusicSceneResources {
     // Compare actual immutable inputs rather than inferring rest from a timer.
     if (this.shelfReady && this.group.visible && deployment === 1 && this.lastShelfFrame &&
         sameShelfFrame(this.lastShelfFrame, options)) return;
+    // Slot identities can stay unchanged when the shell width, rack finish or
+    // deployment changes. Invalidate at the actual geometry update instead.
+    this.cachedFlightBounds.makeEmpty();
     this.shelfReady = false;
     this.group.visible = true;
     this.visibleDeployment = deployment;
@@ -769,6 +773,7 @@ function sameShelfFrame(a: MusicSceneResourceUpdate, b: MusicSceneResourceUpdate
   if (a.width !== b.width || a.depth !== b.depth || a.floorY !== b.floorY || a.rowSpacing !== b.rowSpacing ||
       a.guideOriginX !== b.guideOriginX || a.guideOriginZ !== b.guideOriginZ || a.environment !== b.environment ||
       a.environmentIntensity !== b.environmentIntensity || a.slots.length !== b.slots.length) return false;
+  if (a.slots === b.slots) return true;
   for (let i = 0; i < a.slots.length; i++) {
     const x = a.slots[i], y = b.slots[i];
     if (x === y) continue;

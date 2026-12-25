@@ -57,6 +57,22 @@ function fixture(t, count = 32) {
   return { atlas, renderer, uploads, starts, finish };
 }
 
+test('deferred frames upload the latest decoded pixels per physical tile even after repeated same-slot replacements', async t => {
+  const { atlas, renderer, finish } = fixture(t, 2);
+  atlas.atlasVersion = atlas.atlas.version;
+  const copies = [];
+  renderer.copyTextureToTexture = (src, dst, _, at) => copies.push([src.image.art, at.x, at.y]);
+  atlas.setSlot(0, record('a'));
+  atlas.setSlot(1, record('b'));
+  await finish('/a'); await finish('/b');
+  atlas.setSlot(0, record('c'));
+  atlas.setSlot(0, record('d'));
+  await finish('/d'); await finish('/c');
+  atlas.flushUploads(renderer);
+  const x = slot => atlas.contentTiles.atlasSlotAt(slot) * 256;
+  assert.deepEqual(copies.sort((a, b) => a[0].localeCompare(b[0])), [['/b', x(1), 0], ['/d', x(0), 0]]);
+});
+
 test('a queued neighbour cannot consume the selection slot; reversal promotes the latest coalesced URL', async t => {
   const { starts, finish } = fixture(t);
   const q = new CoverDecodeQueue();

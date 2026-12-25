@@ -29,6 +29,9 @@ const COVER_PAINT_SIZE = 1024;
 const STRIPES_PER_FRAME = 2;
 const STRIPE = COVER_PAINT_SIZE / (4 * STRIPES_PER_FRAME);
 const COVER_SNAPSHOT_CACHE_CAPACITY = 16;
+// Retain a burst of small CPU upload sources, not one canvas per pool slot.
+// At 256² RGBA this caps additional staging at 6 MiB, allocated on demand.
+const MAX_STAGED_TILES = 24;
 const LOADING_TILE = '["loading"]';
 const COVER_IMAGE_RETRY_DELAY_MS = 2_000;
 const COVER_IMAGE_MAX_RETRY_DELAY_MS = 60_000;
@@ -140,10 +143,11 @@ export class CoverAtlas {
   readonly selectedInsert: THREE.Mesh<THREE.BoxGeometry, THREE.MeshLambertMaterial>;
   private readonly atlasCanvas = document.createElement("canvas");
   private readonly selectedCanvas = document.createElement("canvas");
-  private readonly tileCanvas = document.createElement("canvas");
-  private readonly uploadCanvas = document.createElement("canvas");
-  private readonly uploadTexture = new THREE.CanvasTexture(this.uploadCanvas);
-  private readonly dirtySlots = new Set<number>();
+  private readonly scratchTile: THREE.CanvasTexture;
+  private readonly stagedTiles: THREE.CanvasTexture[] = [];
+  private stagedCount = 0;
+  private readonly dirtySlots = new Map<number, THREE.CanvasTexture>();
+  private readonly tilePosition = new THREE.Vector2();
   private readonly contentTiles: CoverContentCache;
   private readonly snapshotTextures: CoverSnapshotCache<SnapshotCover>;
   private spareSnapshot?: SnapshotCover;
@@ -199,8 +203,7 @@ export class CoverAtlas {
     this.tileHeight = this.tileWidth;
     this.atlasCanvas.width = this.columns * this.tileWidth;
     this.atlasCanvas.height = this.rows * this.tileHeight;
-    this.tileCanvas.width = this.tileWidth;
-    this.tileCanvas.height = this.tileHeight;
+    this.scratchTile = this.createTileSource();
     this.selectedCanvas.width = COVER_PAINT_SIZE;
     this.selectedCanvas.height = COVER_PAINT_SIZE;
     this.contentTiles = new CoverContentCache(count);
@@ -219,8 +222,6 @@ export class CoverAtlas {
     // No whole-atlas mip pyramid: independent transparent tile margins prevent bleed.
     this.atlas.generateMipmaps = false;
     this.atlas.minFilter = THREE.LinearFilter;
-    this.uploadTexture.colorSpace = THREE.SRGBColorSpace;
-    this.uploadTexture.generateMipmaps = false;
     this.atlas.anisotropy = Math.min(4, anisotropy);
     this.selectedTexture = new THREE.CanvasTexture(this.selectedCanvas);
     this.selectedTexture.colorSpace = THREE.SRGBColorSpace;
@@ -628,13 +629,40 @@ export class CoverAtlas {
     (this.array.geometry.getAttribute("coverTile") as THREE.InstancedBufferAttribute).needsUpdate = true;
   }
 
-  private paintAtlasTile(atlasSlot: number) {
+  private createTileSource() {
+    const canvas = document.createElement("canvas");
+    canvas.width = this.tileWidth;
+    canvas.height = this.tileHeight;
+    const source = new THREE.CanvasTexture(canvas);
+    source.colorSpace = THREE.SRGBColorSpace;
+    source.generateMipmaps = false;
+    return source;
+  }
+
+  private nextTileSource() {
+    if (this.atlasVersion !== this.atlas.version || this.stagedCount >= MAX_STAGED_TILES) return this.scratchTile;
+    return this.stagedTiles[this.stagedCount] ??= this.createTileSource();
+  }
+
+  private clearTileSources() {
+    // Pending pixels still exist in the CPU atlas. Keep their upload due on
+    // this frame even if the user clears caches between decode and display.
+    for (const slot of this.dirtySlots.keys()) this.dirtySlots.set(slot, this.scratchTile);
+    for (const source of this.stagedTiles) source.dispose();
+    this.stagedTiles.length = 0;
+    this.stagedCount = 0;
+  }
+
+  private paintAtlasTile(atlasSlot: number, source: THREE.CanvasTexture) {
     const x = (atlasSlot % this.columns) * this.tileWidth;
     const y = Math.floor(atlasSlot / this.columns) * this.tileHeight;
     const context = this.atlasCanvas.getContext("2d", { willReadFrequently: true })!;
     context.clearRect(x, y, this.tileWidth, this.tileHeight);
-    context.drawImage(this.tileCanvas, x, y);
-    this.dirtySlots.add(atlasSlot);
+    context.drawImage(source.image, x, y);
+    // A replacement may reuse this slot before a GPU fence admits a frame.
+    // Keep only its latest pixels, but do not reuse a staged canvas mid-batch.
+    if (source !== this.scratchTile) this.stagedCount++;
+    this.dirtySlots.set(atlasSlot, source);
   }
 
   private upgradeResidentTiles(url: string, image: CoverSource, generation: number) {
@@ -645,12 +673,13 @@ export class CoverAtlas {
     for (const slot of waiting) {
       // Draw before publishing the key. Failed rasterization must leave the
       // old placeholder bound and eligible for the normal retry policy.
-      if (!this.contentTiles.has(imageKey)) paintCover(this.tileCanvas, undefined, image);
+      const source = this.contentTiles.has(imageKey) ? undefined : this.nextTileSource();
+      if (source) paintCover(source.image, undefined, image);
       const binding = this.contentTiles.bind(slot, imageKey);
       this.slotKeys[slot] = imageKey;
       this.waitingUrls[slot] = undefined;
       if (binding.remapped) this.writeTileOffset(slot, binding.atlasSlot);
-      if (binding.needsPaint) this.paintAtlasTile(binding.atlasSlot);
+      if (source) this.paintAtlasTile(binding.atlasSlot, source);
     }
     this.waitingSlots.delete(url);
   }
@@ -702,9 +731,10 @@ export class CoverAtlas {
     this.slotKeys[slot] = key;
     this.waitForImage(slot, key === keys.image ? undefined : url);
     if (binding.needsPaint) {
-      const selectedCopy = !loading && this.selectedKey === key && this.copyCover(this.tileCanvas, key);
-      if (!selectedCopy) paintCover(this.tileCanvas, record, image, loading);
-      this.paintAtlasTile(binding.atlasSlot);
+      const source = this.nextTileSource();
+      const selectedCopy = !loading && this.selectedKey === key && this.copyCover(source.image, key);
+      if (!selectedCopy) paintCover(source.image, record, image, loading);
+      this.paintAtlasTile(binding.atlasSlot, source);
     }
     if (url && !this.decodedImages.has(url) && !this.contentTiles.has(this.imageKey(url)) &&
       !this.imageFailureCoolingDown(url))
@@ -723,9 +753,9 @@ export class CoverAtlas {
     this.slotExtent = count;
   }
 
-  /** Keep the bounded content atlas resident. Adjacent dirty tiles in each
-   * row share one rectangular GPU transfer instead of uploading the full map.
-   */
+  /** The full CPU atlas remains authoritative for restoration and overflow.
+   * Submit every ready tile in this frame, avoiding the large DOM transfers
+   * and extra atlas-to-canvas copies of coalesced 1 MiB+ rows. */
   flushUploads(renderer: THREE.WebGLRenderer) {
     if (this.atlasVersion !== this.atlas.version) {
       trackUnpackState(renderer);
@@ -734,29 +764,23 @@ export class CoverAtlas {
       if (this.dirtySlots.size) this.atlas.needsUpdate = true;
       renderer.initTexture(this.atlas);
       this.atlasVersion = this.atlas.version;
-      this.dirtySlots.clear();
-      return;
-    }
-    if (!this.dirtySlots.size) return;
-    const slots = [...this.dirtySlots].sort((a, b) => a - b);
-    for (let i = 0; i < slots.length;) {
-      const start = slots[i++];
-      let end = start;
-      while (i < slots.length && slots[i] === end + 1 &&
-        Math.floor(slots[i] / this.columns) === Math.floor(start / this.columns)) end = slots[i++];
-      const x = (start % this.columns) * this.tileWidth;
-      const y = Math.floor(start / this.columns) * this.tileHeight;
-      const width = (end - start + 1) * this.tileWidth;
-      if (this.uploadCanvas.width !== width) this.uploadCanvas.width = width;
-      if (this.uploadCanvas.height !== this.tileHeight) this.uploadCanvas.height = this.tileHeight;
-      const context = this.uploadCanvas.getContext("2d", { willReadFrequently: true })!;
-      context.clearRect(0, 0, width, this.tileHeight);
-      context.drawImage(this.atlasCanvas,
-        x, y, width, this.tileHeight, 0, 0, width, this.tileHeight);
-      renderer.copyTextureToTexture(this.uploadTexture, this.atlas, null,
-        new THREE.Vector2(x, this.atlasCanvas.height - y - this.tileHeight));
+    } else {
+      if (!this.dirtySlots.size) return;
+      for (const [slot, source] of this.dirtySlots) {
+        const x = (slot % this.columns) * this.tileWidth;
+        const y = Math.floor(slot / this.columns) * this.tileHeight;
+        if (source === this.scratchTile) {
+          const context = source.image.getContext("2d", { willReadFrequently: true })!;
+          context.setTransform(1, 0, 0, 1, 0, 0);
+          context.clearRect(0, 0, this.tileWidth, this.tileHeight);
+          context.drawImage(this.atlasCanvas, x, y, this.tileWidth, this.tileHeight, 0, 0, this.tileWidth, this.tileHeight);
+        }
+        renderer.copyTextureToTexture(source, this.atlas, null,
+          this.tilePosition.set(x, this.atlasCanvas.height - y - this.tileHeight));
+      }
     }
     this.dirtySlots.clear();
+    this.stagedCount = 0;
   }
 
   /** Decode likely next covers through the existing bounded/in-flight cache. */
@@ -891,6 +915,7 @@ export class CoverAtlas {
 
   clearPreparedSelections(): void {
     this.endPrediction();
+    this.clearTileSources();
     this.cacheGeneration++;
     this.decodedImages.clear();
     this.failedImages.clear();
@@ -1063,6 +1088,7 @@ export class CoverAtlas {
     this.waitingUrls.length = 0;
     this.contentTiles.clear();
     this.dirtySlots.clear();
+    this.stagedCount = 0;
     this.selectedRecord = undefined;
     this.selectedKeys = this.emptyKeys;
     this.selectedKey = undefined;
@@ -1088,7 +1114,9 @@ export class CoverAtlas {
     this.decodedImages.clear();
     this.failedImages.clear();
     this.atlas.dispose();
-    this.uploadTexture.dispose();
+    this.dirtySlots.clear();
+    this.clearTileSources();
+    this.scratchTile.dispose();
     this.selectedTexture.dispose();
     this.loadingTexture?.dispose();
     this.array.geometry.dispose();

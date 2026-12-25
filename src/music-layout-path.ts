@@ -76,6 +76,7 @@ function runOut(planes: THREE.Plane[], box: THREE.Box3, x: number, z: number, dx
  * All other columns keep moving continuously, including the two outer wings. */
 export class MusicLayoutPath {
   private readonly tracks: FlightTrack[];
+  private readonly wingEdges: FlightTrack[] = [];
   private readonly anchorA: THREE.Vector3;
   private readonly anchorM: THREE.Vector3;
   private readonly box: THREE.Box3;
@@ -89,19 +90,20 @@ export class MusicLayoutPath {
   constructor(tracks: FlightTrack[], anchorA: THREE.Vector3, anchorM: THREE.Vector3,
     selected: ArchiveCell, box: THREE.Box3) {
     this.tracks = tracks; this.anchorA = anchorA; this.anchorM = anchorM; this.box = box;
-    const columns = new Map<number, FlightTrack[]>();
+    const columns = new Map<number, { rows: FlightTrack[]; resident: boolean }>();
     const rails = new Map<number, Rail>();
     const column = Math.max(ARRAY.columnSpacing, box.max.x - box.min.x + .5);
     let left = 0, right = 0;
     for (const t of tracks) {
       const { lane, row } = t.matrixCell;
       let group = columns.get(lane);
-      if (!group) columns.set(lane, group = []);
-      group.push(t);
+      if (!group) columns.set(lane, group = { rows: [], resident: false });
+      group.rows.push(t);
       t.mx = t.matrix ? t.matrix.position.x - anchorM.x : (selected.lane - lane) * MATRIX.columnSpacing;
       t.row = row - selected.row;
       t.mz = t.matrix ? t.matrix.position.z - anchorM.z : -pitch * t.row;
       if (!t.array) continue;
+      group.resident = true;
       t.ax = t.array.position.x - anchorA.x; t.az = t.array.position.z - anchorA.z;
       left = Math.min(left, t.ax); right = Math.max(right, t.ax);
       let rail = rails.get(t.arrayCell.lane);
@@ -113,14 +115,20 @@ export class MusicLayoutPath {
     }
 
     const channels = [...rails.values()];
+    const eastRows = new Set<number>(), westRows = new Set<number>();
     // Extend only the first and last actual rails. Do not stretch a path by
     // the (possibly enormous) number of hidden rows in a logical category.
-    for (const [lane, group] of [...columns].sort(([a], [b]) => Math.abs(a - selected.lane) - Math.abs(b - selected.lane))) {
-      group.sort((a, b) => a.row - b.row);
-      const first = group.findIndex(t => !!t.array), firstM = group.findIndex(t => !!t.matrix);
-      let last = group.length - 1, lastM = last;
-      while (last >= 0 && !group[last].array) last--;
-      while (lastM >= 0 && !group[lastM].matrix) lastM--;
+    for (const [lane, { rows: group, resident }] of [...columns].sort(([a], [b]) => Math.abs(a - selected.lane) - Math.abs(b - selected.lane))) {
+      // Only columns with an ARRAY endpoint need an ordered merge. An entire
+      // repeated MATRIX column travels together and has no depth joins.
+      let first = -1, last = -1, firstM = -1, lastM = -1;
+      if (resident) {
+        group.sort((a, b) => a.row - b.row);
+        first = group.findIndex(t => !!t.array); firstM = group.findIndex(t => !!t.matrix);
+        last = lastM = group.length - 1;
+        while (last >= 0 && !group[last].array) last--;
+        while (lastM >= 0 && !group[lastM].matrix) lastM--;
+      }
       let wing: Rail | undefined;
       for (let i = 0; i < group.length; i++) {
         const t = group[i];
@@ -147,6 +155,12 @@ export class MusicLayoutPath {
             channels.push(wing);
           }
           t.rail = wing; t.ax = wing.x; t.az = t.mz;
+          // Rails are assigned inside-out on each side. At a given depth,
+          // moving farther along that side can only reduce a separating
+          // plane's support in runOut(). Keep the nearest row per depth;
+          // ragged columns and displaced rows contribute their own samples.
+          const rows = t.wing < 0 ? westRows : eastRows;
+          if (!rows.has(t.az)) { rows.add(t.az); this.wingEdges.push(t); }
         }
       }
     }
@@ -164,37 +178,37 @@ export class MusicLayoutPath {
       b.phase = Math.max(b.phase, a.phase + 1);
       phases = Math.max(phases, b.phase + 1);
     }
+    if (!weave.size) return;
     const step = box.max.z - box.min.z + .075; // includes pitch and face print
     const stride = Math.max(pitch, phases * step);
     const focusPhase = tracks.find(t => t.matrixCell.lane === selected.lane && t.row === 0)?.rail.phase ?? 0;
-    for (const t of tracks) {
-      t.rail.weave = weave.has(t.rail.lane);
-      t.transfer = t.rail.weave ? -t.row * stride + (focusPhase - t.rail.phase) * step : t.mz;
-    }
+    for (const rail of channels) rail.weave = weave.has(rail.lane);
+    for (const t of tracks) if (t.rail.weave) t.transfer = -t.row * stride + (focusPhase - t.rail.phase) * step;
   }
 
   /** The source camera is available on bind; the other is captured once, on
    * the warm frame. Moving a complete run by a common offset preserves gaps. */
-  setCamera(array: boolean, camera: THREE.PerspectiveCamera, dx = 0, dz = 0) {
-    camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  setCamera(array: boolean, camera: THREE.PerspectiveCamera, dx = 0, dz = 0, projected = false) {
+    if (!projected) { camera.updateProjectionMatrix(); camera.updateMatrixWorld(); }
     const { planes } = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4()
       .multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    if (!array) this.front = groundFront(camera, this.box);
-    let west = 0, east = 0;
-    for (const t of this.tracks) {
-      if (array) {
-        const x = this.anchorA.x + t.ax;
-        if (t.wing) {
-          const travel = runOut(planes, this.box, x, this.anchorA.z + t.az, dx, 0, t.wing, 'x', t.wing < 0 ? -west : east);
-          if (t.wing < 0) west = travel; else east = travel;
-        }
-        if (t.extension) t.extension = runOut(planes, this.box, x, t.extensionOrigin, dx, t.alignmentZ, t.extension, 'z');
-      } else {
+    if (!array) {
+      this.front = groundFront(camera, this.box);
+      for (const t of this.tracks) {
         if (t.tail) t.tail = runOut(planes, this.box, this.anchorM.x + t.mx, t.tailOrigin, dx, dz, t.tail, 'z');
         this.front = Math.max(this.front, this.anchorM.z + t.mz + t.tail + this.box.max.z + Math.max(0, dz));
       }
+      return;
     }
-    if (array) for (const t of this.tracks) if (t.wing) t.wing = t.wing < 0 ? west : east;
+    let west = 0, east = 0;
+    for (const t of this.wingEdges) {
+      const travel = runOut(planes, this.box, this.anchorA.x + t.ax, this.anchorA.z + t.az, dx, 0, t.wing, 'x', t.wing < 0 ? -west : east);
+      if (t.wing < 0) west = travel; else east = travel;
+    }
+    for (const t of this.tracks) {
+      if (t.wing) t.wing = t.wing < 0 ? west : east;
+      if (t.extension) t.extension = runOut(planes, this.box, this.anchorA.x + t.ax, t.extensionOrigin, dx, t.alignmentZ, t.extension, 'z');
+    }
   }
 
   sample(q: number) {

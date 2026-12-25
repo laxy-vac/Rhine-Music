@@ -40,15 +40,15 @@ export function settlingWave(distance: number, time: number) {
   const ring = age > 0 ? Math.sin(age * 5.1) * Math.exp(-age * 1.3) : 0;
   return envelope * (rise + 0.18 * ring * smooth(age / 0.16));
 }
+export function selectionWaveGain(age: number) {
+  return 0.8 * smooth(age / 0.2) * Math.exp(-age * 1.15);
+}
+export function selectionWaveAt(offset: number, gain: number) {
+  return gain * Math.cos(offset * 0.58) * bell(offset, 3.4);
+}
 export function baselineSelectionWave(distance: number, age: number) {
   if (age < 0 || age > 3.2) return 0;
-  return (
-    0.8 *
-    smooth(age / 0.2) *
-    Math.exp(-age * 1.15) *
-    Math.cos((distance - age * 8) * 0.58) *
-    bell(distance - age * 8, 3.4)
-  );
+  return selectionWaveAt(distance - age * 8, selectionWaveGain(age));
 }
 
 // Music's taller 0.9 preview lift must not stack with the archive's fast crest.

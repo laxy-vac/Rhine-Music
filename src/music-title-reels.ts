@@ -11,6 +11,16 @@ export type TitleGlyph = {
 };
 
 export const REEL_DURATION = 460;
+// Replacing the only child detaches its layout object and wakes every
+// child-list observer on the stage. Keep the Text node for ordinary updates;
+// retain native empty-element semantics when a face is retired.
+export function writeReelText(host: HTMLElement, text: string) {
+  const node = host.firstChild;
+  if (text && node?.nodeType === 3 && !node.nextSibling) {
+    if (node.nodeValue !== text) node.nodeValue = text;
+  } else if (host.textContent !== text) host.textContent = text;
+}
+
 const DURATION = REEL_DURATION;
 const STEPS = 48;
 const linearEasing = typeof CSS !== "undefined" && CSS.supports("animation-timing-function", "linear(0, 1)");
@@ -46,11 +56,11 @@ export class TitleTrack {
   private readonly element: HTMLElement;
   private readonly property: "transform" | "height" | "clip-path";
   private readonly format: (value: number[]) => string;
-  private singleAxis = false;
+  private translates = false;
 
-  static translation(element: HTMLElement, format: (position: number) => string) {
-    const track = new TitleTrack(element, "transform", ([position]) => format(position));
-    track.singleAxis = true;
+  static translation(element: HTMLElement, format: (position: number, y?: number) => string) {
+    const track = new TitleTrack(element, "transform", ([position, y]) => format(position, y));
+    track.translates = true;
     return track;
   }
 
@@ -118,7 +128,10 @@ export class TitleTrack {
       return;
     }
     let easing = this.velocity.every((speed) => speed === 0) && REST_EASING;
-    if (!easing && linearEasing && this.singleAxis) {
+    // Changes in proportional advances often move an entire title row along
+    // X. A line change or residual Y velocity still needs both sampled axes.
+    if (!easing && linearEasing && this.translates && (target.length === 1 ||
+        (target.length === 2 && target[1] === this.start[1] && this.velocity[1] === 0))) {
       const travel = target[0] - this.start[0];
       // Coincident endpoints with velocity still need the full excursion.
       if (Math.abs(travel) >= 0.001) easing = springEasing(this.velocity[0] * (DURATION / 1000) / travel);
@@ -247,7 +260,7 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
     slot.values.forEach((value, index) => {
       slot.offsets.push(y);
       const face = slot.faces[index];
-      if (face.textContent !== value.text) face.textContent = value.text;
+      writeReelText(face, value.text);
       const old = index < count ? previous[index] : undefined;
       const font = value.font || slot.glyph.font;
       const spacing = value.letterSpacing || slot.glyph.letterSpacing;
@@ -285,11 +298,7 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
         "clip-path",
         ([value]) => `inset(0 0 calc(100% - ${value || 0}px) 0)`,
       ),
-      position: new TitleTrack(
-        host,
-        "transform",
-        ([x, y]) => `translate3d(${x || 0}px, ${y || 0}px, 0)`,
-      ),
+      position: TitleTrack.translation(host, (x, y) => `translate3d(${x || 0}px, ${y || 0}px, 0)`),
     };
     slot.roll.set([0]);
     slot.viewport.set([glyph.height]);
@@ -365,8 +374,7 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
     if (progress >= 1) {
       state.entries.forEach(({ slot, glyph }) => {
         const face = slot.faces[0];
-        if (face && face.textContent !== glyph.text)
-          face.textContent = glyph.text;
+        if (face) writeReelText(face, glyph.text);
       });
       settle();
       return;
@@ -382,12 +390,12 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
       const face = slot.faces[0];
       if (!face) return;
       if (index < resolved || glyph.text === " ") {
-        if (face.textContent !== glyph.text) face.textContent = glyph.text;
+        writeReelText(face, glyph.text);
         return;
       }
       random = (random * 1103515245 + 12345) & 0x7fffffff;
       const character = SCRAMBLE_GLYPHS[random % SCRAMBLE_GLYPHS.length];
-      if (face.textContent !== character) face.textContent = character;
+      writeReelText(face, character);
     });
     scrambleFrame = requestAnimationFrame((timestamp) =>
       applyScrambleFrame(state, timestamp),

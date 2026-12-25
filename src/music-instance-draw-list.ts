@@ -52,6 +52,13 @@ const MATRIX_SENTINEL = "__musicInstanceDrawListMatrix";
 const COLOR_SENTINEL = "__musicInstanceDrawListColor";
 const PREVIOUS_MATRIX_SENTINEL = "__musicInstanceDrawListPreviousMatrix";
 
+// A range override must never modify the logical geometry shared with the
+// selected case, its outgoing copies and shadows. Prefix draws keep that source.
+const packedSources = new WeakMap<BufferGeometry, BufferGeometry>();
+export function isPackedDraw(geometry: BufferGeometry, source: BufferGeometry): boolean {
+  return geometry !== source && packedSources.get(geometry) === source;
+}
+
 function asInstanceAttribute(value: unknown): InstanceAttribute | null {
   if (!value || typeof value !== "object") return null;
   const attribute = value as InstanceAttribute;
@@ -406,6 +413,7 @@ export class MusicInstanceDrawList {
     if (packedPreviousMatrix)
       drawGeometry.setAttribute(uniqueAttributeName(drawGeometry, PREVIOUS_MATRIX_SENTINEL), packedPreviousMatrix);
 
+    packedSources.set(drawGeometry, sourceGeometry);
     return {
       ...base,
       supported: true,
@@ -418,6 +426,9 @@ export class MusicInstanceDrawList {
   }
 
   private disposeBuffers(buffers: MeshBuffers): void {
-    buffers.drawGeometry?.dispose();
+    if (buffers.drawGeometry) {
+      packedSources.delete(buffers.drawGeometry);
+      buffers.drawGeometry.dispose();
+    }
   }
 }

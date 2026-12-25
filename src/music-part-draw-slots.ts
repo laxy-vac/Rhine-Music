@@ -101,7 +101,10 @@ export class MusicPartDrawSlots {
   /** Diagnostic parity switch: false returns the unfiltered whole-box slot list. */
   enabled = true;
   occlusionEnabled = true;
-  readonly stats = { wholeBoxInstances: 0, submittedInstances: 0, wholeBoxTriangles: 0, submittedTriangles: 0, occludedTriangles: 0 };
+  segmentsEnabled = true;
+  refineSegments = true;
+  readonly stats = { wholeBoxInstances: 0, submittedInstances: 0, wholeBoxTriangles: 0, submittedTriangles: 0,
+    occludedTriangles: 0, segmentTriangles: 0 };
 
   private readonly occlusion = new MusicPoolOcclusion();
   private readonly states = new Map<InstancedMesh, MeshPartState>();
@@ -126,12 +129,12 @@ export class MusicPartDrawSlots {
   };
 
   beginFrame(meshes: readonly InstancedMesh[], slots: readonly number[], frustum: Frustum, view?: Matrix4,
-    camera?: PerspectiveCamera, rows?: MusicArrayAppearance): void {
+    camera?: PerspectiveCamera, rows?: MusicArrayAppearance, flightHeading = 0): void {
     this.sourceSlots = slots;
     this.frustum = frustum;
     this.sortedMatrix = undefined;
-    this.occlusion.beginFrame(this.enabled && this.occlusionEnabled && view === camera?.matrixWorldInverse ? camera : undefined, rows);
-    this.stats.occludedTriangles = 0;
+    this.occlusion.beginFrame(this.enabled && this.occlusionEnabled && view === camera?.matrixWorldInverse ? camera : undefined, rows, flightHeading);
+    this.stats.occludedTriangles = this.stats.segmentTriangles = 0;
     // Draw the closest opaque surfaces first so early depth rejection also
     // works across the wrap seam. Never reorder blended, non-writing pools,
     // logical pick slots or light casters. Sort once for all shared matrices.
@@ -168,6 +171,12 @@ export class MusicPartDrawSlots {
     this.states.clear();
     this.sourceSlots = [];
     this.frustum = undefined;
+  }
+
+  /** Runs inside the temporary camera draw list, after any return append. */
+  renderPacked(draw: () => void): void {
+    if (!this.segmentsEnabled || !this.occlusionEnabled || !this.enabled) return draw();
+    this.occlusion.renderPacked(draw, this.stats, this.refineSegments);
   }
 
   private filterMesh(mesh: InstancedMesh): readonly number[] {

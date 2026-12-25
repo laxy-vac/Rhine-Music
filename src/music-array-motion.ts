@@ -35,35 +35,46 @@ export type ArrayMotionCell = { key: string; lane: number; row: number };
 
 /** Independent selection and hover rises, followed by per-case damped springs. */
 export class MusicArrayCaseMotion {
-  private heights = new Map<string, Spring>();
-  private cells = new Map<string, string>();
+  private readonly heights = new Map<string, Spring & { frame: number }>();
+  private readonly cells = new Map<number, Map<number, Spring>>();
+  private frame = 0;
 
   step(cells: readonly ArrayMotionCell[], selectedKey: string, selectedLane: number, selectedRow: number,
     level: WaveQuality, hoveredKey: string | undefined, dt: number, reduced: boolean) {
     if (!Number.isFinite(dt) || dt < 0) return;
     const hovered = hoveredKey ? cells.find(cell => cell.key === hoveredKey && cell.lane === selectedLane) : undefined;
-    this.cells.clear();
-    const present = new Set<string>();
+    const frame = ++this.frame;
+    // Pose lookups are numeric. Keyed springs survive shelf rebindings, but
+    // never resolve an old address or step twice for a returning occurrence.
+    for (const lane of this.cells.values()) lane.clear();
+    let present = 0;
     for (const cell of cells) {
-      if (present.has(cell.key)) continue;
-      present.add(cell.key);
-      this.cells.set(`${cell.lane}:${cell.row}`, cell.key);
-      const active = cell.lane === selectedLane;
-      const selected = cell.key === selectedKey;
-      const selectedLift = selected ? ARRAY_SELECTED_BELL_LIFT : arrayNeighborLift(cell.row - selectedRow, level);
-      const target = active ? selectedLift + (hovered ? arrayHoverLift(cell.row - hovered.row) : 0) : 0;
       let state = this.heights.get(cell.key);
-      if (!state) { state = { value: target, velocity: 0 }; this.heights.set(cell.key, state); }
+      if (state?.frame === frame) continue;
+      present++;
+      const active = cell.lane === selectedLane;
+      const target = active ? (cell.key === selectedKey ? ARRAY_SELECTED_BELL_LIFT : arrayNeighborLift(cell.row - selectedRow, level)) +
+        (hovered ? arrayHoverLift(cell.row - hovered.row) : 0) : 0;
+      if (!state) { state = { value: target, velocity: 0, frame }; this.heights.set(cell.key, state); }
+      else state.frame = frame;
       if (reduced) { state.value = target; state.velocity = 0; }
       else damp(state, target, active ? 13 : 7, dt);
+      let lane = this.cells.get(cell.lane);
+      if (!lane) this.cells.set(cell.lane, lane = new Map());
+      lane.set(cell.row, state);
     }
-    for (const key of this.heights.keys()) if (!present.has(key)) this.heights.delete(key);
+    if (present < this.heights.size) {
+      for (const [key, state] of this.heights) if (state.frame !== frame) this.heights.delete(key);
+    }
+    for (const [key, lane] of this.cells) if (!lane.size) this.cells.delete(key);
   }
 
   sample(lane: number, row: number) {
-    const at = (slot: number) => Math.max(0, this.heights.get(this.cells.get(`${lane}:${slot}`) ?? "")?.value ?? 0);
+    const slots = this.cells.get(lane);
+    if (!slots) return 0;
     const first = Math.floor(row), last = Math.ceil(row);
-    return first === last ? at(first) : at(first) * (last - row) + at(last) * (row - first);
+    const start = Math.max(0, slots.get(first)?.value ?? 0);
+    return first === last ? start : start * (last - row) + Math.max(0, slots.get(last)?.value ?? 0) * (row - first);
   }
 
   clear() {

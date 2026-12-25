@@ -1,4 +1,4 @@
-import { REEL_DURATION, TitleTrack } from "./music-title-reels.ts";
+import { REEL_DURATION, TitleTrack, writeReelText } from "./music-title-reels.ts";
 
 type Read = () => (() => void) | void;
 const frames = new WeakMap<HTMLElement, ReturnType<typeof createFrame>>();
@@ -44,7 +44,8 @@ const segmenter = typeof Intl.Segmenter === "function"
 
 /** Iterate lazily: a title clamped to two lines never needs its hidden suffix. */
 export function* archiveGraphemes(text: string) {
-  if (segmenter) {
+  // Plain printable ASCII has neither combining characters nor CR/LF pairs.
+  if (segmenter && /[^\x20-\x7e]/.test(text)) {
     yield* segmenter.segment(text);
     return;
   }
@@ -89,7 +90,7 @@ function makeSlot(visual: HTMLElement, left: number): Slot {
 function rest(slot: Slot) {
   slot.roll.set([0]);
   slot.faces = [slot.target];
-  slot.strip.textContent = slot.target;
+  writeReelText(slot.strip, slot.target);
 }
 
 // Direction 0 is a direct text roll. Numbers keep their decimal place as key
@@ -120,7 +121,7 @@ function turn(slot: Slot, next: string, direction: number, animated: boolean, do
   // Reversing within the current pair changes its trajectory, not its ink.
   if (slot.faces.length !== faces.length || faces.some((face, i) => face !== slot.faces[i])) {
     slot.faces = faces;
-    slot.strip.textContent = faces.map(face => face || "\u00a0").join("\n");
+    writeReelText(slot.strip, faces.map(face => face || "\u00a0").join("\n"));
   }
   const to = reverse ? 0 : faces.length - 1;
   // A reversal keeps the currently visible pair, not the old destination.

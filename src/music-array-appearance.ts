@@ -80,9 +80,9 @@ export class MusicArrayAppearance {
 
   setPackingRowTint(enabled: boolean) { this.packRowTint.value = enabled; }
 
-  matrixWrapper(material: THREE.Material): Readonly<MaterialWrapper> | undefined {
+  matrixWrapper(material: THREE.Material, allowPackedTint = false): Readonly<MaterialWrapper> | undefined {
     const row = this.wrappers.get(material);
-    return row?.fullCoverage && !row.tint && row.hook === material.onBeforeCompile &&
+    return row?.fullCoverage && (!row.tint || allowPackedTint) && row.hook === material.onBeforeCompile &&
       row.cacheKey === material.customProgramCacheKey ? row : undefined;
   }
 
@@ -93,8 +93,8 @@ export class MusicArrayAppearance {
         material instanceof THREE.MeshLambertMaterial);
   }
 
-  /** Parts in one shell pool are created and retired together. Their logical
-   * slot alpha, tint and emergence flag are identical, unlike the shelf feet. */
+  /** The case, insert, label and badge share each logical slot's alpha, tint
+   * and emergence flag. UVs, lettering and format attributes remain separate. */
   bindShellRows(meshes: readonly THREE.InstancedMesh[]) {
     const first = meshes[0];
     if (!first) return;

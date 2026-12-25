@@ -1,4 +1,4 @@
-import { baselineSelectionWave, smooth } from "./motion.ts";
+import { baselineSelectionWave, selectionWaveAt, selectionWaveGain, smooth } from "./motion.ts";
 
 export type WaveQuality = "off" | "basic" | "reduced" | "full";
 
@@ -6,6 +6,14 @@ const MAX_AGE = 3.2;
 const endFade = (age: number) => smooth((MAX_AGE - age) / 0.18);
 const finiteInput = (distance: number, age: number) =>
   Number.isFinite(distance) && Number.isFinite(age);
+
+/** One propagation time across the whole MATRIX lattice. Keep the fade after
+ * the bell so the shared computation retains the original rounding order. */
+export function fullWaveAtAge(age: number) {
+  if (!Number.isFinite(age) || age < 0 || age > MAX_AGE) return () => 0;
+  const gain = selectionWaveGain(age), travel = age * 8, fade = endFade(age);
+  return (distance: number) => selectionWaveAt(distance - travel, gain) * fade;
+}
 
 /** Selection motion for the chosen quality level, in scene-distance units. */
 export function qualitySelectionWave(

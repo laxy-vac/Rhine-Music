@@ -3,6 +3,9 @@ import test from 'node:test';
 import * as T from 'three';
 import { MusicPartDrawSlots } from '../src/music-part-draw-slots.ts';
 import { MusicFrameViewport } from '../src/music-frame-viewport.ts';
+import { MusicArrayAppearance } from '../src/music-array-appearance.ts';
+import { MusicInstanceDrawList } from '../src/music-instance-draw-list.ts';
+import { MusicInstanceTransforms } from '../src/music-instance-transforms.ts';
 import { renderWithTransmissionReuse } from '../src/music-transmission-reuse.ts';
 
 test('sort only depth-writing solids and preserve logical and transparent order', () => {
@@ -19,6 +22,33 @@ test('sort only depth-writing solids and preserve logical and transparent order'
   surface.material.transparent = false;
   selected.beginFrame([surface], slots, frustum);
   assert.deepEqual(selected.forMesh(surface), [0, 2, 1]);
+});
+
+test('paper, insert and shell share logical row styles but retain distinct packed order and UVs', () => {
+  const rows = new MusicArrayAppearance(new T.Color()), batch = new MusicInstanceDrawList();
+  const make = () => new T.InstancedMesh(new T.BoxGeometry(),new T.MeshBasicMaterial(),4);
+  const shell=make(), paper=make(), insert=make(), pools=[shell,paper,insert];
+  const tile=new T.InstancedBufferAttribute(new Float32Array([12,13,14,15]),1);
+  paper.geometry.setAttribute('tile',tile);
+  new MusicInstanceTransforms().bind(pools);
+  const style=rows.bindShellRows(pools);
+  for(let i=0;i<4;i++)rows.write(shell,i,i/4,1-i/4);
+  for(const mesh of pools) rows.finish(mesh);
+  assert.equal(style.version,1);
+  batch.render(pools,m=>m===paper?[3,1]:[2,0],()=>{
+    assert.equal(paper.geometry.getAttribute('tile').getX(0),15);
+    assert.equal(paper.instanceColor.getX(0),1.75);
+    assert.equal(insert.instanceColor.getX(0),1.5);
+    assert.equal(insert.instanceColor,shell.instanceColor);
+  });
+  for(const mesh of pools)assert.equal(mesh.instanceColor,style);
+  assert.equal(paper.geometry.getAttribute('tile'),tile);
+  rows.release(shell);
+  const next=make(), rebound=rows.bindShellRows([next,paper,insert]);
+  assert.notEqual(style,rebound);
+  rows.write(next,2,.75,.25);rows.finish(next);
+  assert.equal(paper.instanceColor.getY(2),1.25);
+  batch.dispose();rows.dispose();
 });
 
 test('viewport is published on resize, independent of skipped frames and DOM layout', () => {

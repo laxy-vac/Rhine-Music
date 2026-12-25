@@ -7,10 +7,20 @@ export type GeometryPose = { position: THREE.Vector3; rotation: THREE.Quaternion
 export type CanonicalSlot = { lane: number; row: number; order: number };
 export type LayoutSample = { cell: ArchiveCell; matrix: THREE.Matrix4; restMatrix?: THREE.Matrix4; alpha: number; tint: number };
 export const musicGeometryPose = (matrix: THREE.Matrix4): GeometryPose => {
-  const value = { position: new THREE.Vector3().setFromMatrixPosition(matrix), rotation: new THREE.Quaternion(), scale: new THREE.Vector3() };
+  const value = { position: new THREE.Vector3(), rotation: new THREE.Quaternion(), scale: new THREE.Vector3() };
   const e = matrix.elements;
-  value.scale.set(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10]));
-  if (value.scale.x * value.scale.y * value.scale.z > 1e-12) matrix.decompose(value.position, value.rotation, value.scale);
+  // Each diagonal entry bounds its column length below. Ordinary records can
+  // go straight to Three's exact decomposition, without computing scales twice.
+  // Keep the original guard for collapsed slots, near-right angles and custom
+  // or non-finite matrices; Three otherwise returns unit scale on zero det.
+  if (!(Math.abs(e[0] * e[5] * e[10]) > 1e-9 && Number.isFinite(e[1] + e[2] + e[4] + e[6] + e[8] + e[9]))) {
+    value.scale.set(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10]));
+    if (!(value.scale.x * value.scale.y * value.scale.z > 1e-12)) {
+      value.position.setFromMatrixPosition(matrix);
+      return value;
+    }
+  }
+  matrix.decompose(value.position, value.rotation, value.scale);
   return value;
 };
 

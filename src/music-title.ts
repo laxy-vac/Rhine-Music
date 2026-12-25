@@ -1,5 +1,5 @@
 import { escapeHtml, containsCjk } from "./html.ts";
-import { createTitleReels, type TitleGlyph } from "./music-title-reels.ts";
+import { createTitleReels, type TitleGlyph, writeReelText } from "./music-title-reels.ts";
 import { archiveGraphemes, archiveReelFrame } from "./music-archive-reels.ts";
 
 /** Treat a trailing English translation as a subtitle, preserving the tagged title. */
@@ -28,6 +28,12 @@ type Candidate = {
   size: number;
 };
 type TitleLayout = { size: number; height: number; glyphs: TitleGlyph[] };
+
+// Count retained glyphs, not albums: a long shelf of short labels shouldn't
+// churn the entire cache on each lap. Also bound empty and very long keys.
+const LAYOUT_BUDGET = 4096;
+const layoutCost = (key: string, layout: TitleLayout) =>
+  Math.max(16, layout.glyphs.length, Math.ceil(key.length / 32));
 
 function sameLayout(a: TitleLayout | undefined, b: TitleLayout) {
   return (
@@ -74,6 +80,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   callout.append(probe);
   const candidates: Candidate[] = [];
   const cache = new Map<string, TitleLayout>();
+  let cachedCost = 0;
   const canvas = document.createElement("canvas").getContext("2d")!;
   let text = "",
     displayed = "",
@@ -107,10 +114,8 @@ export function setupMusicTitleLayout(root: HTMLElement) {
 
   const stageCandidate = (index: number, size: number) => {
     const candidate = ensureCandidate(index);
-    if (candidate.main.textContent !== parts.main)
-      candidate.main.textContent = parts.main;
-    if (candidate.translation.textContent !== parts.translation)
-      candidate.translation.textContent = parts.translation;
+    writeReelText(candidate.main, parts.main);
+    writeReelText(candidate.translation, parts.translation);
     if (candidate.translation.hidden !== !parts.translation) candidate.translation.hidden = !parts.translation;
     if (candidate.size !== size) {
       candidate.size = size;
@@ -254,10 +259,11 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     };
     const archive = root.dataset.design === "archive";
     const panel = root.dataset.albumPanel === "true";
-    const titleStyle = getComputedStyle(title);
-    const titlePadding = archive
-      ? Number.parseFloat(titleStyle.paddingLeft) + Number.parseFloat(titleStyle.paddingRight)
-      : 0;
+    let titlePadding = 0;
+    if (archive) {
+      const style = getComputedStyle(title);
+      titlePadding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+    }
     const width = title.getBoundingClientRect().width - titlePadding;
     if (!(width > 0)) return;
     if (!panel || root.dataset.layout === "portrait") {
@@ -274,6 +280,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     // Its natural content height must not feed back into the title's budget.
     let budget = base * lineRatio * 3.4;
     if (!archive && !panel) {
+      const titleStyle = getComputedStyle(title);
       const calloutStyle = getComputedStyle(callout);
       const outside = [...callout.children].reduce((sum, element) => {
         if (element === title || element === probe) return sum;
@@ -305,10 +312,21 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     const key = JSON.stringify([text, budget, viewport]);
     if (key === appliedKey) return;
     let result = cache.get(key);
-    if (!result) {
-      result = measure(width, budget, base, lineRatio);
+    if (result) {
+      cache.delete(key);
       cache.set(key, result);
-      if (cache.size > 96) cache.delete(cache.keys().next().value!);
+    } else {
+      result = measure(width, budget, base, lineRatio);
+      const cost = layoutCost(key, result);
+      if (cost <= LAYOUT_BUDGET) {
+        while (cachedCost + cost > LAYOUT_BUDGET) {
+          const [oldKey, old] = cache.entries().next().value!;
+          cache.delete(oldKey);
+          cachedCost -= layoutCost(oldKey, old);
+        }
+        cache.set(key, result);
+        cachedCost += cost;
+      }
     }
     const badgeTop = archive ? title.offsetTop : 0;
     // Metadata may finish wrapping one frame after selection. If its revised
@@ -368,6 +386,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   const fontsChanged = () => {
     fontsVersion++;
     cache.clear();
+    cachedCost = 0;
     schedule();
   };
   document.fonts.addEventListener("loadingdone", fontsChanged);

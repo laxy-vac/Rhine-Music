@@ -2,7 +2,7 @@ import { formatValue } from "@kitlangton/rolling-number";
 import type { ArchiveNavigation } from "./archive-loop";
 import { containsCjk } from "./html.ts";
 import { archiveReelFrame, createArchiveReels } from "./music-archive-reels.ts";
-import { REEL_DURATION } from "./music-title-reels.ts";
+import { REEL_DURATION, writeReelText } from "./music-title-reels.ts";
 
 type SelectionText = {
   number: number;
@@ -97,7 +97,7 @@ export function setupMusicTextMotion(root: HTMLElement) {
             usingReel = false;
             controller.clear();
             reel.style.display = "none";
-            if (plain.textContent !== text) plain.textContent = text!;
+            writeReelText(plain, text!);
             plain.style.display = bounded ? "block" : "inline";
             if (bounded && available > 0) fitBoundedPlain(base);
           };
@@ -161,7 +161,7 @@ export function setupMusicTextMotion(root: HTMLElement) {
         }
         if (wrap) element.title = next;
         if (bounded) element.setAttribute("aria-label", next);
-        if (controller.value.textContent !== next) controller.value.textContent = next;
+        writeReelText(controller.value, next);
         schedule();
       },
       refresh() {

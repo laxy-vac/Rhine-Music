@@ -44,6 +44,7 @@ export class MusicLayoutTransition {
   private items = new Map<string, Item>();
   private arraySelection: ArchiveCell = { lane: 0, row: 12 };
   private pendingTargets = 0;
+  private lastTargetEnd = 0;
   private path?: MusicLayoutPath;
   private pathReady = false;
   private readonly pivot = new THREE.Vector3();
@@ -59,6 +60,7 @@ export class MusicLayoutTransition {
   private alignedRack?: MusicSceneResourceUpdate;
   private release = 0;
   private settle = 0;
+  private alignment = 0;
   private amount = 0;
   private catalog: ReadonlyMap<string, CanonicalSlot> = new Map();
   private addresses?: ReturnType<typeof musicLayoutAddresses>;
@@ -156,7 +158,8 @@ export class MusicLayoutTransition {
     }
     this.sourceCamera.copy(camera, false); this.sourceCamera.updateMatrixWorld(); this.sourceAim.copy(aim);
     this.view.camera.copy(camera, false); this.sourceView = undefined;
-    this.plan = undefined; this.items.clear(); this.selectedTarget = undefined; this.path = undefined; this.pendingTargets = 0;
+    this.plan = undefined; this.items.clear(); this.selectedTarget = undefined; this.path = undefined;
+    this.pendingTargets = this.lastTargetEnd = 0;
     this.targetCamera = undefined; this.rackFrame = undefined;
     this.active = true; this.invalidate();
   }
@@ -189,7 +192,7 @@ export class MusicLayoutTransition {
     this.active = false; this.q = this.desiredEnd; this.qVelocity = 0;
     this.plan = undefined; this.source = []; this.items.clear(); this.cameraCache = undefined; this.addresses = undefined;
     this.catalog = new Map();
-    this.path = undefined; this.pendingTargets = 0; this.rackShift.clear(); this.alignedRack = undefined;
+    this.path = undefined; this.pendingTargets = this.lastTargetEnd = 0; this.rackShift.clear(); this.alignedRack = undefined;
   }
 
   bindCells(target: ArchiveCell[], selected: ArchiveCell, rowSpacing: number, present: (cell: ArchiveCell) => boolean,
@@ -206,40 +209,51 @@ export class MusicLayoutTransition {
     this.addresses = musicLayoutAddresses(this.fromShelf ? sourceCatalog : targetCatalog,
       arrayOrigin, matrixOrigin, matrixCells, this.fromShelf ? targetCatalog : sourceCatalog);
     this.arraySelection = { ...arrayOrigin };
-    const toArray = (cell: ArchiveCell, shelf: boolean): ArchiveCell => shelf ? { ...cell } : this.addresses!.toArray(cell);
     const key = (cell: ArchiveCell) => `${cell.lane}:${cell.row}:${cell.foobarEntryKey}`;
     const paired = new Map<string, Item>();
     for (const source of this.source) {
-      const address = toArray(source.cell, this.fromShelf);
-      const destinationCell = this.fromShelf ? this.addresses.toMatrix(source.cell) : address;
-      const item: Item = { id: source.id, cell: { ...destinationCell, motionId: source.id }, arrayCell: address,
+      // The source is already a snapshot. Only unmatched ARRAY records need
+      // a synthetic MATRIX destination; resolve those once after pairing.
+      const address = this.fromShelf ? source.cell : this.addresses.toArray(source.cell);
+      const item: Item = { id: source.id, cell: address, arrayCell: address,
         source, resident: this.fromShelf, selected: same(source.cell, this.sourceCell) && source.cell.foobarEntryKey === this.sourceCell.foobarEntryKey };
       paired.set(key(address), item);
     }
     for (const cell of target) if (cell.foobarEntryKey && present(cell)) {
-      const address = toArray(cell, !this.fromShelf), addressKey = key(address);
+      const owner = { ...cell };
+      const address = this.fromShelf ? this.addresses.toArray(cell) : owner, addressKey = key(address);
       let item = paired.get(addressKey);
       if (!item) {
         const id = `${this.epoch}:incoming:${addressKey}`;
-        item = { id, cell: { ...cell, motionId: id }, arrayCell: address, resident: !this.fromShelf,
+        item = { id, cell: owner, arrayCell: address, resident: !this.fromShelf,
           selected: same(cell, selected) && cell.foobarEntryKey === selected.foobarEntryKey };
         paired.set(addressKey, item);
       }
-      if (item.source) item.cell = { ...cell, motionId: item.id };
-      item.target = { ...cell };
+      item.target = owner;
       item.resident ||= !this.fromShelf;
     }
     const kept = [...paired.values()].sort((a, b) => Number(b.selected) - Number(a.selected) ||
       Number(b.resident) - Number(a.resident) || a.arrayCell.lane - b.arrayCell.lane || a.arrayCell.row - b.arrayCell.row);
-    const schedule = musicLayoutRiseSchedule(kept.filter(item => item.resident).map(item => item.arrayCell), this.arraySelection);
+    const residents: ArchiveCell[] = [];
+    for (const item of kept) if (item.resident) residents.push(item.arrayCell);
+    const schedule = musicLayoutRiseSchedule(residents, this.arraySelection);
     this.focusRise = schedule(this.arraySelection);
+    const plan: MotionCell[] = [];
     for (const item of kept) {
+      if (item.target) {
+        item.cell = { ...item.target, motionId: item.id };
+        this.pendingTargets++;
+        this.lastTargetEnd = plan.length + 1;
+      } else {
+        // Both branches use a fresh address, never the captured owner cell.
+        item.cell = this.fromShelf ? this.addresses.toMatrix(item.arrayCell) : item.arrayCell;
+        item.cell.motionId = item.id;
+      }
       item.rise = schedule(item.arrayCell); this.items.set(item.id, item);
-      if (item.target) this.pendingTargets++;
+      plan.push(item.cell);
     }
-    this.plan = kept.map(item => item.cell);
-    while (this.plan.length < target.length) this.plan.push({ lane: -10000, row: -10000 });
-    return this.plan;
+    while (plan.length < target.length) plan.push({ lane: -10000, row: -10000 });
+    return this.plan = plan;
   }
   private item(cell: ArchiveCell) { return this.items.get((cell as MotionCell).motionId ?? ""); }
   occurrenceId(cell: ArchiveCell) { return (cell as MotionCell).motionId; }
@@ -261,15 +275,18 @@ export class MusicLayoutTransition {
   }
   appearance(cell: ArchiveCell, target: { alpha: number; tint: number }) {
     const item = this.item(cell);
-    if (item?.target && !item.targetAppearance) item.targetAppearance = { ...target };
     if (!item) return target;
     // Repeated occurrences enter on the outer rails with their full finish.
     if (!item.resident) return { alpha: 1, tint: 0 };
+    if (item.target && !item.targetAppearance) item.targetAppearance = { ...target };
     const source = item.source ?? item.targetAppearance ?? target;
     const destination = item.targetAppearance ?? source;
     return { alpha: THREE.MathUtils.lerp(source.alpha, destination.alpha, this.blend),
       tint: THREE.MathUtils.lerp(source.tint, destination.tint, this.blend) };
   }
+  /** Exclusive upper bound for primeTarget only. A reverse flight keeps the
+   * same plan; holes before this limit are valid. Never truncate drawing. */
+  get targetLimit() { return this.lastTargetEnd; }
   get targetsReady() { return !!this.selectedTarget && this.pendingTargets === 0; }
   primeTarget(cell: ArchiveCell, matrix: THREE.Matrix4, selected = false) {
     if (selected) this.selectedTarget ??= musicGeometryPose(matrix);
@@ -284,7 +301,7 @@ export class MusicLayoutTransition {
     if (!this.path) {
       const tracks: FlightTrack[] = [];
       for (const item of this.items.values()) {
-        const matrixCell = (this.fromShelf ? item.target : item.source?.cell) ?? this.addresses!.toMatrix(item.arrayCell);
+        const matrixCell = this.fromShelf ? item.cell : item.source?.cell ?? this.addresses!.toMatrix(item.arrayCell);
         item.track = flightTrack(item.arrayCell, matrixCell,
           item.selected ? this.arrayAnchor : this.fromShelf ? item.source : item.targetPose,
           item.selected ? this.matrixAnchor : this.fromShelf ? item.targetPose : item.source,
@@ -296,6 +313,7 @@ export class MusicLayoutTransition {
       this.path.setCamera(this.fromShelf, this.sourceCamera, pan.x, pan.z);
     }
     this.amount = ease(this.q);
+    this.alignment = this.residual;
     this.release = ease(this.q, 0, RELEASED);
     this.settle = 1 - ease(this.q, CLEAR, .985);
     this.pivot.lerpVectors(a, m, this.amount);
@@ -306,7 +324,7 @@ export class MusicLayoutTransition {
   // One shared scratch pose. The caller consumes it immediately (compose or
   // focusPoint); no per-case vectors, quaternions or sorted candidate lists.
   private baseline(item?: Item, selected = false): GeometryPose {
-    this.preparePath();
+    if (!this.pathReady) this.preparePath();
     const track = selected ? undefined : item?.track;
     const a = track ? track.array ?? parked : this.arrayAnchor, m = track ? track.matrix ?? parked : this.matrixAnchor;
     const pose = this.pose, amount = this.amount;
@@ -321,27 +339,28 @@ export class MusicLayoutTransition {
     const wave = item?.rise ?? this.focusRise;
     pose.position.y = THREE.MathUtils.lerp(yA, yM, amount) + .22 * Math.sin(Math.PI * ease(this.q, wave.start, wave.end)) ** 2;
     pose.position.sub(this.pivot).applyQuaternion(this.orbit).add(this.pivot);
-    pose.rotation.slerpQuaternions(a.rotation, m.rotation, amount).premultiply(this.orbit);
     pose.scale.lerpVectors(a.scale, m.scale, amount);
-    if (this.residual > 0) {
+    const residual = this.alignment;
+    if (residual > 0) {
       const source = selected ? this.sourceSelected : item?.source;
       const actual = selected ? this.sourceSelectedActual : item?.source?.actual;
       if (source && actual) {
-        pose.position.addScaledVector(this.offset.subVectors(actual.position, source.position), this.residual);
+        pose.position.addScaledVector(this.offset.subVectors(actual.position, source.position), residual);
         // A returning inspection can still be turned across multiple slots.
         // Finish the yaw at its captured height before descending into its row.
         const turning = Math.abs(actual.rotation.y) > 1e-5;
         const half = this.alignmentDuration / 2;
         if (turning) pose.position.y = THREE.MathUtils.lerp(actual.position.y, source.position.y, ease(this.elapsed, half, this.alignmentDuration));
-        pose.rotation.slerpQuaternions(source.rotation, actual.rotation, turning ? 1 - ease(this.elapsed, 0, half) : this.residual);
-      } else {
-        // The captured rail may still be scrolling. Carry its lateral offset
-        // through the parked wing as well, otherwise it cuts the outer shelf.
-        pose.position.x += (this.sourceSelectedActual!.position.x - this.sourceSelected!.position.x) * this.residual;
-        pose.position.z += (this.fromShelf ? track?.alignmentZ ?? 0
-          : this.sourceSelectedActual!.position.z - this.sourceSelected!.position.z) * this.residual;
+        pose.rotation.slerpQuaternions(source.rotation, actual.rotation, turning ? 1 - ease(this.elapsed, 0, half) : residual);
+        return pose; // The captured rotation owns alignment, not the orbit.
       }
+      // The captured rail may still be scrolling. Carry its lateral offset
+      // through the parked wing as well, otherwise it cuts the outer shelf.
+      pose.position.x += (this.sourceSelectedActual!.position.x - this.sourceSelected!.position.x) * residual;
+      pose.position.z += (this.fromShelf ? track?.alignmentZ ?? 0
+        : this.sourceSelectedActual!.position.z - this.sourceSelected!.position.z) * residual;
     }
+    pose.rotation.slerpQuaternions(a.rotation, m.rotation, amount).premultiply(this.orbit);
     return pose;
   }
   private focusPoint(pose: GeometryPose, out: THREE.Vector3) {
@@ -399,12 +418,12 @@ export class MusicLayoutTransition {
     _focusBounds?: { minX: number; maxX: number; minY: number; maxY: number; corners: THREE.Vector3[] }) {
     if (!this.active || !this.targetsReady) return;
     if (!this.targetCamera) {
-      this.preparePath();
+      if (!this.pathReady) this.preparePath();
       const end = this.destination.copy(this.sourceCamera, false); end.position.copy(targetPosition);
       end.fov = THREE.MathUtils.radToDeg(2 * Math.atan(targetSpan / (2 * targetPosition.distanceTo(targetAim))));
       this.targetCamera = this.describe(end, targetAim, this.selectedTarget!);
-      this.path!.setCamera(!this.fromShelf, end);
-      this.invalidate();
+      this.path!.setCamera(!this.fromShelf, end, 0, 0, true);
+      this.cameraCache = undefined;
     }
     const frame = this.cameraAt(); camera.position.copy(frame.camera.position); camera.quaternion.copy(frame.camera.quaternion);
     camera.fov = frame.camera.fov; renderedAim.copy(frame.aim);

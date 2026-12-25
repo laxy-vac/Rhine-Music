@@ -21,6 +21,8 @@ type RulerSlot = {
   markOpacity?: number;
   alpha?: number;
   position?: number;
+  current?: boolean;
+  label?: { index: number; title: string; prefix: string | null; step: number };
 };
 
 const CAPACITY = 12;
@@ -78,6 +80,8 @@ export function setupMusicRuler(host: HTMLElement) {
   const scroll = spring(0);
   const width = spring(0);
   let scrollTarget = 0;
+  let renderedWidth: number | undefined;
+  let coveredStart: number | undefined;
 
   host.classList.add("music-ruler");
   host.setAttribute("role", "group");
@@ -144,21 +148,34 @@ export function setupMusicRuler(host: HTMLElement) {
     }
   }
 
-  function labelSlot(slot: RulerSlot) {
+  function labelSlot(slot: RulerSlot, prefix: string | null) {
     const item = itemAt(slot.ordinal);
     const active = Boolean(item) && slot.ordinal === selectedOrdinal;
-    slot.button.classList.toggle("active", active);
-    if (slot.button.getAttribute("aria-current") !== String(active)) {
+    if (slot.current !== active) {
+      slot.current = active;
+      slot.button.classList.toggle("active", active);
       slot.button.setAttribute("aria-current", String(active));
       slot.button.setAttribute("aria-pressed", String(active));
     }
+    const previous = slot.label;
     if (item) {
-      slot.button.dataset.select = String(item.index);
+      // The group key need not change when an editor updates a track title.
+      // Compare the actual item and the localized prefix, not just its ordinal.
+      if (previous?.index !== item.index) slot.button.dataset.select = String(item.index);
+      if (previous?.title !== item.title) slot.button.title = item.title;
+      if (previous?.title !== item.title || previous.prefix !== prefix)
+        slot.button.setAttribute("aria-label", `${prefix} ${item.title}`);
       // Preserve the particular visible occurrence when a loop edge is clicked.
-      slot.button.dataset.rulerStep = String(slot.ordinal - selectedOrdinal);
-      slot.button.setAttribute("aria-label", `${host.getAttribute("aria-label")} ${item.title}`);
-      slot.button.title = item.title;
-    } else {
+      const step = slot.ordinal - selectedOrdinal;
+      if (previous?.step !== step) slot.button.dataset.rulerStep = String(step);
+      if (previous) {
+        previous.index = item.index;
+        previous.title = item.title;
+        previous.prefix = prefix;
+        previous.step = step;
+      } else slot.label = { index: item.index, title: item.title, prefix, step };
+    } else if (previous) {
+      slot.label = undefined;
       delete slot.button.dataset.select;
       delete slot.button.dataset.rulerStep;
       slot.button.removeAttribute("aria-label");
@@ -171,6 +188,7 @@ export function setupMusicRuler(host: HTMLElement) {
   function recycle() {
     if (!overflowing()) return;
     const start = Math.floor(scroll.value) - OVERSCAN;
+    if (start === coveredStart) return;
     const end = start + POOL_SIZE;
     const free = slots.filter((slot) => {
       if (slot.ordinal >= start && slot.ordinal < end) return false;
@@ -183,7 +201,9 @@ export function setupMusicRuler(host: HTMLElement) {
     for (let ordinal = start; ordinal < end; ordinal++) {
       if (present.has(ordinal)) continue;
       const slot = free.shift();
-      if (!slot) break;
+      // A visible outgoing tick may temporarily block a replacement. Retry
+      // until the whole interval is covered, including after a reversal.
+      if (!slot) { coveredStart = undefined; return; }
       slot.ordinal = ordinal;
       slot.offset.value = slot.offset.velocity = 0;
       slot.presence.value = 1;
@@ -195,8 +215,9 @@ export function setupMusicRuler(host: HTMLElement) {
       slot.revealAt = 0;
       slot.rippleAt = -Infinity;
       slot.pointer = false;
-      labelSlot(slot);
+      labelSlot(slot, host.getAttribute("aria-label"));
     }
+    coveredStart = start;
   }
 
   function render(now: number, seconds: number, forceInstant = false) {
@@ -207,7 +228,10 @@ export function setupMusicRuler(host: HTMLElement) {
     const overflow = String(looping && overflowing()), reducedState = String(instantMotion());
     if (host.dataset.overflow !== overflow) host.dataset.overflow = overflow;
     if (host.dataset.reduced !== reducedState) host.dataset.reduced = reducedState;
-    host.style.width = `${Math.max(0, width.value).toFixed(3)}px`;
+    if (width.value !== renderedWidth) {
+      renderedWidth = width.value;
+      host.style.width = `${Math.max(0, width.value).toFixed(3)}px`;
+    }
     const focused = document.activeElement;
     let lostFocus = false;
     for (const slot of slots) {
@@ -322,8 +346,8 @@ export function setupMusicRuler(host: HTMLElement) {
       slot.revealAt = changesPresence ? now + delay : now;
       slot.rippleAt = instant ? -Infinity : now + delay;
       slot.pointer = false;
-      labelSlot(slot);
     }
+    coveredStart = start;
   }
 
   const onResize = () => { measure(); schedule(); };
@@ -370,7 +394,8 @@ export function setupMusicRuler(host: HTMLElement) {
         scrollTarget = rulerWindowStart(selectedOrdinal, items.length, looping);
       }
       // Metadata refreshes and repeated selection updates do not restart motion.
-      slots.forEach(labelSlot);
+      const prefix = host.getAttribute("aria-label");
+      for (const slot of slots) labelSlot(slot, prefix);
       populated = populated || items.length > 0;
       render(now, 0, first || instantMotion());
       schedule();

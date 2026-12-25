@@ -1,9 +1,9 @@
-import { ClampToEdgeWrapping, CustomBlending, FrontSide, HalfFloatType, LinearFilter, RedFormat, REVISION, RGBAFormat, Vector4, VSMShadowMap,
+import { ClampToEdgeWrapping, CustomBlending, FrontSide, HalfFloatType, LessEqualDepth, LinearFilter, RedFormat, REVISION, RGBAFormat, Vector4, VSMShadowMap,
   type Camera, type InstancedMesh, type Material, type Matrix4, type PerspectiveCamera, type ShaderMaterial,
   type WebGLRenderer, type WebGLRenderTarget } from "three";
 import { SSAOPass } from "three/addons/postprocessing/SSAOPass.js";
 import { CopyShader } from "three/addons/shaders/CopyShader.js";
-import { auxiliaryDepthGap, renderAuxiliaryGeometry } from "./music-auxiliary-geometry.ts";
+import { auxiliaryDepthGap, AuxiliaryTriangleSets, renderAuxiliaryGeometry } from "./music-auxiliary-geometry.ts";
 
 const sampleProjection = /vec4 samplePointNDC = cameraProjectionMatrix \* vec4\( samplePoint, 1\.0 \);[^\n]*\n\s*samplePointNDC \/= samplePointNDC\.w;/;
 
@@ -122,6 +122,9 @@ export class MusicSSAOPass extends SSAOPass {
   auxiliaryShells?: () => readonly InstancedMesh[];
   auxiliaryGeometryEnabled = true;
   auxiliaryTrianglesSaved = 0;
+  auxiliaryTriangleCulling = true;
+  auxiliaryDetailTrianglesSaved = 0;
+  private readonly detailSets = new AuxiliaryTriangleSets();
   private readonly sparseShader: boolean;
   private readonly interleavedShader: boolean;
   private readonly projection = new Vector4();
@@ -160,13 +163,21 @@ ${matched}
     this.selectProjection();
     this.selectSampling();
     this.auxiliaryTrianglesSaved = 0;
+    this.auxiliaryDetailTrianglesSaved = 0;
     const camera = this.camera as PerspectiveCamera;
     if (this.auxiliaryGeometryEnabled && this.auxiliaryShells && this.output === SSAOPass.OUTPUT.Default &&
         this.kernelRadius + auxiliaryDepthGap < this.minDistance * (camera.far - camera.near) &&
         args[0].shadowMap?.type !== VSMShadowMap &&
         !args[4] && !args[0].clippingPlanes?.length && !args[0].xr?.isPresenting && this.normalMaterial.side === FrontSide &&
         this.normalMaterial.depthWrite && this.normalMaterial.depthTest && !this.normalMaterial.clippingPlanes?.length) {
-      this.auxiliaryTrianglesSaved = renderAuxiliaryGeometry(this.scene, this.camera, this.auxiliaryShells(), () => this.renderStages(...args));
+      const normal = this.normalMaterial;
+      const details = this.auxiliaryTriangleCulling && args[2].texture.type === HalfFloatType &&
+        !normal.wireframe && !normal.displacementMap && !normal.bumpMap && !normal.normalMap &&
+        normal.depthFunc === LessEqualDepth && !normal.polygonOffset && !args[0].capabilities?.logarithmicDepthBuffer
+        ? this.detailSets : undefined;
+      this.auxiliaryTrianglesSaved = renderAuxiliaryGeometry(this.scene, this.camera, this.auxiliaryShells(),
+        () => this.renderStages(...args), details);
+      this.auxiliaryDetailTrianglesSaved = details?.saved ?? 0;
     } else this.renderStages(...args);
   }
 
@@ -289,6 +300,7 @@ ${matched}
 
   override dispose(): void {
     super.dispose();
+    this.detailSets.dispose();
     this.fusedCopy?.dispose();
     this.ssaoMaterial.dispose();
     this.noiseTexture.dispose();

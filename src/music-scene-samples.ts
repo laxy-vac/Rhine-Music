@@ -1,5 +1,5 @@
 import type { Matrix4 } from "three";
-import { columnStrength, settlingWave } from "./motion.ts";
+import { columnStrength, settlingWave, smooth } from "./motion.ts";
 
 /** MATRIX has integral slot centres and shares half-row edges between neighbours.
  * Keep the exact field in Float64, for one frame only. Off-window returns and
@@ -12,6 +12,7 @@ export class MatrixSamples {
   private readonly shoulders: Float64Array;
   private readonly strengths: Float64Array;
   readonly radii: Float64Array;
+  readonly onset: Float64Array;
 
   constructor(lanes: number, rows: number) {
     const stride = this.stride = 2 * rows + 1;
@@ -21,6 +22,7 @@ export class MatrixSamples {
     this.radii = new Float64Array((lanes + 1) * stride);
     for (let lane = 0; lane <= lanes; lane++) for (let edge = 0; edge < stride; edge++)
       this.radii[lane * stride + edge] = Math.hypot(edge / 2, lane * 2.2);
+    this.onset = this.radii.map(distance => smooth(distance / 1.2));
   }
 
   begin(lane: number, row: number, shoulder: number, focus: number) {

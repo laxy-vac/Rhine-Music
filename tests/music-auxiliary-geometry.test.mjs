@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as T from 'three';
 import { caseGeometry } from './music-layout-fixture.mjs';
-import { auxiliaryDepthGap, renderAuxiliaryGeometry } from '../src/music-auxiliary-geometry.ts';
+import { auxiliaryDepthGap, AuxiliaryTriangleSets, renderAuxiliaryGeometry } from '../src/music-auxiliary-geometry.ts';
 import { MusicInstanceDrawList } from '../src/music-instance-draw-list.ts';
 import { MusicSSAOPass } from '../src/music-ssao-pass.ts';
 const { applyCaseMaterials } = await import('../src/case-materials.ts');
@@ -109,6 +109,123 @@ test('flight yaw uses local viewing angle and rejects mirrored, skewed or back-f
   set(orbit.clone().multiply(new T.Matrix4().makeRotationY(Math.PI))); assert.equal(run(() => {}), 0);
 });
 
+const rimPrefix = new Map([['Optical_Edges', 752], ['Case_Engraving', 3104], ['Case_Engraving_Highlight', 3872]]);
+
+// Independently ray-test the discarded vertices against the actual front
+// triangles; do not reuse the production slope bands as the reference.
+function frontWitness(pane, camera) {
+  const { index, attributes: { position }, boundingBox } = pane.geometry;
+  const faces = [], ray = new T.Ray(), point = new T.Vector3(), hit = new T.Vector3(), m = new T.Matrix4();
+  for (let i = 0; i < index.count; i += 3) {
+    const face = [0, 1, 2].map(k => new T.Vector3().fromBufferAttribute(position, index.getX(i + k)));
+    if (face.every(p => p.z === boundingBox.max.z)) faces.push(face);
+  }
+  const eyes = Array.from({ length: pane.count }, (_, slot) => {
+    pane.getMatrixAt(slot, m);
+    return camera.position.clone().applyMatrix4(m.invert());
+  });
+  return (vertices, id) => {
+    point.fromBufferAttribute(vertices, id);
+    assert.ok(boundingBox.max.z - point.z > .005, 'never omit a coplanar or protruding vertex');
+    for (const eye of eyes) {
+      ray.origin.copy(eye);
+      ray.direction.subVectors(point, eye).normalize();
+      assert.ok(faces.some(([a, b, c]) => ray.intersectTriangle(a, b, c, true, hit) &&
+        hit.distanceToSquared(eye) < point.distanceToSquared(eye)), 'missing front-face witness');
+    }
+  };
+}
+
+function checkSubset(source, actual, witness) {
+  assert.deepEqual(actual.attributes.position.array, source.attributes.position.array);
+  assert.deepEqual(actual.attributes.normal.array, source.attributes.normal.array);
+  const a = source.index.array, b = actual.index.array;
+  const limit = Math.min(source.drawRange.start + source.drawRange.count, a.length);
+  const end = actual.drawRange.start + actual.drawRange.count;
+  let cursor = actual.drawRange.start, removed = 0;
+  const verified = new Set();
+  for (let i = source.drawRange.start; i < limit; i += 3) {
+    if (cursor < end && a[i] === b[cursor] && a[i+1] === b[cursor+1] && a[i+2] === b[cursor+2]) {
+      cursor += 3;
+      continue;
+    }
+    removed++;
+    for (let v = i; v < i + 3; v++) if (!verified.has(a[v])) {
+      witness(source.attributes.position, a[v]);
+      verified.add(a[v]);
+    }
+  }
+  assert.equal(cursor, end, 'ordered subset must not reintroduce a clipped triangle');
+  return removed;
+}
+
+test('native AO rim subsets preserve the ordered visible indices and honour already packed draw ranges', async t => {
+  const { scene, camera, shells, view, pane } = await fixture(t, 'rhine');
+  const list = new MusicInstanceDrawList(), sets = new AuxiliaryTriangleSets();
+  t.after(() => { list.dispose(); sets.dispose(); });
+  const rims = shells.filter(m => rimPrefix.has(m.userData.surface));
+  assert.equal(rims.length, 3);
+  const logical = rims.map(m => m.geometry);
+  let disposed = 0;
+  list.render(shells, [1, 3], () => {
+    const packed = rims.map(m => m.geometry), cached = new Set();
+    for (const [yaw, pitch, clip, expected] of [[-59, 25, false, 6785], [-59, 25, true, 3268],
+      [38, 35, false, 5608], [0, 25, false, 3841], [38, 35, 'shifted', undefined]]) {
+      view(yaw, pitch);
+      const witness = frontWitness(pane, camera);
+      const ranges = packed.map((g, i) => {
+        const range = [clip === 'shifted' ? 30 : 0, clip ? rimPrefix.get(rims[i].userData.surface) * 3 : Infinity];
+        g.setDrawRange(...range);
+        return range;
+      });
+      let removed = 0;
+      const saved = renderAuxiliaryGeometry(scene, camera, shells, () => {
+        for (const [i, mesh] of rims.entries()) {
+          const geometry = mesh.geometry;
+          assert.equal(mesh.visible, true);
+          if (geometry === packed[i]) continue;
+          if (!cached.has(geometry)) geometry.addEventListener('dispose', () => ++disposed);
+          cached.add(geometry);
+          removed += checkSubset(packed[i], geometry, witness);
+        }
+      }, sets);
+      if (expected !== undefined) assert.equal(removed, expected);
+      assert.equal(sets.saved, removed * 2);
+      assert.equal(saved, (13540 + removed) * 2);
+      for (const [i, mesh] of rims.entries()) {
+        assert.equal(mesh.geometry, packed[i]);
+        assert.deepEqual([mesh.geometry.drawRange.start, mesh.geometry.drawRange.count], ranges[i]);
+      }
+      t.diagnostic(`yaw ${yaw}, clip ${clip}: ${removed} additional AO triangles omitted per shell`);
+    }
+    assert.equal(cached.size, 3, 'one index buffer per source, reused across angles and packed ranges');
+    assert.throws(() => renderAuxiliaryGeometry(scene, camera, shells, () => { throw Error('abort'); }, sets), /abort/);
+    rims.forEach((m, i) => assert.equal(m.geometry, packed[i]));
+  });
+  rims.forEach((m, i) => assert.equal(m.geometry, logical[i]));
+  list.dispose();
+  assert.equal(disposed, 3, 'source disposal releases each auxiliary buffer');
+});
+
+test('unmatched rows, customized parts and a partial pane cannot remove detail triangles', async t => {
+  const { camera, scene, pane, shells } = await fixture(t, 'rhine');
+  const sets = new AuxiliaryTriangleSets();
+  t.after(() => sets.dispose());
+  const rim = shells.find(m => m.userData.surface === 'Case_Engraving');
+  const source = rim.geometry;
+  const draw = () => renderAuxiliaryGeometry(scene, camera, shells, () => assert.equal(rim.geometry, source), sets);
+  pane.geometry.setDrawRange(0, 3); draw();
+  assert.equal(sets.saved, 0);
+  pane.geometry.setDrawRange(0, Infinity);
+  rim.instanceColor.setX(2, 1.125); draw();
+  rim.instanceColor.setX(2, pane.instanceColor.getX(2));
+  source.setDrawRange(1, 22); draw();
+  source.setDrawRange(0, Infinity);
+  source.attributes.position.setZ(0, 1);
+  source.attributes.position.needsUpdate = true;
+  draw();
+});
+
 test('the production SSAO pass can disable auxiliary substitution independently of sampling and debug modes', async t => {
   const { camera, scene, shells } = await fixture(t, 'rhine');
   const pass = new MusicSSAOPass(scene, camera, 3840, 2160, 64);
@@ -122,10 +239,11 @@ test('the production SSAO pass can disable auxiliary substitution independently 
     setClearAlpha() {}, setClearColor() {}, clear() {}, setRenderTarget() {},
     render(obj) { if (obj === scene && scene.overrideMaterial === pass.normalMaterial) omitted = shells.filter(m => !m.visible); },
   };
-  function render(expected) {
+  function render(expected, additional = 0) {
     omitted = undefined;
     pass.render(renderer, write, read, 0, false);
-    assert.equal(pass.auxiliaryTrianglesSaved, expected);
+    assert.equal(pass.auxiliaryDetailTrianglesSaved, additional);
+    assert.equal(pass.auxiliaryTrianglesSaved, expected + additional);
     assert.equal(omitted.reduce((n, m) => n + m.count * m.geometry.index.count / 3, 0), expected);
     assert.ok(shells.every(m => m.visible));
   }
@@ -133,6 +251,12 @@ test('the production SSAO pass can disable auxiliary substitution independently 
   pass.auxiliaryGeometryEnabled = false; render(0);
   pass.adaptiveSampling = true; render(0);
   pass.auxiliaryGeometryEnabled = true; render(4 * 13540);
+  read.texture.type = T.HalfFloatType;
+  render(4 * 13540, 4 * 6785);
+  pass.auxiliaryTriangleCulling = false; render(4 * 13540);
+  pass.auxiliaryTriangleCulling = true;
+  pass.normalMaterial.wireframe = true; render(4 * 13540);
+  pass.normalMaterial.wireframe = false;
   pass.output = MusicSSAOPass.OUTPUT.Normal; render(0);
   pass.output = MusicSSAOPass.OUTPUT.Default; pass.minDistance = .0001; render(0);
 });

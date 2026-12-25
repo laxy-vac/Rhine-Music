@@ -47,7 +47,7 @@ import { MUSIC_ARRAY_VIEW, MUSIC_SHELF_VIEW, musicArrayPosition, musicPointerDra
 import { musicArrayCompositionFrame } from "./music-layout-framing";
 import { musicSpatialCell, musicSpatialEntry, musicSpatialSelectionCell, musicShelfPoolCell } from "./music-spatial-layout";
 import { musicArraySnapCell } from "./music-array-layout";
-import { MusicSceneResources, type MusicSceneResourceUpdate } from "./music-scene-resources";
+import { MusicSceneResources, type MusicSceneResourceUpdate, type MusicSceneSlot } from "./music-scene-resources";
 import { defaultCaseSettings, normalizeCaseSettings, activeCaseAppearance, type CaseSettings } from "./case-settings";
 import { registerShellLighting, setCaseAlbumOcclusion, setCaseGlassFrost } from "./case-materials";
 import { createCaseModel, applyCaseAppearance, disposeCaseModel } from "./case-model";
@@ -55,11 +55,12 @@ import { getCaseLayout, minimalCaseLayout } from "./case-layout";
 import { CaseAlbumInfo } from "./rhine-album-info";
 import { paintArchiveLabel } from "./archive-label";
 import { createCaseIllumination } from "./case-illumination";
-import { qualitySelectionWave, qualityIdleGain, qualityWaveLimit, qualityPulseLimit } from "./quality-motion";
+import { fullWaveAtAge, qualitySelectionWave, qualityIdleGain, qualityWaveLimit, qualityPulseLimit } from "./quality-motion";
 import { MusicArrayMotion, MusicArrayCaseMotion, arrayLaneAppearance, arrayNeighborLift, ARRAY_SELECTED_EXTRA_LIFT, ARRAY_SELECTED_BELL_LIFT } from "./music-array-motion";
 import { EMPTY_ROW_ALPHA, FULL_ROW_ALPHA, MusicArrayAppearance } from "./music-array-appearance";
 import { MusicArrayFadePass } from "./music-array-fade-pass";
 import { MusicLayoutTransition, musicMatrixHeight, shelfEntryFrame, shelfEntryCamera, shelfEntryPose, musicGeometryPose, type LayoutSample, type CanonicalSlot } from "./music-layout-transition";
+import { CLEAR as MATRIX_RACK_CLEAR } from "./music-layout-path";
 import { shelfAssemblySlot, type ShelfSlotFrame } from "./music-shelf-deployment";
 import { MusicMatrixDrag } from "./music-matrix-drag";
 import { MusicInstanceDrawList } from "./music-instance-draw-list";
@@ -199,6 +200,7 @@ export class ArchiveScene {
   private layoutWarmFrame = false;
   private approachingLayout = false;
   private layoutRackFrame?: MusicSceneResourceUpdate;
+  private rackSlots: MusicSceneSlot[] = [];
   private motionGeometrySamples: { id?: string; cell: string; offset: number[]; entry?: string; position: number[]; scale: number[]; worldCenter: number[] }[] = [];
   private renderedCanonical: ReadonlyMap<string, CanonicalSlot> = new Map();
   private renderedSelection?: { cell: ArchiveCell; matrix: THREE.Matrix4 };
@@ -2157,14 +2159,29 @@ export class ArchiveScene {
     // Keep the illuminated set near the origin. Lateral navigation is a track
     // movement of the whole array, just like the existing front/back rail.
     const trackX = cinematic && !musicIntro ? 0 : this.columnCamera.value;
-    const railAt = (lane: number) => localArray && lane !== selectedLane
-      ? this.arrayMotion.rail(lane, spacing.row, MUSIC_ARRAY_VIEW.centerRow, MUSIC_ARRAY_VIEW.inspectionZ) : this.rail.value;
+    // Cells arrive in rack order. Read each neighbour's remembered spring once
+    // per run, not once per record. The active inspection rail stays live.
+    let railLane = NaN, laneZ = 0;
+    const railAt = (lane: number) => {
+      if (!localArray || lane === selectedLane) return this.rail.value;
+      if (lane !== railLane) {
+        railLane = lane;
+        laneZ = this.arrayMotion.rail(lane, spacing.row, MUSIC_ARRAY_VIEW.centerRow, MUSIC_ARRAY_VIEW.inspectionZ);
+      }
+      return laneZ;
+    };
     const center = {
       lane: this.columnCamera.value / spacing.column + 2,
       row: (-this.rail.value - 2.17) / spacing.row + 15.5,
     };
-    const solidRow = { alpha: 1, tint: 0 };
-    const laneAppearance = (lane: number) => localArray ? arrayLaneAppearance(lane, center.lane) : solidRow;
+    let paintLane = NaN, paint = { alpha: 1, tint: 0 };
+    const laneAppearance = (lane: number) => {
+      if (localArray && lane !== paintLane) {
+        paintLane = lane;
+        paint = arrayLaneAppearance(lane, center.lane);
+      }
+      return paint;
+    };
     const fixed = !musicIntro && (!!cinematic || !this.looping);
     const ordinaryCells = this.bindDisplayPool(center, spacing, fixed, localArray);
     const shelves = this.boundShelves;
@@ -2175,17 +2192,29 @@ export class ArchiveScene {
     const shelfBottom = MUSIC_ARRAY_VIEW.floorY + this.caseLayout.bounds.min[1];
     const shelfCount = this.shelfView ? getMusicCatalogShelves().length : 0;
     const slotFrames = shelfIntroTime !== undefined ? new Map<string, ShelfSlotFrame>() : undefined;
-    const rackSlots = this.shelfView && !(this.layoutTransition.active && this.layoutRackFrame) ? ordinaryCells.map(cell => {
-      const lane = cell.lane, row = cell.row - MUSIC_ARRAY_VIEW.firstRow;
-      const x = (lane - MUSIC_ARRAY_VIEW.centerLane) * spacing.column - trackX + this.caseLayout.center.x;
-      const z = (cell.row - MUSIC_ARRAY_VIEW.centerRow) * spacing.row + entryZ + railAt(lane) + this.caseLayout.center.z;
-      const { alpha, tint } = laneAppearance(lane);
-      const assembly = { laneX: x, frontZ: z + (row + 1.5) * Math.abs(spacing.row), floorY: shelfBottom,
-        rowRatio: (row + 1.5) / (MUSIC_SHELF_VIEW.slots + 2) };
-      if (lane >= 0) slotFrames?.set(cellKey(cell), assembly);
-      return { x, y: shelfBottom, z, alpha, tint, visible: lane >= 0 && lane < shelfCount && alpha >= .0001,
-        row, lane, assembly: lane >= 0 ? assembly : undefined };
-    }) : [];
+    // Never mutate a captured flight frame. Reuse an unchanged rack or share
+    // its stationary slots with a new snapshot when only one lane scrolls.
+    if (this.shelfView && !(this.layoutTransition.active && this.layoutRackFrame)) {
+      const previous = this.rackSlots;
+      let next = previous.length === ordinaryCells.length ? previous : new Array<MusicSceneSlot>(ordinaryCells.length);
+      for (let i = 0; i < ordinaryCells.length; i++) {
+        const cell = ordinaryCells[i], lane = cell.lane, row = cell.row - MUSIC_ARRAY_VIEW.firstRow;
+        const x = (lane - MUSIC_ARRAY_VIEW.centerLane) * spacing.column - trackX + this.caseLayout.center.x;
+        const z = (cell.row - MUSIC_ARRAY_VIEW.centerRow) * spacing.row + entryZ + railAt(lane) + this.caseLayout.center.z;
+        const { alpha, tint } = laneAppearance(lane);
+        const visible = lane >= 0 && lane < shelfCount && alpha >= .0001;
+        const frontZ = z + (row + 1.5) * Math.abs(spacing.row);
+        const old = previous[i];
+        if (!old || old.lane !== lane || old.row !== row || old.x !== x || old.y !== shelfBottom || old.z !== z ||
+            old.alpha !== alpha || old.tint !== tint || old.visible !== visible || (lane >= 0 && old.assembly?.frontZ !== frontZ)) {
+          if (next === previous) next = previous.slice();
+          const assembly = lane >= 0 ? { laneX: x, frontZ, floorY: shelfBottom, rowRatio: (row + 1.5) / (MUSIC_SHELF_VIEW.slots + 2) } : undefined;
+          next[i] = { x, y: shelfBottom, z, alpha, tint, visible, row, lane, assembly };
+        } else if (next !== previous) next[i] = old;
+        if (slotFrames && next[i].assembly) slotFrames.set(cellKey(cell), next[i].assembly!);
+      }
+      this.rackSlots = next;
+    }
     if (localArray) {
       // Ordinary cell identity was resolved against this same catalog above.
       const motionCells: { key: string; lane: number; row: number }[] = [];
@@ -2239,6 +2268,8 @@ export class ArchiveScene {
     samples?.begin(center.lane, center.row, this.shoulder.value, this.laneFocus.value);
     const cachePulses = samples && !this.reduced;
     if (cachePulses) this.pulseSamples.fill(NaN, 0, this.pulses.length * PULSE_STRIDE);
+    const waves = cachePulses && this.quality.wave === "full" && this.pulses.length
+      ? this.pulses.map(p => fullWaveAtAge(time - p.time)) : undefined;
     const rippleLimit = musicLibrary ? qualityWaveLimit(this.quality.wave) : .6;
     const field = (row: number, lane: number) => {
       if (localArray) {
@@ -2274,15 +2305,16 @@ export class ArchiveScene {
           const p = this.pulses[i], dy = row - p.row, dx = lane - p.lane;
           const halfRow = Math.abs(dy * 2), column = Math.abs(dx);
           // Foreign coordinates and long jumps always use the original function.
+          const radial = column * HALF_ROWS + halfRow;
           const key = cachePulses && Number.isInteger(halfRow) && halfRow < HALF_ROWS &&
-            Number.isInteger(column) && column <= LOOP_COLUMNS ? i * PULSE_STRIDE + column * HALF_ROWS + halfRow : -1;
+            Number.isInteger(column) && column <= LOOP_COLUMNS ? i * PULSE_STRIDE + radial : -1;
           if (key >= 0 && !Number.isNaN(this.pulseSamples[key])) {
             ripple += this.pulseSamples[key];
             continue;
           }
-          const distance = key >= 0 ? samples!.radii[column * HALF_ROWS + halfRow] : Math.hypot(dy, dx * 2.2);
+          const distance = key >= 0 ? samples!.radii[radial] : Math.hypot(dy, dx * 2.2);
           const age = time - p.time;
-          const contribution =
+          const contribution = waves && key >= 0 ? waves[i](distance) * samples!.onset[radial] :
             (musicLibrary ? qualitySelectionWave(this.quality.wave, distance, age) * ease(distance / 1.2) : this.selectionPulse(distance, age)) *
             (this.deferSelectionPulse ? rippleEnvelope(distance, age) : 1);
           if (key >= 0) this.pulseSamples[key] = contribution;
@@ -2431,7 +2463,8 @@ export class ArchiveScene {
     this.motionGeometrySamples = [];
     const matrix = this.rowMatrix;
     if (this.layoutTransition.active && !this.layoutTransition.targetsReady) {
-      for (let i = 0; i < this.positions.length; i++) {
+      // Departing-only copies still fly and draw, but have no endpoint pose.
+      for (let i = 0, end = this.layoutTransition.targetLimit; i < end; i++) {
         const p = this.positions[i], cell = this.cells[i];
         if (!cell.foobarEntryKey) continue;
         const slope = localArray ? 0 : (field(cell.row + .5, cell.lane) - field(cell.row - .5, cell.lane)) * Math.sign(spacing.row);
@@ -2444,16 +2477,15 @@ export class ArchiveScene {
       this.layoutTransition.primeTarget(this.selectedCell, selectedMatrix, true);
     }
     let lastRenderable = -1;
-    const sharedInstanceMatrix = musicLibrary ? this.instanceTransforms.bind([
-      ...this.instances, this.covers?.array, this.covers?.arrayInsert,
-      this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge,
-    ].filter((mesh): mesh is THREE.InstancedMesh => !!mesh)) : undefined;
+    const pools = musicLibrary ? [...this.instances, this.covers?.array, this.covers?.arrayInsert,
+      this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge].filter((mesh): mesh is THREE.InstancedMesh => !!mesh) : this.instances;
+    const sharedInstanceMatrix = musicLibrary ? this.instanceTransforms.bind(pools) : undefined;
     this.drawSlots.length = 0;
-    const shellRows = musicLibrary ? this.arrayAppearance.bindShellRows(this.instances) : undefined;
+    const shellRows = musicLibrary ? this.arrayAppearance.bindShellRows(pools) : undefined;
     // Resolve buffer ownership once after binding. Diagnostic independent
     // matrices, multiple row pools and Hi-Res rails still get their own writes.
-    const matrixWriters = this.instances.filter((mesh, i) => i === 0 || mesh.instanceMatrix !== sharedInstanceMatrix);
-    const rowWriters = this.instances.filter((mesh, i) => i === 0 || mesh.instanceColor !== shellRows);
+    const matrixWriters = pools.filter((mesh, i) => i === 0 || mesh.instanceMatrix !== sharedInstanceMatrix);
+    const rowWriters = pools.filter((mesh, i) => i === 0 || mesh.instanceColor !== shellRows);
     const rails = this.instances.filter(mesh => mesh.userData.hiResRail)
       .map(mesh => mesh.geometry.getAttribute("hiResAlbum") as THREE.InstancedBufferAttribute);
     // Crossing the room doesn't inherently require per-fragment discard.
@@ -2503,41 +2535,18 @@ export class ArchiveScene {
         if (flags.getX(i) !== hiRes) { flags.setX(i, hiRes); flags.needsUpdate = true; }
       }
       if (musicLibrary && this.covers) {
-        if (this.covers.array.instanceMatrix !== sharedInstanceMatrix) this.covers.array.setMatrixAt(i, matrix);
-        if (this.covers.arrayInsert.instanceMatrix !== sharedInstanceMatrix) this.covers.arrayInsert.setMatrixAt(i, matrix);
-        this.arrayAppearance.write(this.covers.array, i, rowAppearance.alpha, rowAppearance.tint);
-        this.arrayAppearance.write(this.covers.arrayInsert, i, rowAppearance.alpha, rowAppearance.tint);
         this.covers.setSlot(i, shelves ? this.boundCovers[i] : records[recordIndex]);
-        if (this.rhineInfo) {
-          if (this.rhineInfo.arrayLabel.instanceMatrix !== sharedInstanceMatrix) this.rhineInfo.arrayLabel.setMatrixAt(i, matrix);
-          this.arrayAppearance.write(this.rhineInfo.arrayLabel, i, rowAppearance.alpha, rowAppearance.tint);
-          this.arrayAppearance.write(this.rhineInfo.arrayBadge, i, rowAppearance.alpha, rowAppearance.tint);
-          if (this.rhineInfo.arrayBadge.visible && this.rhineInfo.arrayBadge.instanceMatrix !== sharedInstanceMatrix)
-            this.rhineInfo.arrayBadge.setMatrixAt(i, matrix);
-          this.rhineInfo.setSlot(i, records[recordIndex], recordIndex >= 0 ? recordIndex : undefined);
-        }
+        this.rhineInfo?.setSlot(i, records[recordIndex], recordIndex >= 0 ? recordIndex : undefined);
       }
     }
-    for (const inst of [ ...this.instances, this.covers?.array, this.covers?.arrayInsert,
-      this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge ]) if (inst) {
-      inst.instanceMatrix.needsUpdate = true;
+    for (const inst of matrixWriters) inst.instanceMatrix.needsUpdate = true;
+    for (const inst of pools)
       this.arrayAppearance.finish(inst, fullCoverage, this.shelfView || this.layoutTransition.active || !fullCoverage);
-    }
     // Finite shelves submit only their occupied prefix to the GPU. A zero-scale
     // matrix still runs the entire shell's vertex shader, including depth passes.
     const submitted = this.shelfView && !this.layoutTransition.active ? lastRenderable + 1 : this.positions.length;
-    for (const inst of this.instances) inst.count = submitted;
-    if (this.rhineInfo) {
-      this.rhineInfo.arrayLabel.count = this.rhineInfo.arrayBadge.count = submitted;
-      this.rhineInfo.arrayLabel.instanceMatrix.needsUpdate = true;
-      if (this.rhineInfo.arrayBadge.visible) this.rhineInfo.arrayBadge.instanceMatrix.needsUpdate = true;
-    }
-    if (musicLibrary && this.covers) {
-      this.covers.trimSlots(this.positions.length);
-      this.covers.array.count = this.covers.arrayInsert.count = submitted;
-      this.covers.array.instanceMatrix.needsUpdate = true;
-      this.covers.arrayInsert.instanceMatrix.needsUpdate = true;
-    }
+    for (const inst of pools) inst.count = submitted;
+    if (musicLibrary) this.covers?.trimSlots(this.positions.length);
     this.model.position.set(
       chosen.x - trackX,
       chosen.y + field(selectedRow, selectedLane) + this.lift.value,
@@ -2912,7 +2921,7 @@ export class ArchiveScene {
     this.floor.position.y = this.shelfView ? shelfBottom - MUSIC_SHELF_VIEW.floorDrop : -4.63;
     if (this.layoutTransition.active) this.floor.position.y = this.layoutTransition.groundY;
     const shelfFrame: MusicSceneResourceUpdate = {
-      shelf: this.shelfView, slots: rackSlots,
+      shelf: this.shelfView, slots: this.shelfView ? this.rackSlots : [],
       width: this.caseLayout.width, depth: this.caseLayout.depth, rowSpacing: Math.abs(spacing.row), floorY: shelfBottom,
       environment: this.scene.environment, environmentIntensity: this.scene.environmentIntensity,
       guideOriginX: this.caseLayout.center.x, guideOriginZ: this.caseLayout.center.z,
@@ -3064,16 +3073,23 @@ export class ArchiveScene {
     }
     // Picking and atlas ownership keep their logical slot numbers. Only the
     // buffers used for these render passes are packed, then restored together.
-    const cullParts = separateShadows && !this.shelfView && !this.displayLayout.grid;
+    // Layout ownership switches before the outgoing MATRIX has moved. Keep
+    // its near-first list while the rack is clear. When the common yaw starts,
+    // test each potential blocker in its actual, rotated coordinate system.
+    const matrixEnd = this.layoutTransition.active && fullCoverage && this.arrayFade?.frontView &&
+      this.layoutTransition.cameraProgress >= MATRIX_RACK_CLEAR;
+    const cullParts = separateShadows && !this.displayLayout.grid && (!this.shelfView || matrixEnd);
     if (cullParts) {
       const appearance = activeCaseAppearance(this.caseSettings);
-      const ordinary = this.musicArchiveInteractive && !this.targetDetail && this.detail < .001 &&
+      const canOcclude = (this.musicArchiveInteractive || matrixEnd) &&
+        !this.targetDetail && this.detail < .001 &&
         !this.renderer.xr.enabled && !this.renderer.clippingPlanes?.length && this.renderer.shadowMap.type !== THREE.VSMShadowMap &&
         appearance.preset !== "custom" && !appearance.transforms;
       this.partDrawSlots.beginFrame(meshes, slots, this.drawFrustum, this.camera.matrixWorldInverse,
-        ordinary ? this.camera : undefined, this.arrayAppearance);
+        canOcclude ? this.camera : undefined, this.arrayAppearance,
+        matrixEnd && this.layoutTransition.cameraProgress < 1 ? this.layoutTransition.heading : 0);
     }
-    const returns = cullParts && this.outgoing.some(o => !o.instanced) && this.musicArchiveInteractive && !this.targetDetail &&
+    const returns = cullParts && !this.layoutTransition.active && this.outgoing.some(o => !o.instanced) && this.musicArchiveInteractive && !this.targetDetail &&
       this.detail < .001 && THREE.REVISION === "183" && this.canBatchReturns()
       ? new MusicReturnDraws(this.instances, this.outgoing, this.drawFrustum, this.arrayAppearance) : undefined;
     const draw = () => this.composer.render();
@@ -3084,7 +3100,10 @@ export class ArchiveScene {
       if (primeDepth) return this.arrayAppearance.renderMixedRows(this.renderer, this.instances, draw);
       draw();
     };
-    const render = () => this.instanceDrawList.render(meshes, cullParts ? this.partDrawSlots.forMesh : slots, drawPacked, returns);
+    // Shorten a detail draw only after the packer has appended all returning
+    // poses. This scope excludes both light casters and the logical pick pool.
+    const render = () => this.instanceDrawList.render(meshes, cullParts ? this.partDrawSlots.forMesh : slots,
+      cullParts ? () => this.partDrawSlots.renderPacked(drawPacked) : drawPacked, returns);
     if (separateShadows && this.renderer.shadowMap.enabled)
       this.instanceShadows.render(this.renderer, this.scene, meshes, lights => {
         // The swept volume belongs to the key only. A different or additional
@@ -3165,10 +3184,8 @@ export class ArchiveScene {
     const pools = [...this.instances, this.covers?.array, this.covers?.arrayInsert,
       this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge]
       .filter((mesh): mesh is THREE.InstancedMesh => !!mesh);
-    this.instanceTransforms.bind([...this.instances,
-      this.covers?.array, this.covers?.arrayInsert, this.rhineInfo?.arrayLabel, this.rhineInfo?.arrayBadge]
-      .filter((mesh): mesh is THREE.InstancedMesh => !!mesh));
-    if (musicLibrary) this.arrayAppearance.bindShellRows(this.instances);
+    this.instanceTransforms.bind(pools);
+    if (musicLibrary) this.arrayAppearance.bindShellRows(pools);
     this.scene.traverse(object => {
       if (object instanceof THREE.InstancedMesh) this.arrayAppearance.prepare(object);
     });

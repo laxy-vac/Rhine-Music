@@ -7,6 +7,7 @@ const css = globalThis.CSS;
 globalThis.CSS = { supports: () => true };
 const { TitleTrack, createTitleReels } = await import('../src/music-title-reels.ts');
 const { createArchiveReels } = await import('../src/music-archive-reels.ts');
+const { setupMusicTitleLayout } = await import('../src/music-title.ts');
 if (css) globalThis.CSS = css; else delete globalThis.CSS;
 
 function harness(t) {
@@ -44,7 +45,7 @@ function harness(t) {
       getBoundingClientRect() {
         log.reads++;
         const left = doc.left + this.i * 10 + (this.i === 1 ? doc.shift : 0);
-        return { left, width: 10 + (this.i === 0 ? doc.shift : -doc.shift) };
+        return { top: 0, left, width: 10 + (this.i === 0 ? doc.shift : -doc.shift) };
       },
     }),
   };
@@ -173,4 +174,105 @@ test('reused title faces restore line height after font changes and shrink to th
   tick(460);
   assert.equal(host.style.width, '10.3px');
   assert.equal(wheel.firstChild.textContent, 'b');
+});
+
+test('revisiting a shelf reuses exact layouts but a new width or font still remeasures', t => {
+  const { Element, doc, log, cleanup, tick } = harness(t);
+  const raf = new Set(), nodes = new Map();
+  let width = 512, replacements = 0;
+  class Span extends Element {
+    constructor() {
+      super();
+      Object.defineProperty(this, 'textContent', {
+        get: () => this.text?.nodeValue ?? '',
+        set: value => {
+          replacements++;
+          this.text = value ? { nodeType: 3, nodeValue: value, get textContent() { return this.nodeValue; } } : undefined;
+        },
+      });
+    }
+    get firstChild() { return this.text ?? this.children[0]; }
+    getBoundingClientRect() { return { width, height: 60, left: 0, top: 0 }; }
+    getContext() { return {}; }
+  }
+  class Observer { observe() {} disconnect() {} }
+  const globals = { ResizeObserver: Observer, MutationObserver: Observer, innerWidth: 3840, innerHeight: 2160,
+    requestAnimationFrame(fn) { raf.add(fn); return fn; }, cancelAnimationFrame(fn) { raf.delete(fn); } };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    globalThis[key] = value;
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  doc.createElement = () => new Span();
+  doc.fonts = Object.assign(new EventTarget(), { status: 'loaded', ready: new Promise(() => {}) });
+  globalThis.getComputedStyle = () => ({ fontSize: '44px', fontStyle: 'normal', fontWeight: '700',
+    fontFamily: 'MiSans', lineHeight: '60px', letterSpacing: '-0.6px' });
+  const root = new Span();
+  root.dataset = { design: 'rhine', albumPanel: 'true' };
+  root.querySelector = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, new Span());
+    return nodes.get(selector);
+  };
+  const controller = setupMusicTitleLayout(root);
+  cleanup.push(() => controller.destroy());
+  const label = n => `Album ${String(n).padStart(4, '0')}`;
+  const show = n => {
+    tick(112);
+    controller.update(label(n), true);
+    controller.flushPending();
+    assert.equal(nodes.get('#selection-title')['aria-label'], label(n));
+    assert.equal(raf.size, 0);
+  };
+  for (let i = 0; i < 300; i++) show(i % 100);
+  t.diagnostic(JSON.stringify({ reads: log.reads, replacements, animations: log.motions }));
+  assert.equal(log.reads, 1000);
+  assert.equal(log.motions, 328);
+  assert.ok(replacements < 100);
+  const before = log.reads;
+  width = 428; show(0);
+  assert.equal(log.reads - before, 10);
+  doc.fonts.dispatchEvent(new Event('loadingdone')); controller.flushPending();
+  assert.equal(log.reads - before, 20);
+  tick(460);
+  const ink = nodes.get('#selection-title').children[1];
+  assert.equal(ink.children.map(slot => slot.firstChild.firstChild.textContent).join(''), label(0));
+});
+
+test('proportional title advances and interrupted horizontal reversals use the same spring path', t => {
+  const { Element, tick, cleanup } = harness(t);
+  const ink = new Element(), title = createTitleReels(ink, new Element());
+  cleanup.push(() => title.destroy());
+  const control = new Element();
+  const reference = new TitleTrack(control, 'transform', ([x, y]) => `translate3d(${x}px, ${y}px, 0)`);
+  reference.set([10, 0]);
+  function show(x, y, animate = true) {
+    title.render([{ ...glyph('x', 0), width: x }, { ...glyph('y', 1), x, y }], 60, animate);
+    tick(112);
+  }
+  show(10, 0, false);
+  const host = ink.children[1];
+  let frames = 0;
+  for (const x of [17, 7, 19, 9, 11]) {
+    reference.move([x, 0]);
+    show(x, 0);
+    const { keys, options } = host.animation;
+    frames += keys.length;
+    assert.equal(host.animation.startTime, control.animation.startTime);
+    assert.equal(options.duration, 460);
+    if (keys.length === control.animation.keys.length) assert.deepEqual(keys, control.animation.keys);
+    else {
+      const coord = key => Number(key.transform.slice(12).split('px')[0]);
+      const [a, b] = keys.map(coord);
+      const points = options.easing.slice(7, -1).split(',').map(Number);
+      assert.equal(points.length, 49);
+      points.forEach((p, i) => assert.ok(Math.abs(a + (b - a) * p - coord(control.animation.keys[i])) < 1e-9));
+    }
+  }
+  t.diagnostic(`horizontal position keys: ${frames}`);
+  assert.equal(frames, 10);
+  reference.move([20, 60]);
+  show(20, 60);
+  assert.equal(host.animation.keys.length, 49);
+  assert.deepEqual(host.animation.keys, control.animation.keys);
+  reference.cancel();
 });
