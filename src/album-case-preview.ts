@@ -13,7 +13,7 @@ import { isHiResAlbum } from "./hi-res";
 import { prepareHiResGold } from "./hi-res-gold";
 import { createAlbumPrintMaterial } from "./music-model.ts";
 import { CaseAlbumInfo } from "./rhine-album-info";
-import { renderDimensions } from "./render-quality";
+import { previewDimensions } from "./render-quality";
 import type { RenderQuality } from "./render-quality.ts";
 
 export type AlbumCasePreviewOptions = {
@@ -289,16 +289,14 @@ export function setupAlbumCasePreview(
     const width = Math.floor(host.clientWidth);
     const height = Math.floor(host.clientHeight);
     if (width <= 0 || height <= 0) return;
-    const dimensions = renderDimensions(
+    const dimensions = previewDimensions(
       snapshot.quality,
       width,
       height,
-      1,
       window.devicePixelRatio || 1,
       renderer.capabilities.maxTextureSize,
     );
-    renderer.setPixelRatio(dimensions.ratio);
-    renderer.setSize(width, height, false);
+    renderer.setDrawingBufferSize(dimensions.width, dimensions.height, 1);
     renderer.transmissionResolutionScale = snapshot.quality.transmission;
     camera.aspect = width / height;
     camera.updateProjectionMatrix();

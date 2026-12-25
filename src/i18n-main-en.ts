@@ -88,7 +88,6 @@ export const mainEnglish: Record<string, string> = {
   "”并应用 EQ；完整处理设置未自动覆盖。本机原始文件已保留。": "” and apply EQ; the full processing settings were not applied automatically. The original file is preserved locally.",
   "“原生 DSD”和“DoP”需要驱动与解码器支持；播放时请使用设备调节音量。": "Native DSD and DoP require driver and decoder support. Adjust the volume on your device during playback.",
   "（协议": " (protocol ",
-  "% · 像素上限": "% · pixel limit",
   "%（点击取消）": "% (click to cancel)",
   "← 返回专辑架": "← Back to album shelf",
   "↑ ↓ 专辑": "↑ ↓ Albums",

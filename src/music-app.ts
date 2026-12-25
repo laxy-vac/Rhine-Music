@@ -81,7 +81,7 @@ import { getKnownIssuesText } from "./known-issues.mjs";
 import { importPowerampPreset, importRhineProcessingBackup, normalizeProcessing, processingDefault, serializeRhineProcessingBackup, type ImportedPowerampPreset, type ProcessingSettings, type RhineProcessingBackup } from "./audio-processing-model.mjs";
 import { dsdBadgeMarkup, hiResBadgeMarkup, isDsdAlbum, isDsdTrack, isHiResAlbum, isHiResTrack } from "./hi-res";
 import { SurfaceTransition, PageScanTransition } from "./ui-transitions";
-import { syncQualityUI } from "./quality-settings";
+import { resolutionSummary, syncQualityUI } from "./quality-settings";
 import { displaySettingsMarkup, motionSettingsMarkup } from "./graphics-settings";
 import { clearRenderCache } from "./render-resource-cache";
 import { mountGpuSettings, type GpuReport } from "./gpu-settings";
@@ -98,6 +98,7 @@ import {
 import { wrap, type ArchiveCell, type ArchiveNavigation } from "./archive-loop";
 import {
   normalizeQuality,
+  resolutionSettings,
   withQualityField,
   qualityPresets,
   type QualityPreset,
@@ -404,6 +405,7 @@ preferences.themeLayoutVersion = 2;
 let renderQuality = normalizeQuality(
   preferences.renderQuality || qualityPresets[preferences.quality],
 );
+preferences.renderQuality = renderQuality;
 if (!["day", "night"].includes(preferences.theme)) {
   preferences.theme = "day";
 }
@@ -1181,6 +1183,7 @@ function fit() {
   stage.dataset.layout = viewportLayout(stage.clientWidth, stage.clientHeight, false).kind;
   scene?.resize();
   viewer?.resize();
+  syncQualitySummary();
   if (musicApplication.mode === "detail") {
     syncTabIndicator(false);
   }
@@ -2455,6 +2458,7 @@ function mountDisplaySettings() {
     getStyle: () => preferences.style,
     getTheme: () => preferences.theme === "night" ? "night" : "day",
     getCaseSettings: activeCaseSettings,
+    getResolution: () => resolutionSettings(renderQuality),
     getSize: () => { const rect = stage.getBoundingClientRect(); return { width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) }; },
     apply: quality => { renderQuality = normalizeQuality({ ...quality, wave: renderQuality.wave, maxFps: renderQuality.maxFps }); updateQuality(); },
   });
@@ -4367,8 +4371,9 @@ function updateQuality() {
 }
 function syncQualitySummary() {
   const summary = document.querySelector("#quality-summary");
-  if (summary) {
-    summary.textContent = ui`渲染 ${renderQuality.scale}% · 像素上限 ${renderQuality.pixelRatio}×`;
+  const metrics = scene?.renderer.domElement.parentElement?.dataset.renderQuality;
+  if (summary && metrics) {
+    summary.textContent = resolutionSummary(JSON.parse(metrics));
     if (preferences.style.design === "rhine")
       summary.textContent += ` · ${renderQuality.antialias === "off" ? trUi("原始抗锯齿") : "SMAA"}`;
   }
@@ -5157,7 +5162,8 @@ document.addEventListener("change", (e) => {
   }
   if (el.id === "quality-preset") {
     preferences.quality = el.value as QualityPreset;
-    renderQuality = normalizeQuality({ ...qualityPresets[preferences.quality], wave: renderQuality.wave, maxFps: renderQuality.maxFps });
+    renderQuality = normalizeQuality({ ...qualityPresets[preferences.quality], ...resolutionSettings(renderQuality),
+      wave: renderQuality.wave, maxFps: renderQuality.maxFps });
     updateQuality();
   }
   if (el.matches("[data-window-aspect]")) {

@@ -310,11 +310,9 @@ export class ArchiveScene {
       powerPreference: "high-performance",
     });
     this.frameSubmitQueue = new MusicFrameSubmitQueue(this.renderer.getContext() as WebGL2RenderingContext, this.renderer.domElement);
-    this.renderer.setPixelRatio(
-      Math.min(devicePixelRatio, 1.5) *
-        Math.min(innerWidth / 1920, innerHeight / 1080),
-    );
-    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    // Avoid allocating a supersampled canvas before the saved sizes arrive.
+    // resizeQuality owns both physical grids, with a renderer DPR of one.
+    this.renderer.setSize(1, 1, false);
     this.renderer.info.autoReset = false;
     this.renderer.shadowMap.enabled = true;
     // r183 replaces deprecated PCFSoft with PCF on the first shadow draw.

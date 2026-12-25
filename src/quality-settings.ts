@@ -4,6 +4,8 @@ import {
   frameRateLimits,
   matchingPreset,
   presetLabels,
+  resolutions,
+  type renderDimensions,
   type QualityPreset,
   type RenderQuality,
 } from "./render-quality.ts";
@@ -19,7 +21,7 @@ function select(
 }
 function range(
   quality: RenderQuality,
-  key: "scale" | "depthOfField",
+  key: "depthOfField",
   label: string,
   hint: string,
   min: number,
@@ -59,6 +61,11 @@ export function waveQualityMarkup(
   return select(quality, "wave", waveLabel, waveHint, waveChoices);
 }
 
+export function resolutionSummary(size: ReturnType<typeof renderDimensions>) {
+  const english = uiLanguage() === "en";
+  return `${english ? "Render" : "渲染"} ${size.width} × ${size.height} → ${english ? "Display" : "显示"} ${size.displayWidth} × ${size.displayHeight}`;
+}
+
 export function qualityMarkup(
   quality: RenderQuality,
   design?: "rhine" | "archive",
@@ -67,9 +74,16 @@ export function qualityMarkup(
 ) {
   const preset = matchingPreset(quality, separateMotion);
   const english = uiLanguage() === "en";
+  const sizes = resolutions.map(id => [id, id.replace("x", " × ")] as const);
   return ui`<section class="quality-settings" aria-label="画质设置">
     <div class="quality-heading"><h3>RENDER QUALITY <span>渲染画质</span></h3><select id="quality-preset" aria-label="画质预设">${(Object.keys(presetLabels) as QualityPreset[]).map((key) => `<option value="${key}" ${preset === key ? "selected" : ""}>${presetLabels[key]}</option>`).join("")}<option value="custom" disabled ${preset === "custom" ? "selected" : ""}>自定义</option></select></div>
     <p class="quality-summary" id="quality-summary" aria-live="polite"></p>
+    <div class="quality-grid quality-resolutions">
+      ${select(quality, "renderResolution", trUi("渲染分辨率"), trUi("3D 场景的绘制尺寸，可以高于显示分辨率。"),
+        [["auto", trUi("跟随显示")], ...sizes])}
+      ${select(quality, "displayResolution", trUi("显示分辨率"), trUi("3D 画面的输出尺寸，不改变窗口或界面文字。"),
+        [["auto", trUi("跟随窗口")], ...sizes])}
+    </div>
     ${separateMotion ? `<p class="quality-note">${trUi("画质预设不会更改动态效果。")}</p>` : ""}
     ${design ? `<div class="quality-grid quality-core-grid">
     ${separateMotion ? "" : waveQualityMarkup(quality, design, layout)}
@@ -115,14 +129,6 @@ export function qualityMarkup(
     )}
     </div>` : ""}
     <details class="quality-advanced"><summary>精细设置 <span>清晰度 / 材质 / 阴影</span></summary><div class="quality-grid">
-    ${range(quality, "scale", trUi("渲染比例"), trUi("提高比例可让画面更清晰，但会增加显卡负担"), 50, 200)}
-    ${select(
-      quality,
-      "pixelRatio",
-      trUi("像素密度上限"),
-      trUi("调整高分辨率屏幕的画面精细度，降低可提高流畅度"),
-      [1, 1.5, 2, 3].map((v) => [v, `${v}×`]),
-    )}
     ${select(quality, "antialias", trUi("抗锯齿"), trUi("让专辑卡片和场景边缘更平滑"), [
       ["off", trUi("原始")],
       ["smaa", "SMAA"],
@@ -173,7 +179,7 @@ export function qualityMarkup(
       [0.5, 0.75, 1].map((v) => [v, `${v * 100}%`]),
     )}
     ${range(quality, "depthOfField", trUi("景深强度 · 阵列"), trUi("调整远处景物的虚化程度，设为 0% 可关闭"), 0, 100)}
-    </div></details><p class="quality-note">${design === "archive" ? trUi("调整后自动保存。若画面卡顿，可降低渲染比例或像素密度上限。") : trUi("调整后自动保存。若画面卡顿，可降低渲染比例、阴影和暗部细节。")}</p>
+    </div></details><p class="quality-note">${trUi("分辨率独立保存，不随画质预设改变。窗口比例不同时，画面会在所选尺寸内等比适配。")}</p>
   </section>`;
 }
 

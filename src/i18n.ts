@@ -156,7 +156,6 @@ const english: Record<string, string> = {
   "无法读取正在播放曲目的专辑曲目": "The playing album's tracks are unavailable",
   "目前没有正在播放的曲目": "No track is playing",
   "开始播放后，这里会显示当前专辑的曲目。": "Start playback to see this album's tracks here.",
-  "调整后自动保存。若画面卡顿，可降低渲染比例或像素密度上限。": "Changes save automatically. Lower the render scale or pixel density limit for smoother performance.",
   "无法读取有效的舞台尺寸，请调整播放器窗口后重试。": "Could not read the stage size. Resize the player window and try again.",
   "货架浏览": "Shelf browsing",
   "开盒与收盒": "Opening and closing the case",

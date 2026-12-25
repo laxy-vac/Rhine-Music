@@ -3,7 +3,7 @@ import { setMusicAlbums } from "./data";
 import { configureMusicCatalog, focusMusicEntry, getMusicEntry } from "./music-catalog";
 import { isMusicDesign, normalizeMusicStyle, type MusicStyle } from "./music-style";
 import { normalizeCaseSettings, type CaseSettings } from "./case-settings";
-import { qualityPresets, type QualityPreset } from "./render-quality";
+import { qualityPresets, resolutionSettings, type QualityPreset, type ResolutionSettings } from "./render-quality";
 import { recommendQuality, QUALITY_DETECTION_MIN_SAMPLES, type QualityDetectionResult, type QualityPresetMetrics, type QualityScenario, type QualityScenarioMetrics } from "./quality-detection";
 import type { MusicAlbum, MusicGenre, MusicTrack } from "./music-types";
 
@@ -22,12 +22,13 @@ type InitMessage = {
   token: string;
   width: number;
   height: number;
+  resolution: unknown;
   style: MusicStyle;
   theme: "day" | "night";
   caseSettings: CaseSettings;
 };
 
-type BenchmarkInit = Omit<InitMessage, "protocol" | "type" | "token">;
+type BenchmarkInit = Omit<InitMessage, "protocol" | "type" | "token" | "resolution"> & { resolution: ResolutionSettings };
 
 let init: BenchmarkInit | undefined;
 let scene: ArchiveScene | undefined;
@@ -53,6 +54,7 @@ function isInitMessage(value: unknown): value is InitMessage {
     Number.isInteger(value.width) && Number.isInteger(value.height) &&
     Number(value.width) >= 640 && Number(value.width) <= 8192 &&
     Number(value.height) >= 360 && Number(value.height) <= 8192 &&
+    isRecord(value.resolution) &&
     isRecord(value.style) && isMusicDesign(value.style.design) &&
     (value.theme === "day" || value.theme === "night") && isRecord(value.caseSettings);
 }
@@ -232,7 +234,7 @@ async function runBenchmark(settings: BenchmarkInit): Promise<QualityDetectionRe
   const measurements: QualityPresetMetrics[] = [];
   for (let presetIndex = 0; presetIndex < allPresets.length; presetIndex++) {
     const preset = allPresets[presetIndex];
-    const quality = qualityPresets[preset];
+    const quality = { ...qualityPresets[preset], ...settings.resolution };
     progress(preset, "shelf", "warmup", (presetIndex / allPresets.length) * 100);
     scene.setQuality(quality);
     await scene.setCaseSettings(caseSettings);
@@ -347,6 +349,7 @@ function onParentMessage(event: MessageEvent) {
   void start({
     width: Number(event.data.width),
     height: Number(event.data.height),
+    resolution: resolutionSettings(event.data.resolution),
     style: event.data.style,
     theme: event.data.theme,
     caseSettings: event.data.caseSettings,

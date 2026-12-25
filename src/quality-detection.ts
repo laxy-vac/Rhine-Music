@@ -1,5 +1,5 @@
 import { trUi, ui } from "./i18n.ts";
-import { presetLabels, qualityPresets, type QualityPreset, type RenderQuality } from "./render-quality.ts";
+import { presetLabels, qualityPresets, resolutionSettings, type QualityPreset, type RenderQuality, type ResolutionSettings } from "./render-quality.ts";
 import type { CaseSettings } from "./case-settings";
 import type { MusicStyle } from "./music-style";
 
@@ -30,6 +30,7 @@ export type QualityDetectionOptions = {
   getTheme: () => "day" | "night";
   getCaseSettings: () => CaseSettings;
   getSize: () => { width: number; height: number };
+  getResolution: () => ResolutionSettings;
   apply: (quality: RenderQuality) => void;
 };
 
@@ -164,7 +165,8 @@ function makeStyles(doc: Document): HTMLStyleElement {
     .quality-benchmark-overlay{position:fixed;inset:0;z-index:2147483000;display:block;overflow:hidden;background:rgba(4,9,16,.93);color:#f4f6f8;font:inherit;font-size:13px;line-height:1.45;backdrop-filter:blur(14px)}
     .quality-benchmark-overlay[data-design="archive"]{--qd-accent:#f0a548}
     .quality-benchmark-overlay[data-design="rhine"]{--qd-accent:#69bfd2}
-    .quality-benchmark-preview{position:absolute;left:50%;top:50%;transform-origin:center center;background:#07111f;box-shadow:0 18px 72px rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.16);overflow:hidden}
+    /* A border under the app's border-box rule would shrink the iframe by 2px. */
+    .quality-benchmark-preview{position:absolute;left:50%;top:50%;transform-origin:center center;background:#07111f;box-shadow:0 18px 72px rgba(0,0,0,.55);outline:1px solid rgba(255,255,255,.16);overflow:hidden}
     .quality-benchmark-preview iframe{display:block;width:100%;height:100%;border:0;background:#07111f}
     .quality-benchmark-panel{position:absolute;left:20px;right:20px;top:16px;display:flex;align-items:center;gap:14px;max-width:900px;margin:auto;padding:12px 15px;border:1px solid rgba(255,255,255,.18);background:rgba(7,14,24,.82);box-shadow:0 4px 22px rgba(0,0,0,.26);backdrop-filter:blur(12px)}
     .quality-benchmark-panel__copy{flex:1;min-width:0}
@@ -252,7 +254,8 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
   let cleanupActiveRun: (() => void) | undefined;
 
   const setStatus = (message: string) => { if (mounted) status.textContent = message; };
-  const contextKey = () => JSON.stringify({ size: readSize(options), dpr: win.devicePixelRatio,
+  const readResolution = () => resolutionSettings(options.getResolution());
+  const contextKey = (resolution = readResolution()) => JSON.stringify({ size: readSize(options), dpr: win.devicePixelRatio, resolution,
     style: options.getStyle(), theme: options.getTheme(), caseSettings: options.getCaseSettings() });
 
   const run = () => {
@@ -279,7 +282,8 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
     setStatus(trUi("正在准备隔离检测场景…"));
     const initialDpr = win.devicePixelRatio;
     const initialTheme = options.getTheme();
-    const initialContext = contextKey();
+    const resolution = readResolution();
+    const initialContext = contextKey(resolution);
     const overlay = doc.createElement("div");
     overlay.className = "quality-benchmark-overlay";
     overlay.dataset.design = options.getStyle().design;
@@ -414,6 +418,7 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
         token,
         width: size.width,
         height: size.height,
+        resolution,
         style: cloneForMessage(options.getStyle()),
         theme: options.getTheme(),
         caseSettings: cloneForMessage(options.getCaseSettings()),
@@ -500,12 +505,13 @@ export function mountQualityDetection(host: HTMLElement, options: QualityDetecti
   const onApply = () => {
     if (!mounted || !lastResult?.recommendation) return;
     try {
-      if (contextKey() !== lastResultContext) {
+      const resolution = readResolution();
+      if (contextKey(resolution) !== lastResultContext) {
         lastResult = undefined; lastResultContext = ""; applyButton.hidden = true; resultsRoot.hidden = true;
         setStatus(trUi("场景或显示尺寸已改变，请重新检测。"));
         return;
       }
-      options.apply({ ...qualityPresets[lastResult.recommendation] });
+      options.apply({ ...qualityPresets[lastResult.recommendation], ...resolution });
       setStatus(ui`已采用 ${presetLabels[lastResult.recommendation]}。`);
     } catch (error) {
       setStatus((error as Error).message || trUi("无法应用推荐画质。"));

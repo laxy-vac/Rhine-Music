@@ -33,7 +33,7 @@ import { MUSIC_MODEL, createAlbumPrintMaterial } from "./music-model.ts";
 import { createAlbumInsert, albumInsertGeometry } from "./album-insert";
 import { getCaseLayout } from "./case-layout.ts";
 import type { RenderQuality } from "./render-quality.ts";
-import { renderDimensions } from "./render-quality";
+import { previewDimensions } from "./render-quality";
 import "./case-editor.css";
 import { CaseAlbumInfo } from "./rhine-album-info";
 import type { ArchiveRecord } from "./data";
@@ -894,10 +894,9 @@ export function setupCaseEditor(
     if (width <= 0 || height <= 0) return;
     const quality = options.getQuality();
     studio?.setQuality(quality);
-    const dimensions = renderDimensions(quality, width, height, 1, window.devicePixelRatio || 1, renderer.capabilities.maxTextureSize);
-    renderer.setPixelRatio(dimensions.ratio);
+    const dimensions = previewDimensions(quality, width, height, window.devicePixelRatio || 1, renderer.capabilities.maxTextureSize);
+    renderer.setDrawingBufferSize(dimensions.width, dimensions.height, 1);
     renderer.transmissionResolutionScale = quality.transmission;
-    renderer.setSize(width, height, false);
     camera.aspect = width / height;
     // Keep the original square framing on tall panels without moving the orbit target.
     camera.zoom = Math.min(1, camera.aspect);

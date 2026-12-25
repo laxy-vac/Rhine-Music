@@ -52,12 +52,15 @@ export function resizeQuality(
     devicePixelRatio,
     renderer.capabilities.maxTextureSize,
   );
-  renderer.setPixelRatio(dimensions.ratio);
-  renderer.setSize(width, height);
-  // WebGL truncates fractional backing sizes, but EffectComposer passes the
-  // unrounded CSS×DPR dimensions through to targets and shader uniforms.
-  // Use exactly the same physical pixel grid as the canvas and depth passes.
-  composer.setPixelRatio(1);
+  // The last fullscreen pass samples the internal texture into the output
+  // framebuffer. CSS layout and pointer coordinates stay in stage units.
+  const canvas = renderer.domElement;
+  if (canvas.width !== dimensions.displayWidth || canvas.height !== dimensions.displayHeight)
+    renderer.setDrawingBufferSize(dimensions.displayWidth, dimensions.displayHeight, 1);
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  // Both composers are created with renderer DPR 1. Keep every intermediate
+  // target and shader uniform on the same integer grid, regardless of output.
   composer.setSize(dimensions.width, dimensions.height);
   renderer.transmissionResolutionScale = quality.transmission;
   host.dataset.renderQuality = JSON.stringify({
