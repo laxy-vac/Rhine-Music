@@ -97,7 +97,11 @@ export class MusicSharedDepthBokehPass extends BokehPass {
         this.sharedQuad.render(renderer);
       } else {
         renderer.setRenderTarget(writeBuffer);
-        renderer.clear();
+        // FullScreenQuad goes through WebGLBackground, which already performs
+        // the requested clears in autoClear mode. Preserve the explicit clear
+        // when the renderer would skip any attached plane.
+        if (!renderer.autoClear || !renderer.autoClearColor || (writeBuffer.depthBuffer && !renderer.autoClearDepth) ||
+            (writeBuffer.stencilBuffer && !renderer.autoClearStencil)) renderer.clear();
         this.sharedQuad.render(renderer);
       }
     } finally {

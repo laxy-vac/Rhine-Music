@@ -368,6 +368,25 @@ export class MusicSceneResources {
     material.customProgramCacheKey = key;
   }
 
+  /** The first four row plates are normally hidden at startup in MATRIX. Warm
+   * the real text canvas and its shader with the trays, not a blank texture.
+   * Progressive loads still rebind the labels by lane and font revision. */
+  prepareShelf(width: number, depth: number, rowSpacing: number) {
+    this.prepareShelfGeometry(width, depth, rowSpacing);
+    const warm: THREE.Object3D[] = [this.trays.group];
+    for (let i = 0; i < Math.min(4, this.rowLabels.length); i++) {
+      const label = this.rowLabels[i];
+      if (!this.lastShelfFrame && label.lane === null) this.drawRowLabel(label, i, this.rowLabelColor);
+      if (label.lane !== null) warm.push(label.mesh);
+    }
+    return warm;
+  }
+
+  private prepareShelfGeometry(width: number, depth: number, rowSpacing: number) {
+    this.trays.setDimensions(width, depth, rowSpacing);
+    this.laneEndPlatforms.geometry = this.trays.bedGeometry;
+  }
+
   update(options: MusicSceneResourceUpdate): void {
     const style = this.style;
     const requestedDeployment = options.deployment;
@@ -430,8 +449,7 @@ export class MusicSceneResources {
       this.floorGuide.position.z + this.floorGuide.scale.y / 2,
       deploymentShape.width, 1, deploymentShape.length);
     this.floorGuide.matrixWorldNeedsUpdate = true;
-    this.trays.setDimensions(width, depth, rowSpacing);
-    this.laneEndPlatforms.geometry = this.trays.bedGeometry;
+    this.prepareShelfGeometry(width, depth, rowSpacing);
 
     const lanes = new Map<number, Lane>();
     const slotFrames: SlotFrame[] = [];
@@ -470,7 +488,7 @@ export class MusicSceneResources {
       const assembly = slot?.assembly ?? { laneX: lane?.x ?? x, frontZ: front, floorY, rowRatio };
       this.trays.setSlot(index, x, assembly.floorY, z, frame.valid && rackVisible,
         frame.valid ? frame.alpha : 0, frame.tint);
-      if (lane) this.trays.setSlotAssembly(index, deployment, assembly);
+      if (lane && deployment < 1) this.trays.setSlotAssembly(index, deployment, assembly);
 
       const tickVisible = frame.valid && slot!.row % 5 === 0;
       const tickTransform: DeploymentTransform | undefined = lane ? {
@@ -680,7 +698,10 @@ export class MusicSceneResources {
     const painted = label.painted;
     if (fontsReady && painted?.fontsReady && painted.lane === lane && painted.color === color &&
       painted.width === label.canvas.width && painted.height === label.canvas.height &&
-      painted.fontRevision === this.rowLabelFontVersion && painted.fontCount === fontCount) return;
+      painted.fontRevision === this.rowLabelFontVersion && painted.fontCount === fontCount) {
+      label.lane = lane;
+      return;
+    }
 
     label.context.clearRect(0, 0, label.canvas.width, label.canvas.height);
     if (lane !== null) {

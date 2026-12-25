@@ -127,6 +127,79 @@ test('AO falls back on incompatible filtering and releases the kernel resources'
   t.after(() => assert.equal(released.size, 5));
 });
 
+test('4K AO fuses the existing 5x5 filter and softened multiply without touching shared depth', t => {
+  const { ao, draw, renderer, read, write } = fixture(t, 32);
+  read.depthBuffer = write.depthBuffer = false;
+  ao.adaptiveSampling = true;
+  const soft = 'gl_FragColor = vec4(mix(vec3(1.0), texel.rgb, 0.22), texel.a);';
+  ao.copyMaterial.fragmentShader = ao.copyMaterial.fragmentShader.replace('gl_FragColor = opacity * texel;', soft);
+  const depth = ao.normalRenderTarget.depthTexture;
+  const check = expected => {
+    renderer.draws.length = 0;
+    draw(ao);
+    assert.equal(ao.usedFusedContactBlur, expected);
+    assert.deepEqual(renderer.draws.map(x => x.target), expected
+      ? [ao.normalRenderTarget, ao.ssaoRenderTarget, read]
+      : [ao.normalRenderTarget, ao.ssaoRenderTarget, ao.blurRenderTarget, read]);
+    assert.equal(ao.ssaoMaterial.defines.KERNEL_SIZE, 32);
+    assert.equal(ao.ssaoMaterial.defines.MUSIC_AO_PHASES, 4);
+    assert.equal(ao.normalRenderTarget.depthTexture, depth);
+    return renderer.draws.at(-1).material;
+  };
+  const merged = check(true);
+  assert.equal(merged.uniforms.tDiffuse.value, ao.ssaoRenderTarget.texture);
+  assert.equal(merged.blending, T.CustomBlending);
+  for (const field of ['blendSrc', 'blendDst', 'blendEquation', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha',
+    'transparent', 'depthTest', 'depthWrite']) assert.equal(merged[field], ao.copyMaterial[field]);
+  assert.equal(merged.defines.MUSIC_AO_PHASES, 4);
+  assert.ok(merged.fragmentShader.includes(soft));
+  assert.match(merged.fragmentShader, /unpackHalf2x16\(packHalf2x16\(vec2\(musicFilteredAO\(\)/);
+  const kernel = /float musicFilteredAO\(\) \{[\s\S]*?\n\}/;
+  const filter = merged.fragmentShader.match(kernel)[0];
+  assert.equal(filter, ao.blurMaterial.fragmentShader.match(kernel)[0]);
+  assert.equal((merged.fragmentShader.replace(filter, '').match(/texture2D\(/g) ?? []).length, 0);
+  assert.equal(check(true), merged);
+  ao.fuseContactBlur = false;
+  assert.equal(check(false), ao.copyMaterial);
+  assert.equal(ao.copyMaterial.uniforms.tDiffuse.value, ao.blurRenderTarget.texture);
+  ao.fuseContactBlur = true;
+  read.viewport.z--; check(false); read.viewport.z++;
+  read.setSize(2133, 1199); check(false);
+  ao.setSize(2133, 1199);
+  assert.equal(check(true), merged);
+  assert.deepEqual(merged.uniforms.resolution.value.toArray(), [2133, 1199]);
+  ao.copyMaterial.fragmentShader += '\n// changed externally';
+  check(false);
+  let released = 0;
+  merged.addEventListener('dispose', () => ++released);
+  t.after(() => assert.equal(released, 1));
+});
+
+test('AO fusion falls back on unsupported output and restores temporary visibility after failures', t => {
+  const { ao, scene, renderer, read, write, draw } = fixture(t, 32);
+  read.depthBuffer = false;
+  ao.adaptiveSampling = true;
+  const line = new T.Line();
+  scene.add(line);
+  t.after(() => { line.geometry.dispose(); line.material.dispose(); });
+  ao.render(renderer, write, read, 0, true);
+  assert.equal(ao.usedFusedContactBlur, false);
+  ao.output = MusicSSAOPass.OUTPUT.Blur;
+  draw(ao);
+  assert.equal(ao.usedFusedContactBlur, false);
+  ao.output = MusicSSAOPass.OUTPUT.Default;
+  renderer.render = object => {
+    assert.equal(object, scene);
+    assert.equal(line.visible, false);
+    throw Error('synthetic normal failure');
+  };
+  assert.throws(() => draw(ao), /synthetic normal failure/);
+  assert.equal(line.visible, true);
+  assert.equal(scene.overrideMaterial, null);
+  assert.equal(renderer.autoClear, true);
+  assert.equal(ao.usedFusedContactBlur, false);
+});
+
 test('Bokeh requires matching native depth and linear HDR; disabling it restores the exact original source', t => {
   const { ao, dof, draw, renderer, read } = fixture(t);
   const original = dof.materialBokeh.fragmentShader;
@@ -169,6 +242,31 @@ test('Bokeh restores the packed depth binding even on a failed draw', t => {
   };
   assert.throws(() => draw(dof), /synthetic draw failure/);
   assert.equal(dof.uniforms.tDepth.value, packed);
+});
+
+test('shared Bokeh avoids duplicate clears but handles manual and partial auto-clear policies', t => {
+  const { dof, draw, renderer, ao, write } = fixture(t, 32);
+  draw(ao);
+  let explicitClears = 0;
+  renderer.clear = () => explicitClears++;
+  renderer.autoClearColor = true;
+  renderer.autoClearDepth = false;
+  write.depthBuffer = false;
+  draw(dof);
+  assert.equal(explicitClears, 0);
+  write.depthBuffer = true;
+  draw(dof);
+  assert.equal(explicitClears, 1);
+  renderer.autoClearDepth = true;
+  draw(dof);
+  assert.equal(explicitClears, 1);
+  renderer.autoClearColor = false;
+  draw(dof);
+  assert.equal(explicitClears, 2);
+  renderer.autoClearColor = true;
+  renderer.autoClear = false;
+  draw(dof);
+  assert.equal(explicitClears, 3);
 });
 
 function footprint(samples) {

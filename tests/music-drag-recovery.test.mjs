@@ -30,6 +30,8 @@ const hooks = registerHooks({
 const { ArchiveScene } = await import('../src/scene.ts');
 const { musicApplication } = await import('../src/music-application-state.ts');
 const { getMusicCatalogVersion } = await import('../src/music-catalog.ts');
+const { visibleCell, poolCell } = await import('../src/archive-loop.ts');
+const { musicSpatialCell, musicShelfPoolCell } = await import('../src/music-spatial-layout.ts');
 hooks.deregister();
 
 function archive(t, layout = 'array') {
@@ -99,6 +101,43 @@ function archive(t, layout = 'array') {
   };
   return { scene, state, presentation, canvas, emit, tap, canPick, neighbor, publish };
 }
+
+test('picking pool follows wraps, catalog changes, fixed shots and the actual flight endpoint', t => {
+  const { scene } = archive(t);
+  Object.assign(scene, { poolRows: 48, cells: [], positions: [], boundKeys: [], boundCovers: [], boundRecords: [] });
+  const check = (lane, row, fixed = false, spacing = { column: -5.2, row: -.62 }) => {
+    const shelf = scene.shelfView, center = { lane, row };
+    const ordinary = scene.bindDisplayPool(center, spacing, fixed, shelf);
+    assert.equal(ordinary.length, shelf ? 180 : 432);
+    ordinary.forEach((cell, i) => {
+      const address = shelf ? musicShelfPoolCell(i, Math.round(lane), 20) : fixed ? poolCell(i, 48) : visibleCell(i, center, 48);
+      assert.deepEqual(cell, musicSpatialCell(address, shelf));
+    });
+    scene.cells.forEach((cell, i) => {
+      assert.equal(scene.boundKeys[i], `${cell.lane}:${cell.row}`);
+      assert.equal(scene.boundCovers[i]?.id, cell.foobarEntryKey);
+      assert.equal(scene.positions[i].x, (cell.lane - 2) * spacing.column);
+      assert.equal(scene.positions[i].z, (cell.row - 15.5) * spacing.row);
+    });
+    return ordinary;
+  };
+  const before = check(-.49, 11.2).slice();
+  check(.4, 11.9).forEach((c,i) => assert.equal(c, before[i]));
+  assert.equal(check(.4, 12).filter((c,i) => c !== before[i]).length, 9);
+  check(-.51, -92.7); check(-.5, -92); check(10, 3000.4); check(1, 24.4);
+  check(1, 24.4, true); check(1, 24.4); check(1, 24.4, false, {column: 5.2, row: .62});
+  musicApplication.configureView({}, 'b');
+  check(1, 24.4); assert(scene.cells.every(c => c.foobarEntryKey === 'b'));
+  musicApplication.configureView({layout: 'shelf'}, '');
+  scene.displayLayout = { canvas: 'shelf', effective: 'shelf', grid: false };
+  let plans = 0;
+  scene.layoutTransition = { active: true, bindCells: cells => { plans++; return [...cells].reverse(); }, clear() { this.active = false; } };
+  const ordinary = check(0, 12);
+  assert.deepEqual(scene.cells, [...ordinary].reverse());
+  assert.equal(check(.2, 14), ordinary); assert.equal(plans, 1);
+  scene.clearLayoutTransition(); check(0, 12);
+  assert.deepEqual(scene.cells, ordinary);
+});
 
 test('two nearby independent clicks are not a native double-click', t => {
   const { tap, canPick } = archive(t);

@@ -327,7 +327,7 @@ test('failed and obsolete decodes do not publish textures; failed uploads releas
   assert.equal(atlas.snapshotTextures.size, 0);
 });
 
-test('a predicted lifted print uses four correctly oriented regions, then reuses the full mipmapped texture', async t => {
+test('a predicted lifted print uses eight correctly oriented regions, then reuses the full mipmapped texture', async t => {
   const { atlas, renderer, finish } = fixture(t);
   const stripes = [];
   let reserved, version;
@@ -343,7 +343,8 @@ test('a predicted lifted print uses four correctly oriented regions, then reuses
   assert.equal(reserved.source.dataReady, true);
   for (let i = 0; i < 6; ++i) atlas.advancePrediction(renderer);
   assert.equal(atlas.hasPrediction, false);
-  assert.deepEqual(stripes, [0, 256, 512, 768].map(y => ['/full', 0, y, 1024, 256, 0, 0, 1024, 256, 0, 768-y, true]));
+  assert.deepEqual(stripes, [0, 128, 256, 384, 512, 640, 768, 896]
+    .map(y => ['/full', 0, y, 1024, 128, 0, 0, 1024, 128, 0, 896-y, true]));
   assert.equal(atlas.selected.material.map, active);
   await atlas.select(item);
   assert.equal(atlas.selected.material.map, reserved);
@@ -373,7 +374,7 @@ test('early select, failed transfer, context change, invalidation or reset canno
     assert(texture.source.dataReady && texture.version > version, 'force complete upload before use');
     assert.equal(texture.image.art, `/${reason}`);
   }
-  assert.equal(copies, 5);
+  assert.equal(copies, 10);
 });
 
 test('re-predict an interrupted CPU print without repainting, borrowing a live lease or exposing partial mipmaps', async t => {
@@ -401,7 +402,7 @@ test('re-predict an interrupted CPU print without repainting, borrowing a live l
   assert.equal(uploads.length, 2);
   assert.equal(uploads[1].texture, texture);
   assert.equal(texture.image.draws, 1);
-  assert.deepEqual(stripes, [768, 768, 512, 256, 0].map(y => ['/c', y]));
+  assert.deepEqual(stripes, [896, 768, 896, 768, 640, 512, 384, 256, 128, 0].map(y => ['/c', y]));
   await atlas.select(item);
   assert.equal(atlas.selected.material.map, texture);
   assert.equal(texture.version, uploads[1].version);

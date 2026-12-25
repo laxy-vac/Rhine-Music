@@ -132,17 +132,17 @@ function copyPackedAttribute(
   packed: InstanceAttribute,
   slots: readonly number[],
 ): void {
-  const itemSize = source.itemSize;
-  let start = Infinity, end = 0;
+  const itemSize = source.itemSize, src = source.array, dst = packed.array;
+  let start = -1, end = 0;
   for (let drawIndex = 0; drawIndex < slots.length; drawIndex += 1) {
     const sourceOffset = slots[drawIndex] * itemSize;
     const destinationOffset = drawIndex * itemSize;
     for (let component = 0; component < itemSize; component += 1) {
       const destination = destinationOffset + component;
-      const value = source.array[sourceOffset + component];
-      if (!Object.is(packed.array[destination], value)) {
-        packed.array[destination] = value;
-        start = Math.min(start, destination);
+      const value = src[sourceOffset + component];
+      if (!Object.is(dst[destination], value)) {
+        dst[destination] = value;
+        if (start === -1) start = destination;
         end = destination + 1;
       }
     }
@@ -176,11 +176,17 @@ function hasUnsupportedInterleavedInstanceAttribute(geometry: BufferGeometry): b
   });
 }
 
-function isPrefix(slots: readonly number[], count: number): boolean {
-  for (let index = 0; index < slots.length; index += 1) {
-    if (slots[index] !== index) return false;
+// Validate and classify together, without per-mesh closures. An arbitrary
+// permutation with the same length as the logical pool still needs packing.
+function classify(slots: readonly number[], count: number, capacity: number) {
+  if (slots.length > capacity) return "invalid";
+  let prefix = true;
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    if (!Number.isInteger(slot) || slot < 0 || !(slot < count)) return "invalid";
+    if (slot !== i) prefix = false;
   }
-  return slots.length <= count;
+  return prefix ? "prefix" : "pack";
 }
 
 /**
@@ -204,7 +210,7 @@ export class MusicInstanceDrawList {
       return;
     }
 
-    const uniqueMeshes = [...new Set(meshes)];
+    const uniqueMeshes = new Set(meshes);
     this.prune(uniqueMeshes);
     if (!this.enabled) {
       render();
@@ -221,8 +227,8 @@ export class MusicInstanceDrawList {
         if (!mesh.visible) continue;
         const meshSlots = typeof slots === "function" ? slots(mesh) : slots;
         const logicalCount = mesh.count;
-        if (!this.validSlots(meshSlots, logicalCount, mesh.instanceMatrix.count)) continue;
-        if (meshSlots.length === logicalCount && isPrefix(meshSlots, logicalCount)) continue;
+        const kind = classify(meshSlots, logicalCount, mesh.instanceMatrix.count);
+        if (kind === "invalid" || (kind === "prefix" && meshSlots.length === logicalCount)) continue;
 
         restore.push({
           mesh,
@@ -233,7 +239,7 @@ export class MusicInstanceDrawList {
           count: mesh.count,
         });
 
-        if (meshSlots.length === 0 || isPrefix(meshSlots, logicalCount)) {
+        if (kind === "prefix") {
           mesh.count = meshSlots.length;
           continue;
         }
@@ -303,13 +309,7 @@ export class MusicInstanceDrawList {
     this.buffers.clear();
   }
 
-  private validSlots(slots: readonly number[], logicalCount: number, capacity: number): boolean {
-    if (slots.length > capacity) return false;
-    return slots.every((slot) => Number.isInteger(slot) && slot >= 0 && slot < logicalCount);
-  }
-
-  private prune(meshes: readonly InstancedMesh[]): void {
-    const active = new Set(meshes);
+  private prune(active: ReadonlySet<InstancedMesh>): void {
     for (const [mesh, buffers] of this.buffers) {
       if (!active.has(mesh)) {
         this.disposeBuffers(buffers);

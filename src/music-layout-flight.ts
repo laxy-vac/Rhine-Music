@@ -12,7 +12,8 @@ type MotionCell = ArchiveCell & { motionId?: string };
 type Source = GeometryPose & { actual: GeometryPose; id: string; cell: ArchiveCell; alpha: number; tint: number };
 type Item = { id: string; cell: MotionCell; arrayCell: ArchiveCell; source?: Source; target?: ArchiveCell; targetPose?: GeometryPose;
   resident: boolean; selected: boolean; rise?: MusicLayoutRise; targetAppearance?: { alpha: number; tint: number }; track?: FlightTrack };
-type CameraEnd = { position: THREE.Vector3; aim: THREE.Vector3; span: number; fov: number };
+type CameraEnd = { camera: THREE.PerspectiveCamera; direction: THREE.Vector3; ndc: THREE.Vector3;
+  yaw: number; distance: number; depth: number; tan: number };
 type CameraFrame = { camera: THREE.PerspectiveCamera; aim: THREE.Vector3; focus: THREE.Vector3; asinArgument: number };
 const same = (a: ArchiveCell, b: ArchiveCell) => a.lane === b.lane && a.row === b.row;
 const clonePose = (p: GeometryPose): GeometryPose => ({ position: p.position.clone(), rotation: p.rotation.clone(), scale: p.scale.clone() });
@@ -65,12 +66,18 @@ export class MusicLayoutTransition {
   private epoch = 0;
   private sourceCamera = new THREE.PerspectiveCamera();
   private sourceAim = new THREE.Vector3();
-  private sourceSpan = 1;
+  private sourceView?: CameraEnd;
   private targetCamera?: CameraEnd;
+  private readonly destination = new THREE.PerspectiveCamera();
+  private readonly view: CameraFrame = { camera: new THREE.PerspectiveCamera(), aim: new THREE.Vector3(),
+    focus: new THREE.Vector3(), asinArgument: 0 };
+  private readonly alignedNdc = new THREE.Vector3();
+  private readonly projection = new THREE.Vector3();
+  private readonly outward = new THREE.Vector3();
+  private readonly right = new THREE.Vector3();
+  private readonly up = new THREE.Vector3();
   private caseCenter = new THREE.Vector3(0, 1.85, 0);
   private bounds = new THREE.Box3(new THREE.Vector3(-2.225, .175, -.07), new THREE.Vector3(2.225, 3.525, .07));
-  private cacheQ = NaN;
-  private cacheElapsed = NaN;
   private cameraCache?: CameraFrame;
   private rackFrame?: { matrix: THREE.Matrix4; visible: boolean; outside: boolean; translation: number[]; projected: number[] };
 
@@ -123,11 +130,21 @@ export class MusicLayoutTransition {
     this.caseCenter.copy(center); this.catalog = catalog; this.addresses = undefined; this.epoch++;
     this.bounds = bounds ? new THREE.Box3(new THREE.Vector3().fromArray(bounds.min), new THREE.Vector3().fromArray(bounds.max))
       : new THREE.Box3(new THREE.Vector3(-width / 2, center.y - 1.675, center.z - .07), new THREE.Vector3(width / 2, center.y + 1.675, center.z + .07));
-    this.source = samples.filter(sample => sample.cell.foobarEntryKey).map((sample, index) => ({
-      ...musicGeometryPose(sample.restMatrix ?? sample.matrix), actual: musicGeometryPose(sample.matrix),
-      id: (sample.cell as MotionCell).motionId ?? `${this.epoch}:${sample.cell.foobarEntryKey}:${sample.cell.lane}:${sample.cell.row}:${index}`,
-      cell: { ...sample.cell }, alpha: sample.alpha, tint: sample.tint,
-    })).filter(item => item.alpha > .001 && item.actual.scale.x * item.actual.scale.y * item.actual.scale.z > 1e-9);
+    this.source = [];
+    let index = 0;
+    for (const sample of samples) {
+      const cell = sample.cell as MotionCell;
+      if (!cell.foobarEntryKey) continue;
+      // IDs are indexed before visibility filtering, including empty rows.
+      const ordinal = index++;
+      if (!(sample.alpha > .001)) continue;
+      const actual = musicGeometryPose(sample.matrix);
+      if (!(actual.scale.x * actual.scale.y * actual.scale.z > 1e-9)) continue;
+      const rest = sample.restMatrix ? musicGeometryPose(sample.restMatrix) : actual;
+      this.source.push({ position: rest.position, rotation: rest.rotation, scale: rest.scale, actual,
+        id: cell.motionId ?? `${this.epoch}:${cell.foobarEntryKey}:${cell.lane}:${cell.row}:${ordinal}`,
+        cell: { ...cell }, alpha: sample.alpha, tint: sample.tint });
+    }
     const displaced = (rest: GeometryPose, actual: GeometryPose) => rest.position.distanceToSquared(actual.position) > 1e-8 || rest.rotation.angleTo(actual.rotation) > 1e-4;
     // Finish a pre-existing hover/selection gesture before starting the shared
     // path. Once q moves, every pose is solely a function of q in both directions.
@@ -137,13 +154,13 @@ export class MusicLayoutTransition {
       const dz = item.position.z - item.actual.position.z;
       if (Math.abs(dz) > 1e-4) this.rackShift.set(item.cell.lane, dz);
     }
-    this.sourceCamera.copy(camera); this.sourceCamera.updateMatrixWorld(); this.sourceAim.copy(aim);
-    this.sourceSpan = 2 * camera.position.distanceTo(aim) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    this.sourceCamera.copy(camera, false); this.sourceCamera.updateMatrixWorld(); this.sourceAim.copy(aim);
+    this.view.camera.copy(camera, false); this.sourceView = undefined;
     this.plan = undefined; this.items.clear(); this.selectedTarget = undefined; this.path = undefined; this.pendingTargets = 0;
     this.targetCamera = undefined; this.rackFrame = undefined;
     this.active = true; this.invalidate();
   }
-  private invalidate() { this.cameraCache = undefined; this.pathReady = false; this.cacheQ = this.q; this.cacheElapsed = this.elapsed; }
+  private invalidate() { this.cameraCache = undefined; this.pathReady = false; }
   retarget(toShelf: boolean) {
     if (!this.active) return false;
     this.desiredEnd = toShelf ? 0 : 1;
@@ -194,7 +211,7 @@ export class MusicLayoutTransition {
     const paired = new Map<string, Item>();
     for (const source of this.source) {
       const address = toArray(source.cell, this.fromShelf);
-      const destinationCell = this.fromShelf ? this.addresses.toMatrix(source.cell) : this.addresses.toArray(source.cell);
+      const destinationCell = this.fromShelf ? this.addresses.toMatrix(source.cell) : address;
       const item: Item = { id: source.id, cell: { ...destinationCell, motionId: source.id }, arrayCell: address,
         source, resident: this.fromShelf, selected: same(source.cell, this.sourceCell) && source.cell.foobarEntryKey === this.sourceCell.foobarEntryKey };
       paired.set(key(address), item);
@@ -208,7 +225,8 @@ export class MusicLayoutTransition {
           selected: same(cell, selected) && cell.foobarEntryKey === selected.foobarEntryKey };
         paired.set(addressKey, item);
       }
-      item.target = { ...cell }; item.cell = { ...cell, motionId: item.id };
+      if (item.source) item.cell = { ...cell, motionId: item.id };
+      item.target = { ...cell };
       item.resident ||= !this.fromShelf;
     }
     const kept = [...paired.values()].sort((a, b) => Number(b.selected) - Number(a.selected) ||
@@ -326,39 +344,46 @@ export class MusicLayoutTransition {
     }
     return pose;
   }
-  private focusPoint(pose: GeometryPose) { return this.caseCenter.clone().multiply(pose.scale).applyQuaternion(pose.rotation).add(pose.position); }
+  private focusPoint(pose: GeometryPose, out: THREE.Vector3) {
+    return out.copy(this.caseCenter).multiply(pose.scale).applyQuaternion(pose.rotation).add(pose.position);
+  }
+  // The two captured projections do not move on retarget. Only the source
+  // focus during initial alignment needs to be projected again each frame.
+  private describe(camera: THREE.PerspectiveCamera, aim: THREE.Vector3, pose: GeometryPose): CameraEnd {
+    const direction = camera.position.clone().sub(aim).normalize();
+    camera.lookAt(aim); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+    const ndc = this.focusPoint(pose, new THREE.Vector3());
+    const depth = this.offset.subVectors(camera.position, ndc).dot(direction);
+    return { camera, direction, depth, ndc: ndc.project(camera), yaw: Math.atan2(direction.x, direction.z),
+      distance: camera.position.distanceTo(aim), tan: Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) };
+  }
   private cameraAt(): CameraFrame {
-    if (this.cameraCache && this.cacheQ === this.q && this.cacheElapsed === this.elapsed) return this.cameraCache;
-    const sourceEnd: CameraEnd = { position: this.sourceCamera.position, aim: this.sourceAim, span: this.sourceSpan, fov: this.sourceCamera.fov };
-    const targetEnd = this.targetCamera ?? sourceEnd;
-    const a = this.fromShelf ? sourceEnd : targetEnd, m = this.fromShelf ? targetEnd : sourceEnd;
-    const focus = this.focusPoint(this.baseline(undefined, true));
-    const pointA = this.residual > 0 && this.fromShelf ? focus : this.focusPoint(this.arrayAnchor);
-    const pointM = this.residual > 0 && !this.fromShelf ? focus : this.focusPoint(this.matrixAnchor);
-    const describe = (end: CameraEnd, point: THREE.Vector3) => {
-      const v = end.position.clone().sub(end.aim).normalize(), camera = this.sourceCamera.clone();
-      camera.position.copy(end.position); camera.lookAt(end.aim); camera.fov = end.fov;
-      camera.updateProjectionMatrix(); camera.updateMatrixWorld();
-      return { yaw: Math.atan2(v.x, v.z), depth: end.position.clone().sub(point).dot(v), ndc: point.clone().project(camera), distance: end.position.distanceTo(end.aim) };
-    };
-    const ca = describe(a, pointA), cm = describe(m, pointM), t = ease(this.q);
+    if (this.cameraCache) return this.cameraCache;
+    const focus = this.focusPoint(this.baseline(undefined, true), this.view.focus);
+    const source = this.sourceView ??= this.describe(this.sourceCamera, this.sourceAim, this.sourceSelected!);
+    const target = this.targetCamera ?? this.describe(this.destination.copy(this.sourceCamera, false), this.sourceAim, this.selectedTarget!);
+    const ca = this.fromShelf ? source : target, cm = this.fromShelf ? target : source, t = this.amount;
+    const aligning = this.residual > 0;
+    const sourceNdc = aligning ? this.alignedNdc.copy(focus).project(source.camera) : source.ndc;
+    const sourceDepth = aligning ? this.offset.subVectors(source.camera.position, focus).dot(source.direction) : source.depth;
     const yawDelta = Math.atan2(Math.sin(cm.yaw - ca.yaw), Math.cos(cm.yaw - ca.yaw));
     const yaw = ca.yaw + yawDelta * t + this.heading * .4;
-    const n = ca.ndc.clone().lerp(cm.ndc, t), depth = THREE.MathUtils.lerp(ca.depth, cm.depth, t);
-    const tan = THREE.MathUtils.lerp(Math.tan(THREE.MathUtils.degToRad(a.fov / 2)), Math.tan(THREE.MathUtils.degToRad(m.fov / 2)), t);
-    const height = THREE.MathUtils.lerp(a.position.y, m.position.y, t), b = n.y * tan;
+    const n = this.projection.copy(this.fromShelf ? sourceNdc : ca.ndc).lerp(this.fromShelf ? cm.ndc : sourceNdc, t);
+    const depth = THREE.MathUtils.lerp(this.fromShelf ? sourceDepth : ca.depth, this.fromShelf ? cm.depth : sourceDepth, t);
+    const tan = THREE.MathUtils.lerp(ca.tan, cm.tan, t);
+    const height = THREE.MathUtils.lerp(ca.camera.position.y, cm.camera.position.y, t), b = n.y * tan;
     const argument = (height - focus.y) / (depth * Math.sqrt(1 + b * b));
     if (!Number.isFinite(argument) || Math.abs(argument) > 1 + 1e-7) throw new Error("Archive flight has no feasible camera height");
     const elevation = Math.asin(THREE.MathUtils.clamp(argument, -1, 1)) + Math.atan(b);
-    const outward = new THREE.Vector3(Math.sin(yaw) * Math.cos(elevation), Math.sin(elevation), Math.cos(yaw) * Math.cos(elevation));
-    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), outward).normalize();
-    const up = new THREE.Vector3().crossVectors(outward, right).normalize();
-    const camera = this.sourceCamera.clone();
+    const outward = this.outward.set(Math.sin(yaw) * Math.cos(elevation), Math.sin(elevation), Math.cos(yaw) * Math.cos(elevation));
+    const right = this.right.crossVectors(upAxis, outward).normalize();
+    const up = this.up.crossVectors(outward, right).normalize();
+    const camera = this.view.camera;
     camera.position.copy(focus).addScaledVector(outward, depth).addScaledVector(right, -n.x * depth * tan * camera.aspect).addScaledVector(up, -n.y * depth * tan);
-    const aim = camera.position.clone().addScaledVector(outward, -THREE.MathUtils.lerp(ca.distance, cm.distance, t));
+    const aim = this.view.aim.copy(camera.position).addScaledVector(outward, -THREE.MathUtils.lerp(ca.distance, cm.distance, t));
     camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(tan)); camera.lookAt(aim); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
-    this.cacheQ = this.q; this.cacheElapsed = this.elapsed;
-    return this.cameraCache = { camera, aim, focus, asinArgument: argument };
+    this.view.asinArgument = argument;
+    return this.cameraCache = this.view;
   }
   apply(matrix: THREE.Matrix4, cell: ArchiveCell, selected = false) {
     if (!this.active || !this.sourceSelected) return;
@@ -374,11 +399,10 @@ export class MusicLayoutTransition {
     _focusBounds?: { minX: number; maxX: number; minY: number; maxY: number; corners: THREE.Vector3[] }) {
     if (!this.active || !this.targetsReady) return;
     if (!this.targetCamera) {
-      this.targetCamera = { position: targetPosition.clone(), aim: targetAim.clone(), span: targetSpan,
-        fov: THREE.MathUtils.radToDeg(2 * Math.atan(targetSpan / (2 * targetPosition.distanceTo(targetAim)))) };
       this.preparePath();
-      const end = this.sourceCamera.clone(); end.position.copy(targetPosition); end.lookAt(targetAim);
-      end.fov = this.targetCamera.fov;
+      const end = this.destination.copy(this.sourceCamera, false); end.position.copy(targetPosition);
+      end.fov = THREE.MathUtils.radToDeg(2 * Math.atan(targetSpan / (2 * targetPosition.distanceTo(targetAim))));
+      this.targetCamera = this.describe(end, targetAim, this.selectedTarget!);
       this.path!.setCamera(!this.fromShelf, end);
       this.invalidate();
     }

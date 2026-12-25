@@ -13,14 +13,25 @@ export type TitleGlyph = {
 export const REEL_DURATION = 460;
 const DURATION = REEL_DURATION;
 const STEPS = 48;
-// The same 48 segments as at() below. An uninterrupted spring only needs two
-// transform endpoints, not 49 parsed transforms for every moving character.
-const REST_EASING = typeof CSS !== "undefined" && CSS.supports("animation-timing-function", "linear(0, 1)")
-  ? `linear(${Array.from({ length: STEPS + 1 }, (_, i) => {
-      const t = 10 * i / STEPS;
-      return i === STEPS ? 1 : 1 - (1 + t) * Math.exp(-t);
-    }).join(",")})`
-  : undefined;
+const linearEasing = typeof CSS !== "undefined" && CSS.supports("animation-timing-function", "linear(0, 1)");
+// Divide at()'s displacement by the travel distance. A one-axis translation
+// can retain the exact 48 segments (including inherited velocity) without
+// parsing 49 transform keyframes. Several reels often share an interruption.
+const springPoints = Array.from({ length: STEPS + 1 }, (_, i) => {
+  const t = i / STEPS, decay = i === STEPS ? 0 : Math.exp(-10 * t);
+  return { rest: 1 - (1 + 10 * t) * decay, carry: t * decay };
+});
+const easings = new Map<number, string>();
+function springEasing(slope: number) {
+  let easing = easings.get(slope);
+  if (!easing) {
+    easing = `linear(${springPoints.map(({ rest, carry }) => rest + slope * carry).join(",")})`;
+    if (easings.size === 32) easings.delete(easings.keys().next().value!);
+    easings.set(slope, easing);
+  }
+  return easing;
+}
+const REST_EASING = linearEasing ? springEasing(0) : undefined;
 const IDLE_SLOTS = 64;
 const SCRAMBLE_DURATION = 440;
 const SCRAMBLE_GLYPHS = "#%&/\\|=+<>01_-";
@@ -35,6 +46,13 @@ export class TitleTrack {
   private readonly element: HTMLElement;
   private readonly property: "transform" | "height" | "clip-path";
   private readonly format: (value: number[]) => string;
+  private singleAxis = false;
+
+  static translation(element: HTMLElement, format: (position: number) => string) {
+    const track = new TitleTrack(element, "transform", ([position]) => format(position));
+    track.singleAxis = true;
+    return track;
+  }
 
   constructor(
     element: HTMLElement,
@@ -86,8 +104,9 @@ export class TitleTrack {
         (DURATION / 1000);
       return Math.max(-limit, Math.min(limit, from.velocity[index] || 0));
     });
+    if (target.some((v, i) => this.target[i] !== v))
+      this.element.style.setProperty(this.property, this.format(target));
     this.target = target;
-    this.element.style.setProperty(this.property, this.format(target));
     if (
       target.every(
         (value, index) =>
@@ -98,7 +117,12 @@ export class TitleTrack {
       completed?.();
       return;
     }
-    const easing = this.velocity.every((speed) => speed === 0) && REST_EASING;
+    let easing = this.velocity.every((speed) => speed === 0) && REST_EASING;
+    if (!easing && linearEasing && this.singleAxis) {
+      const travel = target[0] - this.start[0];
+      // Coincident endpoints with velocity still need the full excursion.
+      if (Math.abs(travel) >= 0.001) easing = springEasing(this.velocity[0] * (DURATION / 1000) / travel);
+    }
     const frames = easing
       ? [this.start, target].map(value => ({ [this.property]: this.format(value) }))
       : Array.from({ length: STEPS + 1 }, (_, index) => ({
@@ -149,6 +173,8 @@ type Slot = {
   position: TitleTrack;
   glyph: TitleGlyph;
   active: boolean;
+  width?: number;
+  height?: number;
 };
 type ScrambleEntry = { slot: Slot; glyph: TitleGlyph };
 type ScrambleState = {
@@ -192,9 +218,21 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
     scrambleGeneration++;
   };
 
+  const sizeSlot = (slot: Slot) => {
+    let { width, height } = slot.glyph;
+    for (const value of slot.values) {
+      width = Math.max(width, value.width);
+      height = Math.max(height, value.height);
+    }
+    if (slot.height !== height) slot.host.style.height = `${height}px`;
+    if (slot.width !== width) slot.host.style.width = `${width + 0.3}px`;
+    slot.width = width;
+    slot.height = height;
+  };
   const writeFaces = (slot: Slot, values: Face[]) => {
     // Usually the visible pair plus one target. A simultaneous font-size change
     // can expose a third smaller face; retain it instead of discarding pixels.
+    const previous = slot.values, offsets = slot.offsets, count = slot.faces.length;
     while (slot.faces.length < values.length) {
       const face = document.createElement("span");
       face.className = "music-title-face";
@@ -210,18 +248,20 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
       slot.offsets.push(y);
       const face = slot.faces[index];
       if (face.textContent !== value.text) face.textContent = value.text;
-      face.style.font = value.font || slot.glyph.font;
-      face.style.letterSpacing =
-        value.letterSpacing || slot.glyph.letterSpacing;
-      face.style.lineHeight = `${value.height}px`;
-      face.style.height = `${value.height}px`;
-      face.style.transform = `translateY(${y}px)`;
+      const old = index < count ? previous[index] : undefined;
+      const font = value.font || slot.glyph.font;
+      const spacing = value.letterSpacing || slot.glyph.letterSpacing;
+      if (old?.font !== font) face.style.font = font;
+      if (old?.letterSpacing !== spacing) face.style.letterSpacing = spacing;
+      // Setting the font shorthand also resets line-height.
+      if (old?.height !== value.height || old.font !== font) face.style.lineHeight = `${value.height}px`;
+      if (old?.height !== value.height) face.style.height = `${value.height}px`;
+      if (!old || offsets[index] !== y) face.style.transform = `translateY(${y}px)`;
       y += value.height;
     });
     for (let index = values.length; index < slot.faces.length; index++)
       if (slot.faces[index].firstChild) slot.faces[index].textContent = "";
-    slot.host.style.height = `${Math.max(slot.glyph.height, ...slot.values.map((value) => value.height))}px`;
-    slot.host.style.width = `${Math.max(slot.glyph.width, ...slot.values.map((value) => value.width)) + 0.3}px`;
+    sizeSlot(slot);
   };
 
   const create = (glyph: TitleGlyph) => {
@@ -239,11 +279,7 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
       offsets: [0],
       glyph,
       active: false,
-      roll: new TitleTrack(
-        reel,
-        "transform",
-        ([value]) => `translateY(${-(value || 0)}px)`,
-      ),
+      roll: TitleTrack.translation(reel, value => `translateY(${-(value || 0)}px)`),
       viewport: new TitleTrack(
         host,
         "clip-path",
@@ -517,8 +553,7 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
           slot.host.hidden = false;
           slot.host.style.visibility = "";
         }
-        if (!changed && old.width !== glyph.width)
-          slot.host.style.width = `${Math.max(glyph.width, ...slot.values.map((value) => value.width)) + 0.3}px`;
+        if (!changed && old.width !== glyph.width) sizeSlot(slot);
         if (!slot.active || old.font !== glyph.font)
           slot.host.style.fontSize = glyph.font.match(/([\d.]+)px/)?.[0] || "inherit";
         if (old.x !== glyph.x || old.y !== glyph.y) {

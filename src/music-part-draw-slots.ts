@@ -1,6 +1,7 @@
 import {
   Box3,
   Frustum,
+  InstancedMesh,
   Material,
   Matrix4,
   MeshBasicMaterial,
@@ -10,12 +11,13 @@ import {
   Object3D,
   ShaderMaterial,
 } from "three";
-import type { InstancedMesh, PerspectiveCamera } from "three";
-import { MusicAffineBox3 } from "./music-affine-box.ts";
+import type { PerspectiveCamera } from "three";
+import { MusicAffineBox3, setAffineBounds } from "./music-affine-box.ts";
 import type { MusicArrayAppearance } from "./music-array-appearance";
 import { MusicPoolOcclusion } from "./music-pool-occlusion.ts";
 
 const WORLD_MARGIN = 0.04;
+const identity = new Matrix4();
 
 type PositionLike = {
   count: number;
@@ -181,7 +183,9 @@ export class MusicPartDrawSlots {
     const capacity = mesh.instanceMatrix.count;
     const count = mesh.count;
     const meshWorld = mesh.matrixWorld;
-    if (!finiteMatrix(meshWorld)) return slots;
+    const direct = meshWorld.equals(identity) && mesh.getMatrixAt === InstancedMesh.prototype.getMatrixAt
+      ? mesh.instanceMatrix.array : undefined;
+    if (!direct && !finiteMatrix(meshWorld)) return slots;
 
     const result = state.slots;
     result.length = 0;
@@ -192,19 +196,16 @@ export class MusicPartDrawSlots {
         return slots;
       }
 
-      // Read this mesh's matrix for the logical slot. Most archive pools share
-      // the same buffer, but correctness does not depend on that optimization.
-      mesh.getMatrixAt(slot, this.instanceMatrix);
-      if (!finiteMatrix(this.instanceMatrix)) {
-        result.length = 0;
-        return slots;
+      // The normal archive path has identity parents. Read exactly the same
+      // 16 values as getMatrixAt without copying or multiplying by identity.
+      if (!direct || !setAffineBounds(this.worldBounds, state.bounds, direct, slot * 16)) {
+        mesh.getMatrixAt(slot, this.instanceMatrix);
+        if (!finiteMatrix(this.instanceMatrix)) return slots;
+        this.combinedMatrix.multiplyMatrices(meshWorld, this.instanceMatrix);
+        this.worldBounds.copy(state.bounds).applyMatrix4(this.combinedMatrix);
+        if (!finiteBox(this.worldBounds)) return slots;
       }
-      this.combinedMatrix.multiplyMatrices(meshWorld, this.instanceMatrix);
-      this.worldBounds.copy(state.bounds).applyMatrix4(this.combinedMatrix).expandByScalar(WORLD_MARGIN);
-      if (!finiteBox(this.worldBounds)) {
-        result.length = 0;
-        return slots;
-      }
+      this.worldBounds.expandByScalar(WORLD_MARGIN);
       if (frustum.intersectsBox(this.worldBounds)) result.push(slot);
     }
     const removed = this.occlusion.filter(mesh, state.bounds, result);

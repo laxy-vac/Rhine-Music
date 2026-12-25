@@ -79,8 +79,8 @@ function makeSlot(visual: HTMLElement, left: number): Slot {
   strip.style.height = "100%";
   host.append(strip);
   visual.append(host);
-  const x = new TitleTrack(host, "transform", ([v]) => `translateX(${v}px)`);
-  const roll = new TitleTrack(strip, "transform", ([v]) => `translateY(${-100 * v}%)`);
+  const x = TitleTrack.translation(host, v => `translateX(${v}px)`);
+  const roll = TitleTrack.translation(strip, v => `translateY(${-100 * v}%)`);
   x.set([left]);
   roll.set([0]);
   return { host, strip, x, roll, faces: [""], target: "", left };
@@ -117,8 +117,11 @@ function turn(slot: Slot, next: string, direction: number, animated: boolean, do
       else faces.push(digit);
     }
   }
-  slot.faces = faces;
-  slot.strip.textContent = faces.map(face => face || "\u00a0").join("\n");
+  // Reversing within the current pair changes its trajectory, not its ink.
+  if (slot.faces.length !== faces.length || faces.some((face, i) => face !== slot.faces[i])) {
+    slot.faces = faces;
+    slot.strip.textContent = faces.map(face => face || "\u00a0").join("\n");
+  }
   const to = reverse ? 0 : faces.length - 1;
   // A reversal keeps the currently visible pair, not the old destination.
   // Bound the initial velocity so the spring cannot run past the strip.
@@ -129,6 +132,8 @@ function turn(slot: Slot, next: string, direction: number, animated: boolean, do
     done?.();
   });
 }
+
+type Glyph = { text: string; x: number; width: number };
 
 /** One selectable native value doubles as the sizing layer. Reuse Rolling
  * Number's bezel, fade and semantic CSS and the title's interruptible spring. */
@@ -143,8 +148,38 @@ export function createArchiveReels(host: HTMLElement, numeric: boolean) {
   const mount = () => host.replaceChildren(value, visual);
   mount();
   const slots = new Map<number, Slot>();
+  // The same artist / metadata often recurs on the next shelf. Reuse only
+  // exact, short, single-line measurements; always read the current origin,
+  // available size and direction. In particular, never assume tabular digits.
+  const measured = new Map<string, { width: number; height: number; font: string; glyphs: Glyph[] }>();
+  const invalidate = () => measured.clear();
+  const measure = (text: string, box: DOMRect, style: CSSStyleDeclaration) => {
+    const cacheable = !numeric && text.length <= 96 && document.fonts.status !== "loading";
+    const cached = cacheable && measured.get(text);
+    // Equal total widths need not mean equal individual advances.
+    const font = cacheable ? [style.fontFamily, style.fontWeight, style.fontSize, style.fontStyle,
+      style.fontStretch, style.fontFeatureSettings, style.fontVariationSettings, style.fontVariantNumeric,
+      style.letterSpacing, style.wordSpacing, style.textTransform].join("\u001f") : "";
+    if (cached && cached.width === box.width && cached.height === box.height && cached.font === font)
+      return cached.glyphs;
+    const range = document.createRange();
+    const glyphs: Glyph[] = [];
+    for (const { segment, index } of archiveGraphemes(text)) {
+      range.setStart(value.firstChild!, index);
+      range.setEnd(value.firstChild!, index + segment.length);
+      const rect = range.getBoundingClientRect();
+      glyphs.push({ text: segment, x: rect.left - box.left, width: rect.width });
+    }
+    if (numeric) glyphs.reverse();
+    if (cacheable) {
+      if (measured.size === 64 && !cached) measured.delete(measured.keys().next().value!);
+      measured.set(text, { width: box.width, height: box.height, font, glyphs });
+    }
+    return glyphs;
+  };
   let origin = 0;
   const clear = () => {
+    invalidate();
     if (!slots.size) return;
     for (const slot of slots.values()) {
       slot.x.cancel();
@@ -156,20 +191,14 @@ export function createArchiveReels(host: HTMLElement, numeric: boolean) {
     delete host.dataset.rnReady;
   };
   return {
-    value, clear, mount,
+    value, clear, mount, invalidate,
     read(text: string, box: DOMRect, direction: number) {
       // Like Rolling Number, leave bidirectional/shaped runs intact.
       if (!text || !box.height || /[\r\n\u0590-\u08ff\u200e\u200f\u202a-\u202e\u2066-\u2069\ufb1d-\ufeff]/u.test(text) ||
-          getComputedStyle(host).direction === "rtl" || typeof host.animate !== "function") return clear;
-      const range = document.createRange();
-      const glyphs: { text: string; x: number; width: number }[] = [];
-      for (const { segment, index } of archiveGraphemes(text)) {
-        range.setStart(value.firstChild!, index);
-        range.setEnd(value.firstChild!, index + segment.length);
-        const rect = range.getBoundingClientRect();
-        glyphs.push({ text: segment, x: rect.left - box.left, width: rect.width });
-      }
-      if (numeric) glyphs.reverse();
+          typeof host.animate !== "function") return clear;
+      const style = getComputedStyle(host);
+      if (style.direction === "rtl") return clear;
+      const glyphs = measure(text, box, style);
       return (animate: boolean) => {
         const animated = animate && slots.size > 0;
         const dx = origin - box.left;

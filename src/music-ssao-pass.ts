@@ -1,6 +1,8 @@
-import { ClampToEdgeWrapping, FrontSide, HalfFloatType, LinearFilter, RedFormat, RGBAFormat, Vector4, VSMShadowMap,
-  type Camera, type InstancedMesh, type Matrix4, type PerspectiveCamera, type WebGLRenderer } from "three";
+import { ClampToEdgeWrapping, CustomBlending, FrontSide, HalfFloatType, LinearFilter, RedFormat, REVISION, RGBAFormat, Vector4, VSMShadowMap,
+  type Camera, type InstancedMesh, type Material, type Matrix4, type PerspectiveCamera, type ShaderMaterial,
+  type WebGLRenderer, type WebGLRenderTarget } from "three";
 import { SSAOPass } from "three/addons/postprocessing/SSAOPass.js";
+import { CopyShader } from "three/addons/shaders/CopyShader.js";
 import { auxiliaryDepthGap, renderAuxiliaryGeometry } from "./music-auxiliary-geometry.ts";
 
 const sampleProjection = /vec4 samplePointNDC = cameraProjectionMatrix \* vec4\( samplePoint, 1\.0 \);[^\n]*\n\s*samplePointNDC \/= samplePointNDC\.w;/;
@@ -60,11 +62,8 @@ ${shader.slice(end)}`;
 // The 5x5 box filter is separable. At +/-1.5 texels a linear lookup averages
 // the two adjacent taps. The outer product of [2,1,2] retains all 25 weights,
 // including the repeated edge texels under CLAMP_TO_EDGE.
-const pairedBlur = /* glsl */ `
-uniform sampler2D tDiffuse;
-uniform vec2 resolution;
-varying vec2 vUv;
-void main() {
+const pairedFilter = /* glsl */ `
+float musicFilteredAO() {
   #if MUSIC_AO_PHASES > 1
     // [1,2,2,2,1]/8 gives the odd and even phases equal mass. A plain
     // 5-wide box overweights the centre phase and leaves a moving grid.
@@ -82,12 +81,44 @@ void main() {
   #else
     float ao = (4.0 * corners + 2.0 * edges + texture2D(tDiffuse, vUv).r) / 25.0;
   #endif
-  gl_FragColor = vec4(vec3(ao), 1.0);
+  return ao;
 }`;
+
+const pairedBlur = /* glsl */ `
+uniform sampler2D tDiffuse;
+uniform vec2 resolution;
+varying vec2 vUv;
+${pairedFilter}
+void main() { gl_FragColor = vec4(vec3(musicFilteredAO()), 1.0); }`;
+
+// This is the only CopyShader specialization used by softenMusicContactShadows.
+// An unfamiliar variant might use more than one lookup or a different UV.
+const softCopy = CopyShader.fragmentShader.replace("gl_FragColor = opacity * texel;",
+  "gl_FragColor = vec4(mix(vec3(1.0), texel.rgb, 0.22), texel.a);");
+
+// Three r183 uses these internal names, not the public names in @types/three.
+// Reuse its normal/depth draw and fullscreen state management without changing
+// the prototype or temporarily patching the renderer.
+type AOStages = {
+  _overrideVisibility(): void;
+  _restoreVisibility(): void;
+  _renderOverride(renderer: WebGLRenderer, material: Material, target: WebGLRenderTarget, color: number, alpha: number): void;
+  _renderPass(renderer: WebGLRenderer, material: Material, target: WebGLRenderTarget): void;
+};
+
+function fullTarget(target: WebGLRenderTarget, width: number, height: number) {
+  const v = target.viewport;
+  return target.width === width && target.height === height && target.samples === 0 && !target.scissorTest &&
+    v.x === 0 && v.y === 0 && v.z === width && v.w === height;
+}
 
 /** Keep Three's depth reconstruction, sample kernel and output blending. */
 export class MusicSSAOPass extends SSAOPass {
   adaptiveSampling = false;
+  fuseContactBlur = true;
+  usedFusedContactBlur = false;
+  private fusedCopy?: ShaderMaterial;
+  private copySource?: string;
   auxiliaryShells?: () => readonly InstancedMesh[];
   auxiliaryGeometryEnabled = true;
   auxiliaryTrianglesSaved = 0;
@@ -135,8 +166,46 @@ ${matched}
         args[0].shadowMap?.type !== VSMShadowMap &&
         !args[4] && !args[0].clippingPlanes?.length && !args[0].xr?.isPresenting && this.normalMaterial.side === FrontSide &&
         this.normalMaterial.depthWrite && this.normalMaterial.depthTest && !this.normalMaterial.clippingPlanes?.length) {
-      this.auxiliaryTrianglesSaved = renderAuxiliaryGeometry(this.scene, this.camera, this.auxiliaryShells(), () => super.render(...args));
-    } else super.render(...args);
+      this.auxiliaryTrianglesSaved = renderAuxiliaryGeometry(this.scene, this.camera, this.auxiliaryShells(), () => this.renderStages(...args));
+    } else this.renderStages(...args);
+  }
+
+  private renderStages(...args: Parameters<SSAOPass["render"]>) {
+    const [renderer, , read, , mask] = args;
+    const stages = this as unknown as AOStages;
+    const fused = this.fusedCopy;
+    this.usedFusedContactBlur = false;
+    if (!this.fuseContactBlur || !fused || this.ssaoMaterial.defines.MUSIC_AO_PHASES !== 4 ||
+        this.output !== SSAOPass.OUTPUT.Default || mask || this.renderToScreen ||
+        this.copyMaterial.fragmentShader !== this.copySource || this.blurMaterial.fragmentShader !== pairedBlur ||
+        read.depthBuffer || read.stencilBuffer || read.texture.type !== HalfFloatType || read.texture.format !== RGBAFormat ||
+        !fullTarget(read, this.width, this.height) || !fullTarget(this.ssaoRenderTarget, this.width, this.height) ||
+        !fullTarget(this.blurRenderTarget, this.width, this.height)) {
+      super.render(...args);
+      return;
+    }
+
+    // Normal + AO are unchanged. Resolve the existing 5x5 kernel directly into
+    // the destination multiply, skipping one R16F target write and reread.
+    const override = this.scene.overrideMaterial, autoClear = renderer.autoClear;
+    try {
+      stages._overrideVisibility();
+      try {
+        stages._renderOverride(renderer, this.normalMaterial, this.normalRenderTarget, 0x7777ff, 1);
+      } finally {
+        this.scene.overrideMaterial = override;
+        stages._restoreVisibility();
+      }
+      const u = this.ssaoMaterial.uniforms;
+      u.kernelRadius.value = this.kernelRadius;
+      u.minDistance.value = this.minDistance;
+      u.maxDistance.value = this.maxDistance;
+      stages._renderPass(renderer, this.ssaoMaterial, this.ssaoRenderTarget);
+      stages._renderPass(renderer, fused, read);
+      this.usedFusedContactBlur = true;
+    } finally {
+      renderer.autoClear = autoClear;
+    }
   }
 
   private selectSampling(): void {
@@ -192,16 +261,35 @@ ${matched}
     this.ssaoMaterial.depthTest = this.ssaoMaterial.depthWrite = false;
     blur.depthTest = blur.depthWrite = false;
     if (singleChannel) {
+      const stages = this as unknown as AOStages;
+      if (REVISION === "183" && typeof stages._overrideVisibility === "function" && typeof stages._restoreVisibility === "function" &&
+          typeof stages._renderOverride === "function" && typeof stages._renderPass === "function" &&
+          copy.vertexShader === CopyShader.vertexShader && copy.uniforms.tDiffuse.value === null &&
+          (copy.fragmentShader === CopyShader.fragmentShader || copy.fragmentShader === softCopy)) {
+        // Clone before the scalar-only copy patch. Preserve the scene's soft
+        // contact multiplier and alpha blend factors, and explicitly round at
+        // the old R16F boundary rather than feeding unrounded values to mix().
+        const merged = this.fusedCopy = copy.clone();
+        merged.blending = CustomBlending;
+        merged.uniforms = { ...copy.uniforms, ...blur.uniforms };
+        merged.defines.MUSIC_AO_PHASES = 4;
+        merged.fragmentShader = copy.fragmentShader
+          .replace("void main() {", `uniform vec2 resolution;\n${pairedFilter}\nvoid main() {`)
+          .replace(source, `float stored = unpackHalf2x16(packHalf2x16(vec2(musicFilteredAO(), 0.0))).x;
+            vec4 texel = vec4(vec3(stored), 1.0);`);
+      }
       // The same CopyShader can also visualize the RGB normal target.
       copy.uniforms.musicScalarCopy = this.scalarCopy;
       copy.fragmentShader = "uniform bool musicScalarCopy;\n" + copy.fragmentShader.replace(
         source, `${source}\nif (musicScalarCopy) texel = texel.rrra;`);
+      this.copySource = copy.fragmentShader;
       copy.needsUpdate = true;
     }
   }
 
   override dispose(): void {
     super.dispose();
+    this.fusedCopy?.dispose();
     this.ssaoMaterial.dispose();
     this.noiseTexture.dispose();
   }

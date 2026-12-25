@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { WebGLRenderer } from 'three';
+import { CoverAtlas } from '../src/cover-atlas.ts';
+
+// Use the installed Three renderer for allocation, binding, copy and mipmap
+// decisions. The command sink below needs neither a browser nor a GPU.
+function fixture(t) {
+  const commands = [];
+  const ctx = { setTransform() {}, clearRect() {}, fillRect() {}, drawImage() {},
+    fillText() {}, beginPath() {}, arc() {}, stroke() {} };
+  const canvas = { width: 1, height: 1, addEventListener() {}, removeEventListener() {} };
+  const globals = { document: { createElement: () => ({ getContext: () => ctx }) }, self: { cancelAnimationFrame() {} } };
+  for (const [name, value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, name);
+    globalThis[name] = value;
+    t.after(() => { if (old) Object.defineProperty(globalThis, name, old); else delete globalThis[name]; });
+  }
+  let token = 0;
+  const noop = () => {};
+  const gl = new Proxy({
+    canvas, getContextAttributes: () => ({ alpha: false }), getExtension: () => null,
+    getShaderPrecisionFormat: () => ({ precision: 23 }), isContextLost: () => false,
+    createTexture: () => ({}), createFramebuffer: () => ({}),
+    getParameter(id) {
+      if (id === gl.VERSION) return 'WebGL 2.0';
+      if (id === gl.VIEWPORT || id === gl.SCISSOR_BOX) return [0, 0, 1, 1];
+      if (id === gl.MAX_TEXTURE_SIZE) return 8192;
+      return 0;
+    },
+    texStorage2D(_, levels, format, width, height) { commands.push(['allocate', levels, width, height]); },
+    texSubImage2D(...args) {
+      const image = args.at(-1);
+      commands.push(['upload', args[2], args[3], image.width, image.height]);
+    },
+    generateMipmap() { commands.push(['mips']); },
+  }, {
+    get(target, key) {
+      if (key in target) return target[key];
+      return target[key] = /^[A-Z]/.test(key) ? ++token : noop;
+    },
+  });
+  const renderer = new WebGLRenderer({ canvas, context: gl });
+  const atlas = new CoverAtlas(2, 8192, 8);
+  t.after(() => { atlas.dispose(); renderer.dispose(); });
+  commands.length = 0;
+  return { atlas, renderer, commands };
+}
+
+test('four frames each upload two 128-row stripes, with one final mip rebuild, also on recycled storage', async t => {
+  const { atlas, renderer, commands } = fixture(t);
+  for (let i = 0; i < 5; i++) {
+    const record = { title: `Synthetic ${i}` };
+    atlas.predict(record, () => true);
+    atlas.advancePrediction(renderer);
+    const texture = atlas.prediction.lease.value.texture;
+    const version = texture.version;
+    if (i < 2) assert.deepEqual(commands[0], ['allocate', 11, 1024, 1024]);
+    else assert(!commands.some(([kind]) => kind === 'allocate'));
+    commands.length = 0;
+    for (let j = 0; j < 4; j++) {
+      atlas.advancePrediction(renderer);
+      assert.equal(commands.filter(([kind]) => kind === 'upload').length, (j + 1) * 2);
+      assert.equal(atlas.hasPrediction, j < 3);
+      assert.equal(texture.version, version);
+      assert.equal(texture.generateMipmaps, true);
+    }
+    await atlas.select(record);
+    assert.equal(atlas.selected.material.map, texture);
+    renderer.initTexture(texture);
+    assert.deepEqual(commands, [
+      ...[896, 768, 640, 512, 384, 256, 128, 0].map(y => ['upload', 0, y, 1024, 128]), ['mips'],
+    ]);
+    commands.length = 0;
+  }
+});
+
+test('an interrupted stripe restores sampling and forces a complete upload before first use', async t => {
+  const { atlas, renderer, commands } = fixture(t);
+  const record = { title: 'Early' };
+  atlas.predict(record, () => true);
+  atlas.advancePrediction(renderer);
+  const texture = atlas.prediction.lease.value.texture;
+  const copy = renderer.copyTextureToTexture.bind(renderer);
+  commands.length = 0;
+  renderer.copyTextureToTexture = (...args) => {
+    if (commands.length) throw new Error('interrupted second transfer');
+    copy(...args);
+  };
+  atlas.advancePrediction(renderer);
+  assert.deepEqual(commands, [['upload', 0, 896, 1024, 128]]);
+  assert.equal(texture.generateMipmaps, true);
+  assert.equal(atlas.hasPrediction, false);
+  commands.length = 0;
+  await atlas.select(record);
+  renderer.initTexture(atlas.selected.material.map);
+  assert.deepEqual(commands, [['upload', 0, 0, 1024, 1024], ['mips']]);
+});
+
+test('a changed texture version cannot be reallocated with only level zero', t => {
+  const { atlas, renderer, commands } = fixture(t);
+  atlas.predict({ title: 'Changed sampling' }, () => true);
+  atlas.advancePrediction(renderer);
+  const texture = atlas.prediction.lease.value.texture;
+  texture.anisotropy = 1;
+  texture.needsUpdate = true;
+  commands.length = 0;
+  atlas.advancePrediction(renderer);
+  assert.deepEqual(commands[0], ['allocate', 11, 1024, 1024]);
+  assert.equal(texture.generateMipmaps, true);
+});

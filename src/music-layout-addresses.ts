@@ -64,13 +64,21 @@ export function musicLayoutAddresses(catalog: ReadonlyMap<string, CanonicalSlot>
     }
     categoryOffsets.set(lane, cycle * period);
   }
-  const rowOffsets = new Map<number, number>();
-  for (const [lane, { key }] of columnsOf(catalog)) {
-    const matrixSlot = matrixCatalog.get(key);
-    if (matrixSlot) rowOffsets.set(lane, categoryOffsets.get(matrixSlot.lane) ?? 0);
-  }
+  // Only the diagnostics snapshot enumerates offsets for *every* continuation
+  // shelf. Actual occurrences below use their category's offset directly.
+  let rowOffsets: Map<number, number> | undefined;
   return {
-    laneOffset, rowOffsets,
+    laneOffset,
+    get rowOffsets() {
+      if (!rowOffsets) {
+        rowOffsets = new Map<number, number>();
+        for (const [lane, { key }] of columnsOf(catalog)) {
+          const matrixSlot = matrixCatalog.get(key);
+          if (matrixSlot) rowOffsets.set(lane, categoryOffsets.get(matrixSlot.lane) ?? 0);
+        }
+      }
+      return rowOffsets;
+    },
     toArray: (cell: ArchiveCell): ArchiveCell => {
       const key = cell.foobarEntryKey ?? "", arraySlot = catalog.get(key), matrixSlot = matrixCatalog.get(key);
       if (!arraySlot || !matrixSlot) return { ...cell, lane: cell.lane - laneOffset, row: cell.row - selectedOffset };

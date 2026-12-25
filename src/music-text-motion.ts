@@ -164,7 +164,10 @@ export function setupMusicTextMotion(root: HTMLElement) {
         if (controller.value.textContent !== next) controller.value.textContent = next;
         schedule();
       },
-      refresh: schedule,
+      refresh() {
+        controller.invalidate();
+        schedule();
+      },
       finish() {
         animate = false;
         restoreWidth();

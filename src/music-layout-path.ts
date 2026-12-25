@@ -17,6 +17,9 @@ type Rail = {
   x: number; lane: number; phase: number;
   merge: boolean; weave: boolean;
 };
+// The planner assigns an actual shared rail in its first two passes. Avoid a
+// disposable rail allocation for every row of every repeated column.
+const pendingRail: Rail = Object.freeze({ x: 0, lane: 0, phase: 0, merge: false, weave: false });
 
 export type FlightTrack = {
   array?: GeometryPose; matrix?: GeometryPose;
@@ -31,7 +34,7 @@ export type FlightTrack = {
 export function flightTrack(arrayCell: ArchiveCell, matrixCell: ArchiveCell, array?: GeometryPose, matrix?: GeometryPose, alignmentZ = 0): FlightTrack {
   return { arrayCell, matrixCell, array, matrix, ax: 0, az: 0, mx: 0, mz: 0, transfer: 0,
     wing: 0, extension: 0, tail: 0, extensionOrigin: 0, tailOrigin: 0, alignmentZ,
-    rail: { x: 0, lane: matrixCell.lane, phase: 0, merge: false, weave: false }, row: 0 };
+    rail: pendingRail, row: 0 };
 }
 
 /** The empty rack must leave the whole ground footprint at the MATRIX end. */
@@ -50,14 +53,18 @@ function groundFront(camera: THREE.PerspectiveCamera, box: THREE.Box3) {
  * plane. At an oblique corner, separate X and Z extrema of a projected slab
  * need not clear either plane. Include the captured pan during alignment. */
 function runOut(planes: THREE.Plane[], box: THREE.Box3, x: number, z: number, dx: number, dz: number,
-  sign: number, axis: 'x' | 'z') {
+  sign: number, axis: 'x' | 'z', covered = 0) {
   let travel = Infinity;
-  for (const plane of planes) {
+  for (let i = 0; i < planes.length; i++) {
+    const plane = planes[i];
     const n = plane.normal, speed = -sign * n[axis];
     if (speed <= 1e-7) continue;
     const support = n.x * (x + (n.x > 0 ? box.max.x : box.min.x)) + n.y * (PARKED_HEIGHT + (n.y > 0 ? box.max.y : box.min.y))
       + n.z * (z + (n.z > 0 ? box.max.z : box.min.z)) + plane.constant + Math.max(0, n.x * dx + n.z * dz);
     travel = Math.min(travel, (support + .35) / speed);
+    // All cases in a wing share its furthest required displacement. A single
+    // separating plane proves that the current maximum already covers this row.
+    if (travel <= covered) return sign * covered;
   }
   return sign * Math.max(0, travel);
 }
@@ -97,9 +104,12 @@ export class MusicLayoutPath {
       if (!t.array) continue;
       t.ax = t.array.position.x - anchorA.x; t.az = t.array.position.z - anchorA.z;
       left = Math.min(left, t.ax); right = Math.max(right, t.ax);
-      const rail = rails.get(t.arrayCell.lane);
-      if (rail) t.rail = rail;
-      else { t.rail.x = t.ax; rails.set(t.arrayCell.lane, t.rail); }
+      let rail = rails.get(t.arrayCell.lane);
+      if (!rail) {
+        rail = { x: t.ax, lane, phase: 0, merge: false, weave: false };
+        rails.set(t.arrayCell.lane, rail);
+      }
+      t.rail = rail;
     }
 
     const channels = [...rails.values()];
@@ -112,7 +122,8 @@ export class MusicLayoutPath {
       while (last >= 0 && !group[last].array) last--;
       while (lastM >= 0 && !group[lastM].matrix) lastM--;
       let wing: Rail | undefined;
-      for (const [i, t] of group.entries()) {
+      for (let i = 0; i < group.length; i++) {
+        const t = group[i];
         if (!t.matrix && (i < firstM || i > lastM)) {
           const before = i < firstM, end = before ? firstM : lastM;
           t.row = (group[end]?.row ?? 0) + i - end;
@@ -174,8 +185,8 @@ export class MusicLayoutPath {
       if (array) {
         const x = this.anchorA.x + t.ax;
         if (t.wing) {
-          const travel = runOut(planes, this.box, x, this.anchorA.z + t.az, dx, 0, t.wing, 'x');
-          west = Math.min(west, travel); east = Math.max(east, travel);
+          const travel = runOut(planes, this.box, x, this.anchorA.z + t.az, dx, 0, t.wing, 'x', t.wing < 0 ? -west : east);
+          if (t.wing < 0) west = travel; else east = travel;
         }
         if (t.extension) t.extension = runOut(planes, this.box, x, t.extensionOrigin, dx, t.alignmentZ, t.extension, 'z');
       } else {

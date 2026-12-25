@@ -5530,7 +5530,7 @@ function frame(ms: number) {
       // Keep read-only render diagnostics alongside the existing resolution
       // attributes, without adding controls or per-frame DOM work.
       if (!viewer?.isOpen) {
-        const { drawCalls, triangles, selectionLight } = scene.getStats();
+        const { drawCalls, triangles, selectionLight } = scene.getRenderStats();
         $("#three-scene").dataset.renderStats = JSON.stringify({
           drawCalls,
           triangles,

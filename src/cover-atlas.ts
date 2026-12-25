@@ -26,7 +26,8 @@ type CoverPrediction = {
   row: number;
 };
 const COVER_PAINT_SIZE = 1024;
-const STRIPE = COVER_PAINT_SIZE / 4;
+const STRIPES_PER_FRAME = 2;
+const STRIPE = COVER_PAINT_SIZE / (4 * STRIPES_PER_FRAME);
 const COVER_SNAPSHOT_CACHE_CAPACITY = 16;
 const LOADING_TILE = '["loading"]';
 const COVER_IMAGE_RETRY_DELAY_MS = 2_000;
@@ -836,8 +837,8 @@ export class CoverAtlas {
     lease.release();
   }
 
-  /** One bounded transfer per admitted frame, after the main view and before
-   * its fence. No new frame, timer, render target or unbounded upload queue. */
+  /** Two smaller DOM uploads per admitted frame keep the original four-frame
+   * budget while avoiding the cost of a single 1 MiB transfer on Chromium. */
   advancePrediction(renderer: THREE.WebGLRenderer) {
     const job = this.prediction;
     if (!job?.ready) return;
@@ -864,13 +865,24 @@ export class CoverAtlas {
         this.stripe.generateMipmaps = false;
       }
       const ctx = (this.stripe.image as HTMLCanvasElement).getContext("2d", { willReadFrequently: true })!;
-      ctx.clearRect(0, 0, COVER_PAINT_SIZE, STRIPE);
-      ctx.drawImage(canvas, 0, job.row, COVER_PAINT_SIZE, STRIPE, 0, 0, COVER_PAINT_SIZE, STRIPE);
-      const end = job.row + STRIPE;
-      this.stripePosition.y = texture.flipY ? COVER_PAINT_SIZE - end : job.row;
-      renderer.copyTextureToTexture(this.stripe, texture, null, this.stripePosition);
-      job.row = end;
-      if (end === COVER_PAINT_SIZE) this.endPrediction(true);
+      for (let i = 0; i < STRIPES_PER_FRAME; i++) {
+        ctx.clearRect(0, 0, COVER_PAINT_SIZE, STRIPE);
+        ctx.drawImage(canvas, 0, job.row, COVER_PAINT_SIZE, STRIPE, 0, 0, COVER_PAINT_SIZE, STRIPE);
+        const end = job.row + STRIPE;
+        this.stripePosition.y = texture.flipY ? COVER_PAINT_SIZE - end : job.row;
+        // r183 generates the entire mip chain after every level-zero copy. No
+        // draw can sample this private lease before the last stripe. Suppress
+        // only redundant rebuilds, never allocation (which uses this flag to
+        // size storage), a version change, or the final complete mip chain.
+        const resident = renderer.properties.get?.(texture) as { __version?: number } | undefined;
+        const mipmaps = texture.generateMipmaps;
+        if (end < COVER_PAINT_SIZE && resident?.__version === texture.version) texture.generateMipmaps = false;
+        try { renderer.copyTextureToTexture(this.stripe, texture, null, this.stripePosition); }
+        finally { texture.generateMipmaps = mipmaps; }
+        if (this.prediction !== job) return;
+        job.row = end;
+      }
+      if (job.row === COVER_PAINT_SIZE) this.endPrediction(true);
     } catch {
       // Speculation must not prevent presentation of the current record.
       this.endPrediction();
