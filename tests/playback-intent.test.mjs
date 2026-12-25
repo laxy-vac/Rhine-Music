@@ -61,7 +61,7 @@ function silentPlayer(t, options = {}, fetch = () => assert.fail('Unexpected sou
 
 // NativeAudio -> fake HTTP -> NativeOutput -> in-memory host command protocol.
 // Delays deliberately ignore fetch cancellation so stale responses can arrive.
-function nativePlayer(t, manual = 'short') {
+function nativePlayer(t, manual = 'short', preferred = {}) {
   virtualFiles(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const requests = [], commands = [], downloads = [], files = [];
@@ -73,7 +73,16 @@ function nativePlayer(t, manual = 'short') {
   native.command = async command => {
     const { cmd, trackId, session } = command;
     commands.push(command);
-    if (cmd === 'open') Object.assign(host, { session, trackId, position: command.position, ended: false, queuedTrackId: '' });
+    if (cmd === 'devices') return host.enumerate();
+    if (cmd === 'status' && host.nextStatusError) {
+      const error = host.nextStatusError;
+      delete host.nextStatusError;
+      return { ...host, error };
+    }
+    if (cmd === 'open') {
+      host.beforeOpen?.(command);
+      Object.assign(host, { session, trackId, backend: command.backend, position: command.position, ended: false, queuedTrackId: '' });
+    }
     if (cmd === 'play') host.playing = true;
     if (cmd === 'pause') host.playing = false;
     if (cmd === 'clearQueue') { await host.clear?.(); host.queuedTrackId = ''; }
@@ -88,8 +97,12 @@ function nativePlayer(t, manual = 'short') {
     }
     return { ...host };
   };
-  const settings = normalizeOutput({ backend: 'wasapi', processing: { transition: { manual } } });
-  const { player, media } = silentPlayer(t, { outputSettings: settings }, async (url, init) => {
+  const settings = normalizeOutput({ backend: 'wasapi', processing: { transition: { manual } }, ...preferred });
+  const { player, media } = silentPlayer(t, { outputSettings: settings }, async (url, init = {}) => {
+    if (url === '/api/native/status') {
+      requests.push({ url, method: init.method ?? 'GET' });
+      return reply(await native.status());
+    }
     const body = JSON.parse(init.body);
     requests.push({ url, ...body, signal: init.signal });
     const method = url.split('/').at(-1);
@@ -99,8 +112,326 @@ function nativePlayer(t, manual = 'short') {
   });
   const poll = async () => { t.mock.timers.tick(250); await flush(); };
   const ids = cmd => commands.filter(command => command.cmd === cmd).map(command => command.trackId);
-  return { player, media, host, native, requests, downloads, files, poll, ids, settings };
+  return { player, media, host, native, requests, commands, downloads, files, poll, ids, settings };
 }
+
+const usbOutput = { wasapiDevice: 'usb-dac', wasapiMode: 'exclusive', wasapiDsdMode: 'dop' };
+const asioOutput = { backend: 'asio', device: 3, channel: 2 };
+function deviceList(connected) {
+  return {
+    devicesASIO: [{ id: 3, name: 'USB ASIO' }],
+    wasapiDevices: [
+      { id: 'other-dac', name: 'USB DAC', isDefault: false },
+      { id: 'speakers', name: 'Windows speakers', isDefault: true },
+      ...(connected ? [{ id: 'usb-dac', name: 'USB DAC', isDefault: false }] : []),
+    ],
+  };
+}
+
+function assertWindowsFallback(player) {
+  const { outputFallback, outputSettings } = player.state;
+  assert.equal(outputFallback, true);
+  assert.equal(outputSettings.backend, 'wasapi');
+  assert.equal(outputSettings.wasapiDevice, 'default');
+  assert.equal(outputSettings.wasapiMode, 'shared');
+  assert.equal(outputSettings.wasapiDsdMode, 'pcm');
+}
+
+test('startup resolves a missing DAC before any play, without overwriting its preferences', async t => {
+  const { player, host, commands, settings } = nativePlayer(t, 'none', usbOutput);
+  host.enumerate = () => deviceList(false);
+  await player.refreshOutputDevices();
+  assertWindowsFallback(player);
+  assert.deepEqual(player.preferredOutputSettings, settings);
+  assert.equal(player.state.transport, 'idle');
+  host.enumerate = () => { throw new Error('temporary enumeration failure'); };
+  await player.refreshOutputDevices();
+  assertWindowsFallback(player);
+  await player.setOutputSettings(player.state.outputSettings);
+  host.enumerate = () => deviceList(true);
+  await player.refreshOutputDevices();
+  assert.equal(player.state.outputFallback, false);
+  assert.equal(player.preferredOutputSettings.wasapiDevice, 'default');
+  assert.ok(commands.every(c => c.cmd === 'devices'));
+});
+
+test('ASIO driver identity survives reordering; a recycled index is not the same output', async t => {
+  const { player, host, commands } = nativePlayer(t, 'none', asioOutput);
+  host.enumerate = () => deviceList(true);
+  await player.refreshOutputDevices();
+  assert.equal(player.preferredOutputSettings.asioDriverName, 'USB ASIO');
+  const other = { id: 3, name: 'Different ASIO' };
+  host.enumerate = () => ({ ...deviceList(false), devicesASIO: [other] });
+  await player.refreshOutputDevices();
+  assertWindowsFallback(player);
+  host.enumerate = () => ({ ...deviceList(true), devicesASIO: [other, { id: 1, name: 'USB ASIO' }] });
+  await player.play(local.id, tracks);
+  assert.deepEqual(commands.filter(c => c.cmd === 'open').map(c => [c.backend, c.device, c.channel]), [['asio', 1, 2]]);
+  assert.equal(player.state.outputFallback, false);
+});
+
+test('loss between enumeration and open is retried without publishing a playback error', async t => {
+  const { player, host, commands } = nativePlayer(t, 'none', usbOutput);
+  const errors = [];
+  player.subscribe(s => { if (s.error) errors.push(s.error); });
+  host.enumerate = () => deviceList(true);
+  host.beforeOpen = c => {
+    if (c.wasapiDevice === usbOutput.wasapiDevice) throw new Error('WASAPI音频客户端创建失败 (HRESULT 0x88890004)');
+  };
+  await player.play(local.id, tracks, { position: 16, paused: false });
+  assertWindowsFallback(player);
+  assert.deepEqual(commands.filter(c => c.cmd === 'open').map(c => [c.wasapiDevice, c.position]), [['usb-dac', 16], ['default', 16]]);
+  assert.deepEqual(errors, []);
+});
+
+test('adopting a temporary default stream preserves its session and the stored USB choice', async t => {
+  const { player, host, native, ids } = nativePlayer(t, 'none', usbOutput);
+  const session = crypto.randomUUID();
+  host.enumerate = () => deviceList(false);
+  Object.assign(host, { session, trackId: local.id, playing: true, position: 19, deviceId: 'speakers' });
+  native.active = { session, generation: 0, trackId: local.id, settings: normalizeOutput({ backend: 'wasapi' }), desiredPlaying: true };
+  assert.ok(player.restoreNativePlayback(await native.current(nativeFrontendIdentity()), tracks));
+  await player.refreshOutputDevices();
+  assertWindowsFallback(player);
+  assert.equal(player.preferredOutputSettings.wasapiDevice, 'usb-dac');
+  assert.equal(player.state.nativeSessionId, session);
+  assert.equal(player.state.currentTime, 19);
+  assert.deepEqual(ids('open'), []);
+});
+
+test('following the Windows default needs no extra device enumeration on play', async t => {
+  const { player, requests, ids } = nativePlayer(t);
+  await player.play(local.id, tracks);
+  assert.equal(player.state.transport, 'playing');
+  assert.equal(player.state.outputFallback, false);
+  assert.deepEqual(ids('open'), [local.id]);
+  assert.ok(!requests.some(r => r.url === '/api/native/status'));
+});
+
+test('WASAPI preflights the saved endpoint by ID, falls back before open and restores it when idle', async t => {
+  const { player, host, commands, requests } = nativePlayer(t, 'none', usbOutput);
+  let connected = true;
+  host.enumerate = () => deviceList(connected);
+  const opens = () => commands.filter(c => c.cmd === 'open').map(c => [c.wasapiDevice, c.wasapiMode]);
+  await player.play(local.id, tracks);
+  assert.deepEqual(requests[0], { url: '/api/native/status', method: 'GET' });
+  assert.deepEqual(opens(), [['usb-dac', 'exclusive']]);
+  assert.equal(player.state.transport, 'playing');
+  assert.equal(player.state.outputFallback, false);
+  player.stop();
+  connected = false;
+  await player.play(local.id);
+  assertWindowsFallback(player);
+  assert.equal(player.state.transport, 'playing');
+  assert.deepEqual(opens(), [['usb-dac', 'exclusive'], ['default', 'shared']]);
+  player.stop();
+  connected = true;
+  await player.refreshOutputDevices();
+  assert.equal(player.state.transport, 'idle');
+  assert.equal(player.state.outputFallback, false);
+  assert.equal(player.state.outputSettings.wasapiDevice, 'usb-dac');
+  assert.equal(player.state.outputSettings.wasapiMode, 'exclusive');
+  assert.equal(player.state.outputSettings.wasapiDsdMode, 'dop');
+  assert.equal(opens().length, 2);
+});
+
+for (const defaultFails of [false, true]) {
+  test(`listed ASIO driver unavailable: retry Windows default once (${defaultFails ? 'also unavailable' : 'success'})`, async t => {
+    const { player, host, commands, requests } = nativePlayer(t, 'none', asioOutput);
+    host.enumerate = () => deviceList(false);
+    let attempts = 0;
+    host.beforeOpen = command => {
+      if (++attempts > 2) throw new Error('unexpected additional open');
+      if (command.backend === 'asio') throw new Error('ASIO driver unavailable (3)');
+      if (defaultFails) throw new Error('WASAPI默认播放设备不可用');
+    };
+    await player.play(local.id, tracks);
+    assert.deepEqual(requests[0], { url: '/api/native/status', method: 'GET' });
+    const opens = commands.filter(c => c.cmd === 'open');
+    assert.deepEqual(opens.map(c => [c.backend, c.trackId]), [['asio', local.id], ['wasapi', local.id]]);
+    assert.equal(opens[0].device, 3);
+    assert.equal(opens[1].wasapiDevice, 'default');
+    assert.equal(opens[1].wasapiMode, 'shared');
+    if (defaultFails) {
+      assert.equal(player.state.transport, 'error');
+      assert.ok(player.state.error);
+    } else {
+      assertWindowsFallback(player);
+      assert.equal(player.state.transport, 'playing');
+      assert.equal(player.state.error, null);
+    }
+  });
+}
+
+for (const error of ['FFmpeg decode failed', 'ASIO output format is unsupported (6)']) {
+  test(`non-device failure does not switch output: ${error}`, async t => {
+    const { player, host, commands } = nativePlayer(t, 'none', asioOutput);
+    host.enumerate = () => deviceList(true);
+    host.beforeOpen = () => { throw new Error(error); };
+    await player.play(local.id, tracks);
+    assert.deepEqual(commands.filter(c => c.cmd === 'open').map(c => c.backend), ['asio']);
+    assert.equal(player.state.outputFallback, false);
+    assert.equal(player.state.outputSettings.backend, 'asio');
+    assert.equal(player.state.transport, 'error');
+    assert.ok(player.state.error);
+  });
+}
+
+for (const manual of ['none', 'short']) test(`live unplug resumes on Windows at the same position; reconnect waits for the next start (${manual})`, async t => {
+  const { player, host, poll, commands, ids } = nativePlayer(t, manual, usbOutput);
+  let connected = true;
+  host.enumerate = () => deviceList(connected);
+  host.beforeOpen = ({ wasapiDevice }) => { host.deviceId = wasapiDevice === 'default' ? 'speakers' : wasapiDevice; };
+  const opens = () => commands.filter(c => c.cmd === 'open').map(c => [c.trackId, c.wasapiDevice, c.position]);
+  await player.play(local.id, tracks);
+  host.position = 28.75;
+  await poll();
+  connected = false;
+  await player.refreshOutputDevices();
+  assertWindowsFallback(player);
+  assert.equal(player.state.transport, 'playing');
+  assert.equal(player.state.currentTime, 28.75);
+  assert.deepEqual(opens(), [[local.id, 'usb-dac', 0], [local.id, 'default', 28.75]]);
+  const fallbackSession = player.state.nativeSessionId;
+  host.position = 31;
+  await poll();
+  connected = true;
+  await player.refreshOutputDevices();
+  assertWindowsFallback(player);
+  assert.equal(player.state.nativeSessionId, fallbackSession);
+  assert.equal(player.state.transport, 'playing');
+  assert.equal(player.state.currentTime, 31);
+  assert.equal(opens().length, 2);
+  assert.equal(ids('play').length, 2);
+  await player.play(smb.id);
+  assert.equal(player.state.outputFallback, false);
+  assert.equal(player.state.transport, 'playing');
+  assert.deepEqual(opens().slice(2), [[smb.id, 'usb-dac', 0]]);
+});
+
+for (const connected of [true, false]) {
+  test(`WASAPI callback failure rechecks the live endpoint; USB ${connected ? 'present' : 'absent'}`, async t => {
+    const { player, host, poll, commands, ids } = nativePlayer(t, 'none', usbOutput);
+    host.enumerate = () => deviceList(true);
+    await player.play(local.id, tracks);
+    host.position = 42.25;
+    await poll();
+    const before = ids('devices').length;
+    host.enumerate = () => deviceList(connected);
+    host.nextStatusError = 'WASAPI PCM render callback failed';
+    await poll();
+    assert.ok(ids('devices').length > before, 'callback has no HRESULT; re-enumerate before deciding');
+    const opens = commands.filter(c => c.cmd === 'open').map(c => [c.wasapiDevice, c.position]);
+    if (connected) {
+      assert.deepEqual(opens, [['usb-dac', 0]]);
+      assert.equal(player.state.outputFallback, false);
+      assert.equal(player.state.transport, 'error');
+      assert.ok(player.state.error);
+    } else {
+      assert.deepEqual(opens, [['usb-dac', 0], ['default', 42.25]]);
+      assertWindowsFallback(player);
+      assert.equal(player.state.transport, 'playing');
+      assert.equal(player.state.currentTrack.id, local.id);
+      assert.equal(player.state.currentTime, 42.25);
+      assert.equal(player.state.error, null);
+    }
+  });
+}
+
+test('bit-perfect USB loss restores the user gain instead of sending full scale to Windows', async t => {
+  const { player, host, commands } = nativePlayer(t, 'none', { ...usbOutput, processing: { bitPerfect: true } });
+  host.enumerate = () => deviceList(true);
+  player.setVolume(0.23);
+  await player.play(local.id, tracks);
+  assert.equal(player.state.volumeLocked, true);
+  host.enumerate = () => deviceList(false);
+  await player.refreshOutputDevices();
+  assertWindowsFallback(player);
+  assert.equal(player.state.transport, 'playing');
+  assert.equal(player.state.volumeLocked, false);
+  assert.equal(player.state.volume, 0.23);
+  assert.equal(player.state.outputSettings.processing.bitPerfect, false);
+  assert.equal(player.preferredOutputSettings.processing.bitPerfect, true);
+  assert.deepEqual(commands.filter(c => c.cmd === 'open').map(c => [c.wasapiDevice, c.wasapiMode, c.processing.bitPerfect, c.volume]),
+    [['usb-dac', 'exclusive', true, 1], ['default', 'shared', false, 0.23]]);
+});
+
+test('unplugging while paused keeps the cursor and waits for resume before playing on the default', async t => {
+  const { player, host, poll, ids, commands } = nativePlayer(t, 'none', usbOutput);
+  host.enumerate = () => deviceList(true);
+  await player.play(local.id, tracks);
+  host.position = 37.5;
+  await poll();
+  await player.toggle();
+  await flush();
+  assert.equal(player.state.transport, 'paused');
+  assert.equal(player.state.currentTime, 37.5);
+  host.enumerate = () => deviceList(false);
+  await player.refreshOutputDevices();
+  assert.equal(player.state.transport, 'paused');
+  assert.equal(player.state.playing, false);
+  assert.equal(player.state.currentTime, 37.5);
+  assert.equal(ids('play').length, 1);
+  await player.toggle();
+  assertWindowsFallback(player);
+  assert.equal(player.state.transport, 'playing');
+  assert.equal(player.state.currentTrack.id, local.id);
+  assert.equal(player.state.currentTime, 37.5);
+  const opens = commands.filter(c => c.cmd === 'open');
+  assert.deepEqual(opens.map(c => [c.wasapiDevice, c.position]), [['usb-dac', 0], ['default', 37.5]]);
+  assert.equal(ids('play').length, 2);
+});
+
+test('resume preflights the saved DAC even if no device-change notification arrived', async t => {
+  const { player, host, commands } = nativePlayer(t, 'none', usbOutput);
+  host.enumerate = () => deviceList(true);
+  await player.play(local.id, tracks);
+  host.position = 21;
+  await player.toggle();
+  await flush();
+  host.enumerate = () => deviceList(false);
+  const beforeResume = commands.length;
+  await player.toggle();
+  const resume = commands.slice(beforeResume).filter(c => c.cmd === 'devices' || c.cmd === 'open');
+  assert.equal(resume[0]?.cmd, 'devices');
+  assert.deepEqual(resume.filter(c => c.cmd === 'open').map(c => [c.wasapiDevice, c.position]), [['default', 21]]);
+  assertWindowsFallback(player);
+  assert.equal(player.state.transport, 'playing');
+});
+
+test('a late device refresh cannot override a newer explicit output selection', async t => {
+  const { player, host, ids } = nativePlayer(t, 'none', usbOutput);
+  const gate = Promise.withResolvers();
+  host.enumerate = () => gate.promise;
+  const pending = player.refreshOutputDevices();
+  await flush();
+  assert.equal(ids('devices').length, 1);
+  host.enumerate = () => deviceList(true);
+  const selected = player.setOutputSettings(normalizeOutput({ backend: 'wasapi', wasapiDevice: 'other-dac' }));
+  await flush();
+  gate.resolve({ wasapiDevices: deviceList(false).wasapiDevices.filter(device => device.isDefault) });
+  await Promise.all([pending, selected]);
+  assert.equal(player.state.outputSettings.wasapiDevice, 'other-dac');
+  assert.equal(player.state.outputFallback, false);
+  assert.deepEqual(ids('open'), []);
+});
+
+test('stop during device preflight prevents a late fallback from opening the song', async t => {
+  const { player, host, ids, files } = nativePlayer(t, 'none', usbOutput);
+  const gate = Promise.withResolvers();
+  host.enumerate = () => gate.promise;
+  const pending = player.play(local.id, tracks);
+  await flush();
+  assert.equal(ids('devices').length, 1);
+  player.stop();
+  gate.resolve(deviceList(false));
+  await pending;
+  assert.equal(player.state.transport, 'idle');
+  assert.equal(player.state.outputFallback, false);
+  assert.equal(player.state.outputSettings.wasapiDevice, 'usb-dac');
+  assert.deepEqual(files, []);
+  assert.deepEqual(ids('open'), []);
+});
 
 test('queue edits are metadata-only; explicit plays and natural end resolve mixed sources by ID', async t => {
   const { player, media } = silentPlayer(t);
@@ -488,6 +819,13 @@ test('FTP start, queue and resume unsubscribe only the disconnected consumer of 
   const identity = { ...nativeFrontendIdentity(), session: crypto.randomUUID() };
   const start = { ...identity, trackId: ftp.id, volume: 1, position: 0, settings };
   const library = new FtpLibrary({ dataDir: 'virtual', createClient: () => assert.fail('unexpected network access') });
+  const cachedPath = path.join(library.cacheDir, path.basename(descriptor(ftp.id).path));
+  t.mock.method(fs, 'lstat', async name => {
+    if (name === library.cacheDir) return { isDirectory: () => true };
+    assert.equal(name, cachedPath);
+    return { isFile: () => true, size: 100 };
+  });
+  t.mock.method(fs, 'mkdir', () => assert.fail('unexpected cache directory creation'));
   native.ftp = library;
   library.track = id => ({ id, _size: 100 });
   library.trackFile = descriptor;

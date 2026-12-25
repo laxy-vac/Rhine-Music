@@ -4,12 +4,13 @@ import type { SonySettings, SonyProcessing } from './sony-audio';
 import { normalizeProcessing, type ProcessingSettings } from './audio-processing-model.mjs';
 const frontendId=crypto.randomUUID();
 let startSequence=0;
-export interface OutputSettings { backend: 'browser'|'wasapi'|'asio'; device: number; channel: number; dsdMode: 'pcm'|'native'|'dop'; wasapiDevice: string; wasapiMode: 'shared'|'exclusive'; wasapiDsdMode: 'pcm'|'dop'; processing: ProcessingSettings }
+export interface OutputSettings { backend: 'browser'|'wasapi'|'asio'; device: number; asioDriverName?: string; channel: number; dsdMode: 'pcm'|'native'|'dop'; wasapiDevice: string; wasapiMode: 'shared'|'exclusive'; wasapiDsdMode: 'pcm'|'dop'; processing: ProcessingSettings }
 export interface NativeStatus { available: boolean; devices: { id: number; name: string }[]; wasapiAvailable?: boolean; wasapiDevices?: {id: string; name: string; isDefault: boolean}[]; wasapiError?: string; error?: string }
 export const outputDefault: OutputSettings = { backend:'browser', device:-1, channel:0, dsdMode:'pcm', wasapiDevice:'default', wasapiMode:'shared', wasapiDsdMode:'pcm', processing: normalizeProcessing(undefined) };
 export function normalizeOutput(value?: Partial<OutputSettings>): OutputSettings {
  return {backend:['browser','wasapi','asio'].includes(value?.backend??'')?value!.backend!:'browser',
    device:Number.isInteger(value?.device)&&value!.device!>=-1&&value!.device!<=255?value!.device!:-1,
+   ...(typeof value?.asioDriverName==='string' && value.asioDriverName.trim() && value.asioDriverName.length<=1024 && !/[\0\r\n]/.test(value.asioDriverName) ? {asioDriverName:value.asioDriverName} : {}),
    channel:Number.isInteger(value?.channel)&&value!.channel!>=0&&value!.channel!<=255?value!.channel!:0,
    dsdMode:['pcm','native','dop'].includes(value?.dsdMode??'')?value!.dsdMode!:'pcm',
    wasapiDevice:typeof value?.wasapiDevice==='string'&&value.wasapiDevice.length>0&&value.wasapiDevice.length<=2048&&!/[\0\r\n]/u.test(value.wasapiDevice)?value.wasapiDevice:'default',

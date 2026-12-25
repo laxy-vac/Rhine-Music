@@ -604,7 +604,7 @@ const player = new MusicPlayer({
 });
 syncInterfaceAudio();
 function syncInterfaceAudio() {
-  const output = preferences.output, native = output.backend !== 'browser';
+  const output = playerState?.outputSettings ?? preferences.output, native = output.backend !== 'browser';
   const musicBusy = playerState?.transport === 'loading' || playerState?.transport === 'playing' || playerState?.playing === true;
   const future = preferences.style.design === 'rhine';
   const errorKey = JSON.stringify([future,preferences.sound,output.backend,output.device,output.channel,output.wasapiDevice]);
@@ -2027,7 +2027,11 @@ const albumQueue = setupAlbumQueue(stage, {
   closeOther: () => audioInfoPopup.close(false),
 });
 player.subscribe((state) => {
+  const outputChanged = playerState?.outputFallback !== state.outputFallback || playerState?.backend !== state.backend ||
+    playerState?.nativeOutputStatus?.deviceId !== state.nativeOutputStatus?.deviceId;
   playerState = state;
+  if (player.outputDevices && player.outputDevices !== nativeStatus) syncNativeDevices(player.outputDevices);
+  else if (outputChanged && nativeStatus) updateOutputUI();
   playbackFollow.update(state);
   syncInterfaceAudio();
   albumQueue.update(state);
@@ -2035,7 +2039,7 @@ player.subscribe((state) => {
   lyricsPage.update(state, currentLyricsAlbum(state));
   signalPage.update(state, currentLyricsAlbum(state));
   if (page === "lyrics" || page === "details") settingsSelectControls?.sync();
-  const stateProcessing = (state.outputSettings as OutputWithProcessing).processing;
+  const stateProcessing = state.outputFallback ? player.preferredOutputSettings.processing : state.outputSettings.processing;
   if (stateProcessing && !processingEditStart && !processingApplyPending && !sameProcessing(processingSettings, stateProcessing)) {
     processingSettings = normalizeProcessing(stateProcessing, { clamp: true });
     (preferences.output as OutputWithProcessing).processing = processingSettings;
@@ -3258,15 +3262,17 @@ function updateProcessingSupportStatus() {
     delete control.dataset.bitperfectDisabled;
   });
   const node = document.querySelector<HTMLElement>("#processing-support-status");
-  const snapshot = playerState?.nativeOutputStatus?.backend === preferences.output.backend ? playerState.nativeOutputStatus : undefined;
+  const route = playerState?.outputFallback ? playerState.outputSettings : preferences.output;
+  const snapshot = playerState?.nativeOutputStatus?.backend === route.backend ? playerState.nativeOutputStatus : undefined;
   const rawDsdRoute = !!playerState?.currentTrack && (playerState.transport === "playing" || playerState.transport === "paused") && isDsdTrack(playerState.currentTrack) && (
-    preferences.output.backend === "asio" && preferences.output.dsdMode !== "pcm"
-    || preferences.output.backend === "wasapi" && preferences.output.wasapiDsdMode === "dop"
+    route.backend === "asio" && route.dsdMode !== "pcm"
+    || route.backend === "wasapi" && route.wasapiDsdMode === "dop"
   );
-  const effectiveWasapiMode = processingSettings.bitPerfect ? 'exclusive' : preferences.output.wasapiMode;
-  document.querySelectorAll<HTMLButtonElement>('[data-eq-engine-target]').forEach(button => { button.disabled = rawDsdRoute || processingSettings.bitPerfect; });
-  const sharedWasapi = preferences.output.backend === "wasapi" && effectiveWasapiMode === "shared";
-  const bufferUnavailable = isPlaybackBufferUnavailable(preferences.output.backend, effectiveWasapiMode, snapshot?.bufferControl);
+  const directPcm = processingSettings.bitPerfect && !playerState?.outputFallback;
+  const effectiveWasapiMode = directPcm ? 'exclusive' : route.wasapiMode;
+  document.querySelectorAll<HTMLButtonElement>('[data-eq-engine-target]').forEach(button => { button.disabled = rawDsdRoute || directPcm; });
+  const sharedWasapi = route.backend === "wasapi" && effectiveWasapiMode === "shared";
+  const bufferUnavailable = isPlaybackBufferUnavailable(route.backend, effectiveWasapiMode, snapshot?.bufferControl);
   const bufferControl = document.querySelector<HTMLInputElement>('[data-processing-field="bufferMs"]');
   if (bufferControl) bufferControl.disabled = bufferUnavailable;
   const bufferNote = document.querySelector<HTMLElement>("#buffer-control-note");
@@ -3309,15 +3315,15 @@ function updateProcessingSupportStatus() {
   if (resamplingNote) {
     if (rawDsdRoute) resamplingNote.textContent = trUi("当前歌曲使用原生 DSD / DoP 位流直出；PCM 采样率与格式设置已锁定。切换到“转换为 PCM”后即可调整。");
     else if (preferences.output.backend === "browser") resamplingNote.textContent = trUi("浏览器兼容播放不会应用这些采样率设置；选择原生 PCM 输出后才会生效。");
-    else if (preferences.output.backend === "wasapi" && preferences.output.wasapiMode === "shared") resamplingNote.textContent = trUi("WASAPI 共享输出由 Windows 系统混音；最终采样率可能受 Windows 当前默认格式影响。");
+    else if (sharedWasapi) resamplingNote.textContent = trUi("WASAPI 共享输出由 Windows 系统混音；最终采样率可能受 Windows 当前默认格式影响。");
     else resamplingNote.textContent = trUi("实际采样率以音频链路报告为准；设备不支持指定值时，原生输出会报告打开失败。");
   }
   if (node) {
     if (rawDsdRoute) node.textContent = trUi("当前 DSD 歌曲正以原生 DSD / DoP 位流输出；PCM 处理选项已锁定。选择 PCM 转换后可使用重采样、位深和 DSP 设置。");
     else if (preferences.output.backend === "browser") node.textContent = trUi("浏览器兼容播放：设置可编辑并保存在本机，但不会改变播放声音。");
     else if (!nativeStatus) node.textContent = trUi("正在检查原生音频输出…");
-    else if (preferences.output.backend === "wasapi" && !nativeStatus.wasapiAvailable) node.textContent = nativeStatus.wasapiError || trUi("WASAPI 当前不可用。");
-    else if (preferences.output.backend === "asio" && !nativeStatus.available) node.textContent = nativeStatus.error || trUi("ASIO 当前不可用。");
+    else if (route.backend === "wasapi" && !nativeStatus.wasapiAvailable) node.textContent = nativeStatus.wasapiError || trUi("WASAPI 当前不可用。");
+    else if (route.backend === "asio" && !nativeStatus.available) node.textContent = nativeStatus.error || trUi("ASIO 当前不可用。");
     else if (snapshot?.capabilities?.processing === false) node.textContent = trUi("当前原生输出不支持音效处理；设置仍保存在本机。");
     else node.textContent = trUi("当前选择原生音频输出；效果是否参与播放以音频链路中的实际状态为准。");
   }
@@ -3335,21 +3341,22 @@ function updateProcessingSupportStatus() {
   }
   const bitPerfect = document.querySelector<HTMLInputElement>('[data-processing-field="bitPerfect"]');
   const bitPerfectNote = document.querySelector<HTMLElement>("#bitperfect-capability-note");
-  const bitPerfectUnavailable = rawDsdRoute || preferences.output.backend === 'browser';
+  const bitPerfectUnavailable = rawDsdRoute || preferences.output.backend === 'browser' || playerState?.outputFallback === true;
   if (bitPerfect) bitPerfect.disabled = !processingSettings.bitPerfect && bitPerfectUnavailable;
   if (bitPerfectNote) {
-    if (rawDsdRoute) bitPerfectNote.textContent = trUi("当前为 DSD 位流输出");
+    if (playerState?.outputFallback) bitPerfectNote.textContent = uiLanguage() === 'en' ? 'Unavailable on the temporary Windows shared output.' : '临时使用 Windows 共享输出时不启用纯输出。';
+    else if (rawDsdRoute) bitPerfectNote.textContent = trUi("当前为 DSD 位流输出");
     else if (preferences.output.backend === "browser") bitPerfectNote.textContent = trUi("适用于 WASAPI 或 ASIO");
     else bitPerfectNote.textContent = processingSettings.bitPerfect?trUi('原采样率 · 无音效 · 音量 100%'):trUi('解码直通');
   }
   const bitPerfectLive = document.querySelector<HTMLElement>('#bitperfect-live-status');
   if (bitPerfectLive) {
-    bitPerfectLive.hidden=!processingSettings.bitPerfect;
+    bitPerfectLive.hidden=!directPcm;
     const status=pcmConsistencyStatus(snapshot);
     bitPerfectLive.dataset.state=pcmConsistencyCode(snapshot)==='match'?'ok':pcmConsistencyCode(snapshot)==='mismatch'?'error':'pending';
     bitPerfectLive.textContent=ui`一致性校验 · ${status}`;
   }
-  const preservePcm = processingSettings.bitPerfect && preferences.output.backend !== 'browser' && !rawDsdRoute;
+  const preservePcm = directPcm && route.backend !== 'browser' && !rawDsdRoute;
   if (preservePcm) {
     const suspend = (control: HTMLInputElement | HTMLSelectElement) => { control.dataset.bitperfectDisabled = String(control.disabled); control.disabled = true; };
     document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-processing-field]').forEach(control => {
@@ -3366,7 +3373,7 @@ function eqResponseSampleRate(): { rate: number; source: "actual" | "track" | "d
   const current = playerState;
   if (current?.currentTrack && (current.transport === "playing" || current.transport === "paused")) {
     const snapshot = current.nativeOutputStatus;
-    if (snapshot?.backend === preferences.output.backend) {
+    if (snapshot?.backend === current.backend) {
       const stage = snapshot.processingStages?.find((item) =>
         (item.id === "eq" || item.id === "tone") && Number.isFinite(item.sampleRate) && (item.sampleRate ?? 0) > 0,
       );
@@ -4099,7 +4106,7 @@ function updateCurrentAudioSummary() {
   }
   const dsdSummary = document.querySelector<HTMLElement>("#dsd-route-summary");
   if (dsdSummary) {
-    const output = preferences.output;
+    const output = playerState.outputFallback ? playerState.outputSettings : preferences.output;
     let target: string;
     if (output.backend === "browser") {
       target = trUi("浏览器兼容播放 · 转为 PCM");
@@ -4137,7 +4144,7 @@ function outputSettingsMarkup() {
  return ui`<section class="panel-section" id="output-settings"><h3>音频输出</h3><p id="native-component-status" role="status">正在读取输出设备…</p>
  <p id="audio-output-summary" class="audio-live-summary"></p><p id="audio-device-summary" class="audio-live-summary"></p>
  <label class="settings-row"><span>输出方式</span><select id="output-backend" aria-label="音频输出方式">${choices.map(([value,name])=>`<option value="${value}" ${preferences.output.backend===value?'selected':''}>${name}</option>`).join('')}</select></label>
-  <label class="settings-row" data-output-backend="wasapi"><span>WASAPI 设备<small>系统默认设备在打开歌曲时解析；默认设备变化后请重新打开歌曲</small></span><select id="output-wasapi-device" aria-label="WASAPI 输出设备"><option value="default">系统默认设备</option></select></label>
+  <label class="settings-row" data-output-backend="wasapi"><span>WASAPI 设备<small>${uiLanguage() === 'en' ? 'If disconnected, use the current Windows default.' : '首选设备断开时，自动使用 Windows 当前默认输出。'}</small></span><select id="output-wasapi-device" aria-label="WASAPI 输出设备"><option value="default">系统默认设备</option></select></label>
   <p id="wasapi-device-session-note" class="processing-support-note" role="status" data-output-backend="wasapi"></p>
  <label class="settings-row" data-output-backend="wasapi"><span>独占模式<small id="wasapi-mode-setting"></small></span><input id="output-wasapi-exclusive" type="checkbox" role="switch" aria-describedby="wasapi-mode-setting" ${preferences.output.wasapiMode==='exclusive'?'checked':''}></label>
  <p id="wasapi-output-format-note" class="processing-support-note" role="note" data-output-backend="wasapi"></p>
@@ -4150,43 +4157,60 @@ function outputSettingsMarkup() {
 }
 function updateOutputUI() {
  const output=preferences.output,native=output.backend!=='browser',asio=output.backend==='asio',wasapi=output.backend==='wasapi';
- const directPcm=wasapi&&processingSettings.bitPerfect;
- const effectiveMode=directPcm?'exclusive':output.wasapiMode;
+ const fallback = playerState?.outputFallback === true;
+ const directPcm=wasapi&&processingSettings.bitPerfect&&!fallback;
+ const effectiveMode=fallback?'shared':directPcm?'exclusive':output.wasapiMode;
  const component=document.querySelector('#native-component-status');
  if(component)component.textContent=nativeStatus?nativeStatus.available?ui`音频输出可用 · ${nativeStatus.wasapiDevices?.length??0} 个 WASAPI 设备 · ${nativeStatus.devices.length} 个 ASIO 驱动${wasapi&&!nativeStatus.wasapiAvailable?` · ${nativeStatus.wasapiError||trUi('WASAPI 当前不可用')}`:''}`:nativeStatus.error||trUi('无法读取输出设备，请刷新设备列表。'):trUi('正在读取输出设备…');
  document.querySelectorAll<HTMLElement>('[data-output-backend]').forEach(row=>{row.hidden=row.dataset.outputBackend!==output.backend;});
  const wasapiSelector=document.querySelector<HTMLSelectElement>('#output-wasapi-device');
- if(wasapiSelector){const entries=nativeStatus?.wasapiDevices??[];wasapiSelector.innerHTML=trUi('<option value="default">系统默认设备</option>')+entries.map(d=>`<option value="${esc(d.id)}">${esc(d.name)}${d.isDefault?trUi(' · 系统默认'):''}</option>`).join('')+(output.wasapiDevice!=='default'&&!entries.some(d=>d.id===output.wasapiDevice)?ui`<option value="${esc(output.wasapiDevice)}">上次选择的设备（未连接）</option>`:'');wasapiSelector.value=output.wasapiDevice;wasapiSelector.disabled=!wasapi||!nativeStatus?.wasapiAvailable;}
+ if(wasapiSelector){
+   const entries=nativeStatus?.wasapiDevices??[];
+   const missing=output.wasapiDevice!=='default'&&!entries.some(d=>d.id===output.wasapiDevice);
+   const absentLabel=fallback ? (uiLanguage()==='en'?'Windows default (temporary)':'系统默认设备（临时）') : trUi('上次选择的设备（未连接）');
+   wasapiSelector.innerHTML=trUi('<option value="default">系统默认设备</option>')+
+     entries.map(d=>`<option value="${esc(d.id)}">${esc(d.name)}${d.isDefault?trUi(' · 系统默认'):''}</option>`).join('')+
+     (missing?`<option value="${esc(output.wasapiDevice)}" disabled>${absentLabel}</option>`:'');
+   wasapiSelector.value=output.wasapiDevice;
+   wasapiSelector.disabled=!wasapi||!nativeStatus?.wasapiAvailable;
+ }
   const wasapiSnapshot=playerState?.nativeOutputStatus?.backend==='wasapi'&&['playing','paused'].includes(playerState.transport)?playerState.nativeOutputStatus:undefined;
   const currentDefaultId=nativeStatus?.wasapiDevices?.find(device=>device.isDefault)?.id;
   const defaultChanged=output.wasapiDevice==='default'&&!!wasapiSnapshot?.deviceId&&!!currentDefaultId&&wasapiSnapshot.deviceId!==currentDefaultId;
   const deviceSessionNote=document.querySelector<HTMLElement>('#wasapi-device-session-note');
-  if(deviceSessionNote)deviceSessionNote.textContent=defaultChanged
+  if(deviceSessionNote)deviceSessionNote.textContent=playerState?.outputFallback ? '' : defaultChanged
     ?trUi('Windows 默认播放设备已变化；当前歌曲仍使用打开时的设备。重新打开歌曲后应用新默认设备。')
     :output.wasapiDevice==='default'
       ?trUi('系统默认设备只在打开歌曲时解析；之后默认设备变化需重新打开歌曲。')
-      :trUi('所选设备在歌曲打开时使用；设备变化后请重新打开歌曲。');
- const exclusive=document.querySelector<HTMLInputElement>('#output-wasapi-exclusive');if(exclusive){exclusive.checked=effectiveMode==='exclusive';exclusive.disabled=directPcm||!wasapi||!nativeStatus?.wasapiAvailable;}
+      :'';
+ const exclusive=document.querySelector<HTMLInputElement>('#output-wasapi-exclusive');if(exclusive){exclusive.checked=effectiveMode==='exclusive';exclusive.disabled=fallback||directPcm||!wasapi||!nativeStatus?.wasapiAvailable;}
  const wasapiModeNote=document.querySelector('#wasapi-mode-setting');if(wasapiModeNote)wasapiModeNote.textContent=directPcm?trUi('纯输出 · 自动独占'):effectiveMode==='exclusive'?trUi('独占设备'):trUi('共享设备 · Windows 混音');
  const wasapiFormatNote=document.querySelector<HTMLElement>('#wasapi-output-format-note');
  if(wasapiFormatNote)wasapiFormatNote.textContent=effectiveMode==='exclusive'
    ?trUi('独占模式会按请求的采样率和 PCM 格式打开设备；设备不支持时会报告播放错误，不会静默改用其他采样率或位深。')
    :trUi('共享模式由 Windows 系统混音。最终采样率与位深受 Windows“更多声音设置 > 播放设备属性 > 高级”中的默认格式影响，播放器设置的值可能经系统混音。');
  const selector=document.querySelector<HTMLSelectElement>('#output-device');
- if(selector){const entries=nativeStatus?.devices??[];selector.innerHTML=trUi('<option value="-1">请选择已安装的驱动</option>')+entries.map(d=>`<option value="${d.id}">${esc(d.name)}</option>`).join('')+(output.device>=0&&!entries.some(d=>d.id===output.device)?ui`<option value="${output.device}">上次选择的设备（未连接）</option>`:'');selector.value=String(output.device);selector.disabled=!asio||!nativeStatus?.available;}
+ if(selector){
+   const entries=nativeStatus?.devices??[];
+   const missing=output.device>=0&&!entries.some(d=>d.id===output.device&&(!output.asioDriverName||d.name===output.asioDriverName));
+   selector.innerHTML=trUi('<option value="-1">请选择已安装的驱动</option>')+entries.map(d=>`<option value="${d.id}">${esc(d.name)}</option>`).join('')+
+     (missing?`<option value="missing" disabled>${esc(output.asioDriverName||trUi('上次选择的设备（未连接）'))}</option>`:'');
+   selector.value=missing?'missing':String(output.device);
+   selector.disabled=!asio||!nativeStatus?.available;
+ }
  const channel=document.querySelector<HTMLInputElement>('#output-channel');if(channel)channel.disabled=!asio||!nativeStatus?.available;
  const dsd=document.querySelector<HTMLSelectElement>('#output-dsd');if(dsd)dsd.disabled=!asio;
  const wasapiDsd=document.querySelector<HTMLSelectElement>('#output-wasapi-dsd');
  if(wasapiDsd){
-   const mode=output.wasapiDsdMode??'pcm';
+   const mode=fallback?'pcm':output.wasapiDsdMode;
    const dopOption=wasapiDsd.querySelector<HTMLOptionElement>('option[value="dop"]');
    if(dopOption)dopOption.disabled=output.wasapiMode!=='exclusive';
    wasapiDsd.value=mode;
-   wasapiDsd.disabled=!wasapi;
+   wasapiDsd.disabled=fallback||!wasapi;
  }
  const wasapiDsdStatus=document.querySelector<HTMLElement>('#wasapi-dsd-status');
  if(wasapiDsdStatus){
-   wasapiDsdStatus.textContent=(output.wasapiDsdMode??'pcm')==='dop'
+   wasapiDsdStatus.textContent=!fallback&&output.wasapiDsdMode==='dop'
      ?output.wasapiMode==='exclusive'
        ?trUi('DoP 保留 DSD 数据，使用 PCM 格式传输。需要支持 DoP 的 DAC，音量请在设备上调节。')
        :trUi('DoP 需要独占模式。请到“输出与设备”开启独占，或选择“转换为 PCM”。')
@@ -4196,17 +4220,31 @@ function updateOutputUI() {
  const locked=playerState?.volumeLocked===true,volume=document.querySelector<HTMLInputElement>('#volume');if(volume){volume.disabled=locked;volume.value=String(locked?100:Math.round(preferences.volume*100));volume.title=locked?trUi('数字音量已锁定，请使用设备调节'):'';}
  const fade=document.querySelector<HTMLInputElement>('#song-fade-setting');if(fade){if(fade.disabled!==locked)fade.disabled=locked;fade.closest<HTMLElement>('[data-compat-transition]')!.hidden=native;}
  syncInterfaceAudio();
- const status=document.querySelector('#native-playback-status');if(status)status.textContent=locked?trUi('数字音量已锁定 · 请使用设备调节。'):native?trUi('已选择原生音频输出。'):trUi('浏览器兼容播放。');
+ const status=document.querySelector('#native-playback-status');
+ const sink=(!wasapiSnapshot?.deviceReleased && wasapiSnapshot?.deviceName) || nativeStatus?.wasapiDevices?.find(device=>device.isDefault)?.name;
+ if(status)status.textContent=playerState?.outputFallback
+   ? (uiLanguage()==='en' ? 'Using the Windows default temporarily (shared PCM). Preferred output saved.' : '临时使用 Windows 默认输出（共享 PCM），已保留首选设备。') + (sink ? ` · ${sink}` : '')
+   : locked?trUi('数字音量已锁定 · 请使用设备调节。'):native?trUi('已选择原生音频输出。'):trUi('浏览器兼容播放。');
  updateCurrentAudioSummary();
   updateProcessingSupportStatus();
  settingsSelectControls?.sync();
   editableRanges?.sync();
 }
-async function refreshNativeStatus() {
- try{nativeStatus=await request<NativeStatus>('/api/native/status')}catch(error){nativeStatus={available:false,devices:[],error:(error as Error).message}}
+function syncNativeDevices(status: NativeStatus) {
+ nativeStatus = status;
+ const preferred = player.preferredOutputSettings;
+ if (preferred.backend === 'asio' && preferences.output.backend === 'asio' && preferred.asioDriverName &&
+     (preferred.device !== preferences.output.device || preferred.asioDriverName !== preferences.output.asioDriverName)) {
+   preferences.output.device = preferred.device;
+   preferences.output.asioDriverName = preferred.asioDriverName;
+   savePrefs();
+ }
  updateOutputUI();
  audioInfoPopup.update(playerState, nativeStatus);
- updateCurrentAudioSummary();
+}
+async function refreshNativeStatus(supplied?: NativeStatus) {
+ const status = await player.refreshOutputDevices(supplied);
+ if (status && status === player.outputDevices && status !== nativeStatus) syncNativeDevices(status);
 }
 function sonySettingsMarkup() {
   const options = (values: string[], selected: number) => values.map((label, index) => `<option value="${index}" ${index === selected ? "selected" : ""}>${label}</option>`).join("");
@@ -4881,7 +4919,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if(action==='native-refresh') {
-    player.stop();void request<NativeStatus>('/api/native/refresh',{}).then(status=>{nativeStatus=status;updateOutputUI()}).catch((error: Error)=>notify(error.message));return;
+    player.stop();void request<NativeStatus>('/api/native/refresh',{}).then(refreshNativeStatus).catch((error: Error)=>notify(error.message));return;
   }
   if (action === "sony-cache-clear") {
     player.stop();
@@ -5134,7 +5172,10 @@ document.addEventListener("change", (e) => {
   if(['output-backend','output-device','output-channel','output-dsd','output-wasapi-device','output-wasapi-exclusive','output-wasapi-dsd'].includes(el.id)) {
     const next={...preferences.output};
     if(el.id==='output-backend')next.backend=el.value as OutputSettings['backend'];
-    if(el.id==='output-device')next.device=Number(el.value);
+    if(el.id==='output-device' || (el.id==='output-backend' && next.backend==='asio' && !next.asioDriverName)){
+      if(el.id==='output-device') next.device=Number(el.value);
+      next.asioDriverName=nativeStatus?.devices.find(item=>item.id===next.device)?.name;
+    }
     if(el.id==='output-channel')next.channel=Number(el.value)-1;
     if(el.id==='output-dsd')next.dsdMode=el.value as OutputSettings['dsdMode'];
     if(el.id==='output-wasapi-dsd')next.wasapiDsdMode=el.value as OutputSettings['wasapiDsdMode'];
@@ -5476,13 +5517,23 @@ async function start() {
         processingApplyPending=true;
         if(!queue||!player.restoreNativePlayback(recovered,queue,{preserveQueue:preserveNativeQueue})){processingApplyPending=false;await discardNativeSession(recovered.session);notify(trUi('当前曲目无法从曲库恢复，已停止原生播放。'))}
         else{
-          preferences.output={...playerState.outputSettings,processing:desiredProcessing};processingSettings=desiredProcessing;
+          preferences.output={...player.preferredOutputSettings,processing:desiredProcessing};processingSettings=desiredProcessing;
           preferences.sony={...playerState.sonySettings};preferences.volume=playerState.volume;savePrefs();updateOutputUI();
           setProcessingSettings(desiredProcessing,false);
         }
       }
     }catch(error){processingApplyPending=false;if(recovered)await discardNativeSession(recovered.session).catch(()=>{});notify((error as Error).message)}
   }
+  // Enumeration is read-only. The explicit refresh button, in contrast, tears
+  // down the audio host. Coalesce the burst of events from one USB hotplug.
+  let deviceTimer: ReturnType<typeof setTimeout> | undefined;
+  const devicesChanged = () => {
+    clearTimeout(deviceTimer);
+    if (preferences.output.backend !== 'browser') deviceTimer = setTimeout(() => void refreshNativeStatus(), 180);
+  };
+  navigator.mediaDevices?.addEventListener('devicechange', devicesChanged);
+  window.addEventListener('focus', devicesChanged);
+  if (preferences.output.backend !== 'browser') void refreshNativeStatus();
   try {
     fit();
     scene = new ArchiveScene($("#three-scene"));

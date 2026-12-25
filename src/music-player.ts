@@ -2,8 +2,9 @@ import { trUi, ui, uiLanguage } from "./i18n.ts";
 import { sourceKindOf } from "./music-source.mjs";
 import type { MusicTrack } from "./music-types";
 import { normalizeSony, sonyEnabled, prepareSonyAudio, type SonySettings, type SonyProcessing, type SonyExecution } from "./sony-audio.ts";
-import { NativeAudio, normalizeOutput, isDsd, directDsd, hasSpectrumDemand, subscribeSpectrumDemand, type OutputSettings, type SongAudio, type NativePlaybackSession, type NativeOutputSnapshot, type SpectrumSnapshot } from "./native-audio.ts";
+import { NativeAudio, normalizeOutput, isDsd, directDsd, hasSpectrumDemand, subscribeSpectrumDemand, type NativeStatus, type OutputSettings, type SongAudio, type NativePlaybackSession, type NativeOutputSnapshot, type SpectrumSnapshot } from "./native-audio.ts";
 import { normalizeProcessing, type ProcessingSettings } from "./audio-processing-model.mjs";
+import { deviceLost, pinnedOutput, readOutputDevices, resolveOutput, windowsOutput } from './output-routing.ts';
 import { normalizeTrackPlaybackOrder, orderPlaybackTracks, nextPlaybackTrackIndex, previousPlaybackTrackIndex, playbackListId, type AlbumPlaybackOrder, type PlaybackQueueScope, type PlaybackList } from "./music-playback-order.ts";
 export type { AlbumPlaybackOrder, PlaybackQueueScope } from "./music-playback-order.ts";
 
@@ -34,6 +35,7 @@ export interface MusicPlayerState {
   sonyProcessing: SonyProcessing;
   backend: OutputSettings['backend'];
   outputSettings: OutputSettings;
+  outputFallback?: boolean;
   volumeLocked: boolean;
   nativeSessionId?: string;
   nativeOutputStatus?: NativeOutputSnapshot;
@@ -84,6 +86,10 @@ export class MusicPlayer {
   private readonly bgm: HTMLAudioElement;
   private transport: Transport = "idle";
   private operation = 0;
+  private preferredOutput: OutputSettings;
+  private deviceRevision = 0;
+  private devices?: NativeStatus;
+  private checkingOutput?: Promise<NativeStatus>;
   private nativePauseWait?: { audio: NativeAudio; operation: number; task: Promise<void> };
   private bgmOperation = 0;
   private bgmTarget = 0;
@@ -127,6 +133,7 @@ export class MusicPlayer {
       outputSettings?: OutputSettings;
     } = {},
   ) {
+    this.preferredOutput = normalizeOutput(options.outputSettings);
     this.value = {
       currentTrack: null,
       queue: [],
@@ -150,8 +157,9 @@ export class MusicPlayer {
       sonySettings: normalizeSony(options.sonySettings),
       sonyExecution: { streaming: options.sonyExecution?.streaming !== false, parallel: options.sonyExecution?.parallel !== false },
       sonyProcessing: { state: "off", progress: 0 },
-      backend: normalizeOutput(options.outputSettings).backend,
-      outputSettings: normalizeOutput(options.outputSettings),
+      backend: this.preferredOutput.backend,
+      outputSettings: this.preferredOutput,
+      outputFallback: false,
       volumeLocked: false,
     };
     this.bgm = new Audio("/audio/atmosphere.ogg");
@@ -451,6 +459,10 @@ export class MusicPlayer {
     if(index<0)return false;
     this.originalQueue=sourceQueue;
     const track=queue[index],output=normalizeOutput(session.settings);
+    // A frontend reload may adopt an already running fallback. The session
+    // describes the live sink; it must not replace a saved USB preference.
+    this.value.outputFallback = pinnedOutput(this.preferredOutput) && output.backend === 'wasapi' && output.wasapiDevice === 'default';
+    if (!this.value.outputFallback) this.preferredOutput = { ...output, asioDriverName: this.preferredOutput.asioDriverName };
     ++this.operation;this.value.queue=queue;this.value.currentIndex=index;this.value.currentTrack=track;
     this.value.outputSettings=output;this.value.backend=output.backend;this.value.sonySettings=normalizeSony(session.sonySettings);
     this.value.sonyProcessing=session.sonyProcessing;this.value.volumeLocked=directDsd(track,output);
@@ -459,13 +471,23 @@ export class MusicPlayer {
     this.value.playing=session.state.playing===true&&!session.state.ended;this.value.loading=session.state.buffering===true;this.value.error=null;
     this.transport=session.state.ended?'idle':this.value.playing?'playing':'paused';
     this.songSonyStartPosition=session.state.sourceStart??0;
-    this.createSong(track,session.sonyJobId?`/api/sony/audio/${session.sonyJobId}`:trackSource(track),session.state.sourceStart??0,session);
+    if (session.state.deviceReleased && session.state.error && (deviceLost(session.state.error, output.backend) ||
+        session.state.error === 'WASAPI PCM render callback failed')) {
+      this.transport = 'paused';
+      this.value.loading = this.value.playing = false;
+      if (pinnedOutput(output) && deviceLost(session.state.error, output.backend)) this.useOutput(windowsOutput(this.preferredOutput), true);
+    } else this.createSong(track,session.sonyJobId?`/api/sony/audio/${session.sonyJobId}`:trackSource(track),session.state.sourceStart??0,session);
     if(rebuildQueue)this.cancelQueuedNativeTracks();
     else this.preloadTargetId=queue[this.nextPlaybackIndex(true)]?.id;
     this.emit();void this.reconcileBgm();return true;
   }
 
   async play(id: string, tracks?: readonly MusicTrack[], restore?: { position: number; paused: boolean }): Promise<void> {
+    return this.playOnOutput(id, tracks, restore, false);
+  }
+
+  private async playOnOutput(id: string, tracks: readonly MusicTrack[] | undefined,
+    restore: { position: number; paused: boolean } | undefined, routeChecked: boolean): Promise<void> {
     if (this.disposed) return;
     const sourceQueue = tracks ? this.sourceQueueFor(id, tracks) : this.retainVisibleProgramFor(id, this.value.queue);
     let queue = tracks
@@ -484,7 +506,7 @@ export class MusicPlayer {
     if (tracks) this.originalQueue = [...sourceQueue];
     if (tracks || this.manualTransition || this.queuedSignature) this.cancelQueuedNativeTracks();
     const native = this.song;
-    if (!restore && native instanceof NativeAudio && !native.paused && !native.ended && !native.volumeLocked &&
+    if (!restore && !this.preferredDeviceReturned && native instanceof NativeAudio && !native.paused && !native.ended && !native.volumeLocked &&
         !isDsd(queue[index]) && !sonyEnabled(this.value.sonySettings) && id !== this.songTrackId &&
         native.outputStatus?.capabilities?.manualAdvance === true && this.value.outputSettings.processing.transition.manual !== 'none') {
       const pending = this.manualTransition = { id, queue };
@@ -504,7 +526,7 @@ export class MusicPlayer {
     this.preparationPaused = restore?.paused === true;
     this.sonyAbort?.abort();
     this.cancelSongFade();
-    const resume =
+    let resume =
       this.songTrackId === id && this.song && !this.song.ended && this.songSettingsKey === JSON.stringify(this.value.sonySettings)
         && (!restore || !(this.song instanceof NativeAudio) || restore.position+1e-6>=this.song.sourceStartTime)
         ? this.song
@@ -533,6 +555,19 @@ export class MusicPlayer {
 
     // Silence the atmosphere while Sony prepares, including a long first-time job.
     void this.reconcileBgm();
+
+    // Check before choosing the DSD/Sony path, including resume after a pause
+    // released the native handle. Newer transport intents own their own route.
+    if (!routeChecked && pinnedOutput(this.preferredOutput)) {
+      const status = await this.readDevices(undefined, true);
+      if (this.disposed || request !== this.operation) return;
+      if (this.resolveDevices(status, false)) {
+        if (resume) restore = { position: this.pendingSeek ?? this.value.currentTime, paused: !!restore?.paused };
+        resume = undefined;
+      }
+      this.emit();
+      if (this.disposed || request !== this.operation) return;
+    }
 
     let source = trackSource(track);
     const direct = directDsd(track,this.value.outputSettings);
@@ -612,7 +647,9 @@ export class MusicPlayer {
     } catch (error) {
       if (request !== this.operation || this.disposed || this.song !== audio)
         return;
-      this.fail(this.playbackError(track, error));
+      const message = this.playbackError(track, error);
+      if (audio instanceof NativeAudio) await this.handleOutputError(audio, message);
+      else this.fail(message);
     }
   }
 
@@ -641,7 +678,7 @@ export class MusicPlayer {
           this.emit();
         }).catch((error) => {
           if (operation === this.operation && this.song === audio)
-            this.fail((error as Error).message || trUi("原生输出失败。"));
+            return this.handleOutputError(audio, (error as Error).message || trUi("原生输出失败。"));
         });
         this.nativePauseWait = { audio, operation, task };
         void task.finally(() => { if (this.nativePauseWait?.task === task) this.nativePauseWait = undefined; });
@@ -782,22 +819,134 @@ export class MusicPlayer {
     this.value.sonyExecution = { streaming: execution.streaming !== false, parallel: execution.parallel !== false };
     this.emit();
   }
+  get outputDevices() { return this.devices; }
+  get preferredOutputSettings() { return { ...this.preferredOutput }; }
+  private get preferredDeviceReturned() {
+    return this.value.outputFallback && this.devices && resolveOutput(this.preferredOutput, this.devices)?.fallback === false;
+  }
+
+  private async readDevices(supplied?: NativeStatus, forPlayback = false) {
+    // A settings/focus refresh must not invalidate a concurrent playback check.
+    if (!forPlayback && !supplied && this.checkingOutput) return;
+    const revision = ++this.deviceRevision;
+    const request = supplied ? Promise.resolve(supplied) : readOutputDevices();
+    if (forPlayback) this.checkingOutput = request;
+    const status = await request;
+    if (this.checkingOutput === request) this.checkingOutput = undefined;
+    if (this.disposed || revision !== this.deviceRevision) return;
+    this.devices = status;
+    return status;
+  }
+
+  private useOutput(output: OutputSettings, fallback: boolean) {
+    this.value.outputFallback = fallback;
+    this.value.outputSettings = output;
+    this.value.backend = output.backend;
+    this.value.volumeLocked = !!this.value.currentTrack && directDsd(this.value.currentTrack, output);
+    this.songSettingsKey = '';
+  }
+
+  private resolveDevices(status: NativeStatus | undefined, background: boolean) {
+    if (!status?.available || this.preferredOutput.backend === 'browser') return false;
+    const result = resolveOutput(this.preferredOutput, status);
+    if (!result) return false;
+    this.preferredOutput = result.preferred;
+    const current = this.value.outputSettings;
+    // Reconnecting a DAC should not redirect an audible song mid-phrase.
+    // If Windows itself lost the live default, reopen the sentinel instead.
+    const opened = this.song instanceof NativeAudio ? this.song.outputStatus : undefined;
+    const lostDefault = current.backend === 'wasapi' && current.wasapiDevice === 'default' &&
+      opened?.deviceId && !opened.deviceReleased && status.wasapiAvailable && status.wasapiDevices?.some(d => d.isDefault) &&
+      !status.wasapiDevices.some(d => d.id === opened.deviceId);
+    if (background && this.expectsSong() && this.value.outputFallback && !lostDefault) {
+      // Drop only an automatic preload. A committed crossfade or explicit skip
+      // belongs to the current stream; do not cut it off on reconnect.
+      if (!result.fallback && !this.manualTransition && this.queuedSignature) this.cancelQueuedNativeTracks();
+      return false;
+    }
+    const next = result.fallback ? windowsOutput(result.preferred) : result.preferred;
+    if (!lostDefault && result.fallback === this.value.outputFallback && next.backend === current.backend &&
+        next.device === current.device && next.wasapiDevice === current.wasapiDevice) return false;
+    this.useOutput(next, result.fallback);
+    return true;
+  }
+
+  /** Non-destructive enumeration. Unlike /refresh, this never stops a healthy stream. */
+  async refreshOutputDevices(supplied?: NativeStatus) {
+    const operation = this.operation;
+    const status = await this.readDevices(supplied);
+    if (!status || this.disposed || this.operation !== operation || this.devices !== status) return;
+    if (this.resolveDevices(status, true)) await this.reopenOutput();
+    return status;
+  }
+
+  private async handleOutputError(audio: NativeAudio, message: string) {
+    const output = this.value.outputSettings;
+    if (!this.value.outputFallback && pinnedOutput(output) && deviceLost(message, output.backend)) {
+      // The DAC may disappear after enumeration, or its ASIO driver can
+      // remain installed without the hardware. Only retry once per open.
+      this.useOutput(windowsOutput(this.preferredOutput), true);
+      return this.reopenOutput();
+    }
+    if (output.backend === 'wasapi' && (message === 'WASAPI PCM render callback failed' ||
+        (audio.outputStatus?.deviceId && deviceLost(message, output.backend)))) {
+      // The realtime callback does not include HRESULT. Require a fresh
+      // endpoint list to distinguish an unplug from an unrelated failure.
+      const operation = this.operation;
+      const status = await this.readDevices(undefined, true);
+      if (this.disposed || this.operation !== operation || this.song !== audio) return;
+      if (this.resolveDevices(status, true)) return this.reopenOutput();
+    }
+    this.fail(message);
+  }
+
+  private async reopenOutput() {
+    const track = this.value.currentTrack;
+    const position = this.pendingSeek ?? this.value.currentTime;
+    const paused = this.pausedForRestore();
+    const pending = this.manualTransition;
+    this.nativePauseWait = undefined;
+    this.releaseSong();
+    if (track && this.transport !== 'idle' && this.transport !== 'error') {
+      if (pending) await this.playOnOutput(pending.id, pending.queue, { position: 0, paused }, true);
+      else if (!paused) await this.playOnOutput(track.id, undefined, { position, paused }, true);
+      else {
+        ++this.operation;
+        this.sonyAbort?.abort();
+        this.transport = 'paused';
+        this.value.playing = this.value.loading = false;
+        this.value.currentTime = position;
+        this.emit();
+      }
+    } else this.emit();
+  }
+
   async setOutputSettings(settings: OutputSettings): Promise<void> {
     ++this.processingOperation;
-    const next=normalizeOutput(settings);if(this.disposed||JSON.stringify(next)===JSON.stringify(this.value.outputSettings))return;
+    const next=normalizeOutput(settings);if(this.disposed||(!this.value.outputFallback && JSON.stringify(next)===JSON.stringify(this.value.outputSettings)))return;
+    ++this.deviceRevision;
+    this.checkingOutput = undefined;
+    this.preferredOutput = next;
     const track=this.value.currentTrack,restore={position:this.pendingSeek??this.value.currentTime,paused:this.pausedForRestore()};
-    this.value.outputSettings=next;this.value.backend=next.backend;this.value.volumeLocked=!!track&&directDsd(track,next);
-    this.songSettingsKey="";this.value.sonyProcessing={state:'off',progress:0};this.emit();void this.reconcileBgm();
+    this.useOutput(next, false);
+    this.value.sonyProcessing={state:'off',progress:0};this.emit();void this.reconcileBgm();
     if(track&&this.transport!=='idle')await this.play(track.id,undefined,restore);
   }
 
   async setProcessingSettings(settings: ProcessingSettings): Promise<void> {
-    const processing=normalizeProcessing(settings,{clamp:false});
+    if (this.disposed) return;
+    const requested=normalizeProcessing(settings,{clamp:false});
+    this.preferredOutput = { ...this.preferredOutput, processing: requested };
+    const processing=this.value.outputFallback ? { ...requested, bitPerfect: false } : requested;
     const before=this.value.outputSettings.processing;
-    if(this.disposed||JSON.stringify(before)===JSON.stringify(processing)&&(!(this.song instanceof NativeAudio)||this.song.processingSignature===JSON.stringify(processing)))return;
+    if(JSON.stringify(before)===JSON.stringify(processing)&&(!(this.song instanceof NativeAudio)||this.song.processingSignature===JSON.stringify(processing)))return;
     const reopenKey=(value:ProcessingSettings)=>JSON.stringify([value.resampling,value.outputFormat,value.dither,value.bufferMs,value.bitPerfect]);
     if(reopenKey(before)!==reopenKey(processing)){
-      await this.setOutputSettings({...this.value.outputSettings,processing});return;
+      if (this.value.outputFallback) {
+        this.useOutput(windowsOutput(this.preferredOutput), true);
+        await this.reopenOutput();
+      } else await this.setOutputSettings(this.preferredOutput);
+      return;
     }
     const operation=++this.processingOperation,audio=this.song;
     this.value.outputSettings={...this.value.outputSettings,processing};
@@ -820,7 +969,7 @@ export class MusicPlayer {
   private retryProcessing(audio:NativeAudio):void{
     if(!this.processingRetryable||this.retryingProcessing||this.song!==audio||!this.value.playing||audio.outputStatus?.processingStages?.some(stage=>stage.id==='mix'&&stage.active))return;
     this.retryingProcessing=true;
-    void this.setProcessingSettings(this.value.outputSettings.processing).catch(()=>{}).finally(()=>{this.retryingProcessing=false});
+    void this.setProcessingSettings(this.preferredOutput.processing).catch(()=>{}).finally(()=>{this.retryingProcessing=false});
   }
 
   private async tryNativeTransition(audio: NativeAudio, track: MusicTrack, pending: ManualTransition, operation: number): Promise<boolean> {
@@ -844,7 +993,7 @@ export class MusicPlayer {
 
   private queueNext(audio:NativeAudio):void{
     if (this.transport !== "playing" || !this.value.playing || this.value.loading || audio.paused || audio.ended ||
-        this.manualTransition || !this.preloadTargetId || this.value.duration <= 0 || this.value.playbackOrder === "repeat-track") return;
+        this.manualTransition || !this.preloadTargetId || this.value.duration <= 0 || this.value.playbackOrder === "repeat-track" || this.preferredDeviceReturned) return;
     const nextIndex = this.nextPlaybackIndex(true);
     const track=this.value.queue[nextIndex],processing=this.value.outputSettings.processing;
     if(!track||audio.volumeLocked||isDsd(track)||sonyEnabled(this.value.sonySettings)||processing.transition.automatic==='none'||audio.outputStatus?.capabilities?.queue!==true)return;
@@ -1060,7 +1209,11 @@ export class MusicPlayer {
       }
     });
     audio.addEventListener("error", () => {
-      if (active()) this.fail(this.playbackError(track, audio.error));
+      if (active()) {
+        const message = this.playbackError(track, audio.error);
+        if (audio instanceof NativeAudio) void this.handleOutputError(audio, message);
+        else this.fail(message);
+      }
       else if (this.song === audio) this.cancelSongFade();
     });
     audio.src = source;
