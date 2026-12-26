@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 88" preserveAspectRatio="none">
+  <defs>
+    <pattern id="screen" width="4" height="4" patternUnits="userSpaceOnUse">
+      <path fill="#b98044" d="M0 0h2v2H0zM2 2h2v2H2z"/>
+    </pattern>
+    <linearGradient id="thrust" x1="0" x2="1">
+      <stop stop-color="#9a2d28"/><stop offset=".75" stop-color="#e18142"/><stop offset="1" stop-color="#eca93b"/>
+    </linearGradient>
+  </defs>
+  <!-- A bank of relay traces, interrupted where the outbound ribbon crosses. -->
+  <path fill="url(#screen)" d="M36 74C130 84 185 4 281 41S369 85 440 41V56C358 112 313 56 254 47S131 99 36 74Z" opacity=".6"/>
+  <g fill="none" stroke="#a06f43" stroke-width=".9" opacity=".8">
+    <path d="M14 47C135 80 136 1 235 21S346 99 440 26"/>
+    <path d="M11 51C132 83 137 5 235 25S345 102 440 30"/>
+    <path d="M8 55C129 86 138 9 235 29S344 105 440 34"/>
+    <path d="M5 59C126 89 139 13 235 33S343 108 440 38"/>
+    <path d="M2 63C123 92 140 17 235 37S342 111 440 42"/>
+  </g>
+  <path fill="#568c7c" d="M1 59C127-47 191 83 261 60S369 10 438 15C371 17 323 50 262 68S111-35 1 59Z"/>
+  <path fill="#87c0af" d="M0 59C122-28 184 106 288 56 220 101 125-23 0 59Z"/>
+  <path fill="url(#thrust)" d="M3 82C156 77 237 52 385 8 276 54 156 97 3 82Z"/>
+  <path fill="#9a2d28" d="M35 85C158 87 258 59 333 32 226 78 113 93 35 85Z"/>
+  <path fill="none" stroke="#d4803e" d="m5 81 379-73m-117 6 61 57m-251-60 4 23m-13-10 22-3"/>
+  <path fill="#eca93b" d="m375 1 1.8 6.4L387 6l-9.3 3.5L376 17l-1.6-6-9.6.6 8.4-3z"/>
+  <circle cx="132" cy="62" r="3.5" fill="#87c0af"/>
+  <circle cx="323" cy="44" r="2.2" fill="#cd8244"/>
+</svg>

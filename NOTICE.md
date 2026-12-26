@@ -26,7 +26,7 @@ MATRIX 鼠标拖动、惯性和悬停适配参考上游固定版本的 [archive-
 
 视觉参考为《明日方舟》特别映像[「莱茵生命：访问」](https://www.bilibili.com/video/BV1rr4y1b7sz/)。相关作品、名称、标志、设定、视觉设计、原 PV 及其声音的权利归相应权利人所有。本项目是独立爱好者工程，与官方制作方无隶属、赞助或授权合作关系，不主张拥有原作版权或商标。
 
-「孤星」（Lone Trail）主题参考《明日方舟》同名活动的视觉语言与世界观。检阅机、导轨及观测轨迹为本项目用 Three.js 参数化构造；工程插图为自制矢量图，观测站昼夜背景使用 AI 生成并经后期处理，均非官方原画。参考图录与视频不随播放器分发。专辑封面仍来自曲库或下述演示封面。
+「孤星」（Lone Trail）主题参考《明日方舟》同名活动的视觉语言与世界观。检阅机、导轨及观测轨迹由本项目用 Three.js 参数化构造；工程插图为自制矢量图。展示字 Pioneer Display 由本项目的 `art/build_pioneer_display.py` 绘制。观测站、穹顶、舱室、日食、发射场和浑天仪等图像使用 AI 生成并经后期处理，均非官方原画。参考图录与视频不随播放器分发。专辑封面仍来自曲库或下述演示封面。
 
 - `art/*.blend`、`public/assets/*.glb`、界面图标、截图、动图及原作相关演示文本**不因代码采用 MIT 而自动获得原作素材许可**。上游未另行将全部非代码资产声明为 MIT；建模脚本的 MIT 授权也不等于原作相关视觉元素可任意再分发。
 - `public/audio/atmosphere.ogg`、`motif.ogg`、`pulse.ogg` 和 `observatory-preview.mp3` 为继承自上游的程序编配，不重新署名为音乐适配者原创。生成入口和数据见 [音频说明](public/audio/README.md)、`scripts/render-audio.mjs` 与 `public/audio/score.json`。它们不含原片录音；依仓库 LICENSE 使用，不改变其中第三方内容的权利。

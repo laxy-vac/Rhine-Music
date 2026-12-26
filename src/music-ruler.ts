@@ -381,13 +381,21 @@ export function setupMusicRuler(host: HTMLElement) {
   const onReduced = () => {
     if (render(performance.now(), 0)) schedule();
   };
-  // The host width is animated by this controller, so observing it would cause
-  // self-triggered layout updates. CSS breakpoint sizes only need window resize.
+  // Never observe this animated host. A theme with a different pitch can
+  // remeasure at its own layout boundary, independently of selection motion.
   window.addEventListener("resize", onResize, { signal: events.signal });
   reducedQuery.addEventListener("change", onReduced);
   measure();
 
   return {
+    refreshMetrics() {
+      if (disposed) return;
+      const previousWidth = tickWidth, previousGap = gap;
+      measure();
+      if (populated && (previousWidth !== tickWidth || previousGap !== gap)) {
+        render(performance.now(), 0, true);
+      }
+    },
     update(nextItems: MusicRulerItems, selected: number, reduceMotion: boolean, navigation?: ArchiveNavigation, knownRow = 0, loop = false) {
       if (disposed) return;
       reduced = reduceMotion;

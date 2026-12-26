@@ -1,11 +1,13 @@
 /* L · The marks on the cabinet are live catalog positions. The rail, paper
    and projected plate never carry a second copy of the user's selection. */
 html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
-  --lt-margin: clamp(20px, 3.125vw, 60px);
+  --lt-margin: clamp(18px, 2.5%, 48px);
   --lt-rail-end: 68.633333%;
-  --lt-rail-gap: clamp(9px, 1.2vw, 22px);
+  --lt-rail-gap: clamp(9px, 1.2%, 22px);
   --lt-rail-width: calc(var(--lt-rail-end) - var(--lt-margin) - var(--lt-rail-gap));
-  --browse-top: clamp(112px, 13.8vh, 165px);
+  --browse-top: clamp(104px, 11.7vh, 136px);
+  --lt-print-ribbon: linear-gradient(#87c0af 0 33.3%, #ecad43 33.3% 66.6%, #ac342a 66.6%);
+  --lt-die: polygon(0 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%);
   & :is(.music-vignette, .music-read-gradient, .music-browse-veil) { display: none; }
   & #three-scene {
     background: var(--lt-bg);
@@ -22,7 +24,7 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
     width: var(--lt-rail-width);
     top: var(--browse-top);
     padding: 0;
-    gap: 6px;
+    gap: 2px;
     background: none;
     border: 0;
     border-radius: 0;
@@ -32,56 +34,66 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
     &::before, &::after { content: none; }
     & .music-browse-tools__row, & .music-browse-tools__row:first-child {
       grid-template-columns: 1fr 1fr;
-      gap: 6px clamp(10px, 2cqi, 28px);
+      gap: 2px clamp(8px, 1.2cqi, 15px);
       align-items: center;
     }
     & .music-browse-tools__group {
-      grid-template-columns: minmax(56px, 14%) 1fr;
+      grid-template-columns: minmax(max-content, 19%) minmax(0, 1fr);
       align-items: center;
-      gap: 7px;
-      border-bottom: 1px solid var(--lt-line);
+      gap: 0;
+      background: var(--lt-surface);
+      border: 0;
       & > small {
-        padding: 0;
+        padding: 0 max(6px, .65cqi);
         margin: 0;
+        align-self: stretch;
+        gap: clamp(5px, .8cqi, 10px);
         border: 0;
-        gap: 5px;
-        font: 600 clamp(9px, 1.1cqi, 11px)/1.2 var(--lt-mono);
+        color: var(--lt-bone);
+        background: var(--lt-stock);
+        font: 700 clamp(9px, 1.1cqi, 12px)/1.2 var(--lt-mono);
         letter-spacing: .03em;
-        color: var(--lt-accent);
         & i { display: none; }
-        & b { color: var(--lt-sub); }
+        & span {
+          color: var(--lt-foil);
+          font: 900 clamp(12px, 1.5cqi, 20px)/1 var(--lt-poster);
+          letter-spacing: 0;
+        }
+        & b { color: inherit; }
       }
     }
     & .music-browse-tools__options {
       min-width: 0;
-      gap: 2px;
+      gap: 0;
       &::before, &::after { content: none; }
       & button {
         flex: 1 0 auto;
         justify-content: center;
         border: 0;
         border-radius: 0;
-        min-height: 29px;
+        min-height: clamp(28px, 3cqi, 36px);
         color: var(--lt-sub);
-        background: none;
-        font: 600 clamp(10px, 1.25cqi, 13px)/1.1 var(--lt-mono);
+        background: linear-gradient(var(--lt-line) 0 0) right center / 1px 45% no-repeat;
+        font: 700 clamp(10px, 1.2cqi, 14px)/1.1 var(--lt-display);
         text-transform: uppercase;
         letter-spacing: .02em;
         box-shadow: none;
         &::before, &::after { content: none; }
-        &:hover { background: var(--lt-well); color: var(--lt-ink); }
+        &:enabled:hover { background: var(--lt-well); color: var(--lt-ink); }
+        &:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
         &[aria-pressed="true"] {
-          color: var(--lt-ink);
-          background: var(--lt-raised);
-          box-shadow: inset 0 -2px var(--lt-mark);
+          color: var(--lt-stock);
+          background: var(--lt-mineral);
+          clip-path: var(--lt-die);
           &::after {
             content: "";
             position: absolute;
-            inset: auto auto 1px calc(50% - 4px);
-            width: 8px;
-            height: 5px;
-            background: var(--lt-mark);
-            clip-path: polygon(0 100%, 50% 0, 100% 100%);
+            top: 0;
+            left: 0;
+            width: 7px;
+            height: 7px;
+            background: currentColor;
+            clip-path: polygon(0 0, 100% 0, 0 100%);
           }
         }
       }
@@ -97,53 +109,135 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
         position: absolute;
         top: calc(50% - 2px);
         right: 12px;
-        width: 9px;
-        height: 5px;
-        background: var(--lt-on-inverse);
+        width: 12px;
+        height: 7px;
+        background: var(--lt-stock);
         clip-path: polygon(0 0, 100% 0, 50% 100%);
       }
       & select {
         appearance: none;
         width: 100%;
-        min-height: 29px;
-        padding: 5px 24px 5px 12px;
-        background: var(--lt-inverse);
+        min-height: clamp(28px, 3cqi, 36px);
+        padding: 4px 30px 4px max(12px, 1.55cqi);
+        background: repeating-linear-gradient(-66deg, transparent 0 2px, #18161988 2px 3px) right 36px center / 12% 44% no-repeat var(--lt-foil);
         border: none;
         border-radius: 1px;
-        color: var(--lt-on-inverse);
-        font: 700 clamp(11px, 1.5cqi, 14px)/1.2 var(--lt-display);
-        letter-spacing: .065em;
+        color: var(--lt-stock);
+        font: 900 clamp(14px, 1.75cqi, 21px)/1 var(--lt-poster);
+        letter-spacing: .02em;
         cursor: pointer;
         & option { color: var(--lt-ink); background: var(--lt-surface); }
-        &:focus-visible { outline-offset: 2px; }
+        &:focus-visible { outline: 2px solid var(--lt-stock); outline-offset: -4px; }
       }
     }
   }
   &[data-music-layout="grid"] .music-browse-tools .music-browse-tools__row:first-child {
-    grid-template-columns: .8fr 1.3fr 1fr;
+    grid-template-columns: .94fr 1.35fr 1fr;
+    & .music-browse-tools__options button { padding-inline: 3px; }
   }
   & .music-navigation {
+    /* Give the location dial a fixed span: neither a two-track group nor a
+       six-digit count can move the arrow keys during a selection. */
+    container: trail-position / inline-size;
+    grid-template-columns: clamp(55px, 15%, 164px) clamp(154px, 42%, 412px) minmax(0, 1fr);
+    gap: clamp(5px, 1.38%, 18px);
     left: var(--lt-margin);
     right: auto;
     width: var(--lt-rail-width);
-    padding: 8px 0 0;
-    border-top: 1px solid var(--lt-sub);
+    padding: 6px 0 0;
+    border: 0;
     border-radius: 0;
     background: none;
     box-shadow: none;
     backdrop-filter: none;
     &::before, &::after { content: none; }
     & .music-eyebrow, & #genre-position, & .music-counter i { font-family: var(--lt-mono); color: var(--lt-sub); }
-    & .music-counter b { font-weight: 700; font-family: var(--lt-display); letter-spacing: -.04em; }
-    & :is(.genre-stepper, .album-stepper) > button {
-      color: var(--lt-ink);
-      border-radius: 1px;
-      box-shadow: inset 0 -2px var(--lt-line);
-      background: var(--lt-raised);
-      &:hover:enabled { background: var(--lt-inverse); color: var(--lt-on-inverse); }
-      &:active:enabled { transform: translateY(1px); }
+    & .music-counter b { font-weight: 900; font-family: var(--lt-poster); letter-spacing: 0; }
+    & .music-counter .music-eyebrow { font-size: 10px; font-weight: 650; letter-spacing: .08em; }
+    & .music-counter > div { margin-top: 0; gap: .5em; }
+    & .album-stepper { justify-self: stretch; justify-content: space-between; gap: 0; }
+    & .genre-stepper {
+      gap: 0;
+      /* A second set of actuators, not the last two keys of the same dial. */
+      @container trail-position (width >= 680px) {
+        width: auto;
+        justify-self: stretch;
+        margin-left: clamp(18px, 4cqi, 78px);
+        padding-left: clamp(16px, 2.8cqi, 62px);
+        border-left: 1px solid var(--lt-line);
+      }
     }
-    & #genre-name { color: var(--lt-ink); font-weight: 650; }
+    & .genre-stepper > div { grid-template-rows: auto; gap: 0; align-content: center; height: 44px; }
+    & #genre-position {
+      position: absolute;
+      inset: 0 0 auto;
+      height: 14px;
+      width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin: 0;
+      pointer-events: none;
+      font: 550 10px/14px var(--lt-mono);
+    }
+    & :is(.genre-stepper, .album-stepper) > button {
+      position: relative;
+      height: 44px;
+      width: 44px;
+      flex: none;
+      font-size: 0;
+      padding: 0;
+      border: 3px solid var(--lt-bg);
+      border-radius: 50%;
+      color: var(--lt-stock);
+      box-shadow: inset 0 0 0 1px var(--lt-bg), 0 0 0 1px var(--lt-sub);
+      background: var(--lt-inverse);
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 26%;
+        background: var(--lt-on-inverse);
+        clip-path: polygon(0 50%, 46% 5%, 66% 5%, 30% 41%, 100% 41%, 100% 59%, 30% 59%, 66% 95%, 46% 95%);
+      }
+      &:hover:enabled { background: var(--lt-foil); box-shadow: 0 0 0 2px var(--lt-sub); }
+      &:hover:enabled::after { background: var(--lt-stock); }
+      &:active:enabled { transform: translateY(1px); }
+      &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: 5px; }
+    }
+    & .genre-stepper > button:last-child::after { rotate: 180deg; }
+    & .album-stepper > button:first-child::after { rotate: 90deg; }
+    & .album-stepper > button:last-child::after { rotate: -90deg; }
+    & #album-ticks.music-ruler {
+      --tick-width: 4px;
+      --tick-gap: 1px;
+      & .music-ruler-mark { left: calc(50% - 1px); width: 2px; }
+      & .active .music-ruler-mark { left: calc(50% - 2px); width: 4px; background: var(--lt-mark); }
+      & > button:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: -2px; }
+      & > button:not(.active):is(:hover, :focus-visible) .music-ruler-mark { background: var(--lt-accent); }
+      @container trail-position (min-width: 460px) { --tick-width: 7px; }
+      @container trail-position (min-width: 550px) { --tick-width: 10px; }
+      @container trail-position (min-width: 680px) { --tick-width: 14px; }
+      @container trail-position (min-width: 810px) { --tick-width: 19px; }
+      @container trail-position (min-width: 960px) { --tick-width: 23px; }
+    }
+    & #genre-name {
+      color: var(--lt-ink);
+      font-weight: 650;
+      padding-top: 14px;
+      height: 44px;
+      & .music-inline-plain { white-space: nowrap; text-overflow: ellipsis; text-wrap: nowrap; }
+    }
+    @container trail-position (width < 680px) {
+      & .music-counter .music-eyebrow { display: none; }
+      & .music-counter > div { display: grid; justify-items: start; gap: 1px; }
+      & .music-counter b { font-size: 27px; }
+      & .music-counter > div > span { font-size: 10px; }
+      & #genre-position { font-size: 9px; letter-spacing: .03em; }
+      & #genre-name { font-size: 12px; }
+    }
+    @container trail-position (width < 455px) {
+      & :is(.genre-stepper, .album-stepper) > button { border-width: 6px; box-shadow: none; }
+      & #genre-position { font-size: 8px; letter-spacing: 0; }
+    }
   }
   & .music-keyhint { left: var(--lt-margin); font-family: var(--lt-mono); color: var(--lt-muted); }
   & .music-back { left: var(--lt-margin); top: var(--browse-top); font-size: 12px; font-weight: 650; }
@@ -177,15 +271,28 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
     color: var(--lt-ink);
     & .trail-heading {
       display: grid;
-      grid-template-columns: auto 1fr minmax(0, auto) auto;
-      gap: clamp(7px, 1.3cqi, 18px);
+      grid-template-columns: max-content max-content 1fr minmax(0, auto);
+      gap: clamp(6px, 1.1cqi, 15px);
       align-items: center;
-      padding: 0 0 clamp(6px, 1.8cqh, 13px);
-      font: 500 clamp(10px, 1.4cqi, 14px)/1.15 var(--lt-mono);
-      & strong { font: 900 clamp(16px, min(3cqi, 6cqh), 38px)/1 var(--lt-display); letter-spacing: -.055em; }
-      & i { min-width: 10px; height: 1px; background: var(--lt-line); }
-      & span { max-width: 28cqi; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-      & b { font-weight: 500; color: var(--lt-accent); white-space: nowrap; }
+      padding: 0;
+      background: var(--lt-stock);
+      color: var(--lt-bone);
+      font: 500 clamp(10px, 1.25cqi, 13px)/1.15 var(--lt-mono);
+      & strong {
+        padding: .28em 1.35em .28em .47em;
+        background: var(--lt-oxide);
+        clip-path: polygon(0 0, 100% 0, calc(100% - .68em) 100%, 0 100%);
+        color: var(--lt-bone);
+        font: 900 clamp(16px, min(2.65cqi, 5cqh), 34px)/1 var(--lt-poster);
+        letter-spacing: 0;
+      }
+      & em { font: 650 clamp(11px, 1.5cqi, 16px)/1 MiSans, sans-serif; letter-spacing: .14em; }
+      & i {
+        height: 14px;
+        background: linear-gradient(#cbbfaa 0 0) left center / 100% 1px no-repeat,
+          repeating-linear-gradient(114deg, transparent 0 3px, #cbbfaa 3px 4px) right center / min(100%, 94px) 100% no-repeat;
+      }
+      & span { max-width: 35cqi; padding-right: 1em; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
     }
     & .trail-bay {
       grid-row: 2;
@@ -195,8 +302,8 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
       grid-template-rows: minmax(0, 1fr);
       gap: 0;
     }
-    &[data-mode="fusion"] .trail-bay { grid-template-columns: minmax(120px, 30%) minmax(0, 1fr); }
-    &[data-mode="index"] .trail-bay { grid-template-columns: 43% minmax(0, 1fr); }
+    &[data-mode="fusion"] .trail-bay { grid-template-columns: minmax(120px, 27%) minmax(0, 1fr); }
+    &[data-mode="index"] .trail-bay { grid-template-columns: 38% minmax(0, 1fr); }
     & .trail-register {
       container: register / inline-size;
       display: grid;
@@ -204,8 +311,8 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
       min-height: 0;
       min-width: 0;
       background: var(--lt-surface);
-      border: 1px solid var(--lt-line);
-      border-left: 3px solid var(--lt-ink);
+      border: 0;
+      border-inline-start: 5px solid var(--lt-stock);
     }
     & .trail-records {
       display: grid;
@@ -221,7 +328,7 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
         min-width: 0;
         max-height: 70px;
         padding: 0 clamp(6px, 3.2cqi, 16px);
-        gap: 0 3cqi;
+        gap: 0 3.4cqi;
         border: none;
         border-bottom: 1px solid var(--lt-line);
         border-radius: 0;
@@ -232,7 +339,7 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
         & b {
           position: relative;
           padding: 3px 5px;
-          font: 600 clamp(10px, 4.3cqi, 15px)/1.1 var(--lt-mono);
+          font: 900 clamp(13px, 5.5cqi, 20px)/1.1 var(--lt-poster);
           font-variant-numeric: tabular-nums;
           color: var(--lt-sub);
         }
@@ -242,8 +349,11 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
         &:hover { background: var(--lt-raised); }
         &:focus-visible { outline-offset: -3px; }
         &[aria-pressed="true"] {
-          background: var(--lt-well);
-          & b { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+          background: var(--lt-foil);
+          color: var(--lt-stock);
+          & small { color: inherit; }
+          &:focus-visible { outline: 2px solid var(--lt-stock); }
+          & b { background: var(--lt-stock); color: var(--lt-bone); }
           & b::after {
             content: "";
             position: absolute;
@@ -252,9 +362,10 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
             height: 100%;
             width: 5px;
             clip-path: polygon(0 0, 100% 50%, 0 100%);
-            background: var(--lt-inverse);
+            background: var(--lt-stock);
           }
           & span { font-weight: 750; }
+          &[aria-current="true"] i { background: var(--lt-stock); }
         }
         &[aria-current="true"] i {
           display: block; width: 9px; height: 11px;
@@ -267,12 +378,14 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
       grid-template-columns: 36px 1fr 36px;
       align-items: center;
       min-height: 30px;
-      border-top: 1px solid var(--lt-line);
-      color: var(--lt-sub);
+      border-bottom: 3px solid var(--lt-mineral);
+      color: var(--lt-bone);
+      background: var(--lt-stock);
       text-align: center;
       font: 500 clamp(9px, 4.8cqi, 12px)/1 var(--lt-mono);
-      & button { cursor: pointer; font-size: 16px; height: 100%; color: var(--lt-ink); background: none; border: 0; }
-      & button:enabled:hover { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+      & button { cursor: pointer; font-size: 16px; height: 100%; color: var(--lt-bone); background: none; border: 0; }
+      & button:disabled { cursor: default; opacity: .32; }
+      & button:enabled:hover, & button:focus-visible { background: var(--lt-mineral); color: var(--lt-stock); }
     }
     & .trail-port {
       position: relative;
@@ -295,50 +408,132 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
     }
     & .trail-registration {
       position: absolute;
-      inset: clamp(5px, 1.45cqi, 17px);
+      inset: clamp(4px, .84cqi, 10px);
       pointer-events: none;
-      --arm: linear-gradient(var(--lt-sub), var(--lt-sub));
+      --arm: linear-gradient(#fff8dc, #fff8dc);
       background: var(--arm) left top, var(--arm) left top, var(--arm) right top, var(--arm) right top,
         var(--arm) left bottom, var(--arm) left bottom, var(--arm) right bottom, var(--arm) right bottom;
       background-repeat: no-repeat;
-      background-size: 10px 1px, 1px 10px;
+      background-size: 9px 1px, 1px 9px;
+      mix-blend-mode: difference;
     }
     & .trail-print { display: none; }
+    /* A real square insert sits above the lacquer and all the printed layers.
+       Portrait and landscape scans keep their full frame and alpha. */
     &[data-print] .trail-print {
       position: absolute;
       inset: 0;
-      display: grid;
-      place-items: center;
-      background: linear-gradient(125deg, transparent 0 77%, var(--lt-line) 77% 77.2%, transparent 77.2%),
-        linear-gradient(-55deg, transparent 0 74%, var(--lt-line) 74% 74.2%, transparent 74.2%), var(--lt-well);
-      & img {
-        z-index: 1;
+      display: block;
+      container: jacket / size;
+      pointer-events: none;
+      isolation: isolate;
+      --lt-card: #bc4821;
+      --lt-cut: #172724;
+      background: var(--lt-art-dome) 58% 50% / cover no-repeat, var(--lt-card);
+      background-blend-mode: multiply;
+      &::before {
+        content: "";
         position: absolute;
-        width: 80%;
-        height: 82%;
-        inset: 9% 10%;
-        object-fit: contain;
-        border: 0;
-        pointer-events: none;
+        inset: 0;
+        background: linear-gradient(156deg, #15141822, #10171a44 52%, var(--lt-cut) 52.1% 92%, #232329);
       }
-      & b { color: var(--lt-muted); font: 900 13cqi/1 var(--lt-display); letter-spacing: -.065em; }
-      & img:not([hidden]) + b { display: none; }
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: var(--lt-paper);
+        mix-blend-mode: overlay;
+        opacity: .32;
+      }
+      & .trail-print-name {
+        position: absolute;
+        top: 1.2%;
+        left: 3.7%;
+        color: var(--lt-bone);
+        font: 900 min(20cqw, 22cqh)/1 var(--lt-poster);
+        letter-spacing: 0;
+        text-shadow: -1px 1px #f7954d;
+      }
+      & .trail-cut {
+        position: absolute;
+        top: 52%;
+        left: -50%;
+        width: 200%;
+        height: 7%;
+        background: var(--lt-print-ribbon);
+        rotate: -24deg;
+      }
+      & .trail-lacquer {
+        position: absolute;
+        top: 55%;
+        left: 68%;
+        translate: -50% -50%;
+        width: min(67cqw, 77cqh);
+        aspect-ratio: 1;
+        border-radius: 50%;
+        background:
+          radial-gradient(circle, #080708 1%, #dac593 1.1% 1.9%, #151719 2% 11%, #83c4ae 11.2% 25%, transparent 25.2%),
+          conic-gradient(from 12deg, transparent 16%, #ffebdb26 20%, transparent 24% 61%, #e8ebce42 66%, transparent 72%),
+          repeating-radial-gradient(circle, #151618 0 1px, #393739 1.4px, #121316 1.9px 3px);
+        border: 2px solid #090a0e;
+        box-shadow: inset 0 0 0 3px #363638, 0 0 0 1px #f2e7cb9e, 0 0 0 6px #252121, 0 0 0 7px #f2e7cb94, 0 0 0 15px #16171944,
+          0 0 0 16px #f2e7cb88, 0 0 0 22px #16171944, 0 0 0 23px #f2e7cb55, 0 10px 25px #1009098c;
+        &::after {
+          content: "";
+          position: absolute;
+          inset: -17%;
+          border-radius: 50%;
+          background: repeating-conic-gradient(#f5ecda 0 .4deg, transparent .5deg 3deg);
+          mask: radial-gradient(circle, transparent 0 67%, black 67.2% 70%, transparent 70.2%);
+        }
+      }
+      & .trail-sleeve {
+        position: absolute;
+        z-index: 1;
+        top: 58%;
+        left: 35%;
+        translate: -50% -50%;
+        width: min(57cqw, 68cqh);
+        rotate: -5deg;
+        aspect-ratio: 1;
+        display: grid;
+        place-items: center;
+        background: var(--lt-bone);
+        box-shadow: 0 0 0 max(3px, 1.2cqmin) var(--lt-bone), 0 0 0 max(4px, 1.4cqmin) #202121, 3px 7px 24px #0a0807ad;
+        & img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; border: none; }
+        & b { color: var(--lt-stock); font: 900 12cqmin/1 var(--lt-poster); }
+        & img:not([hidden]) + b { display: none; }
+      }
+    }
+    [data-mode="light"] &[data-print] .trail-print { --lt-card: #7ca998; --lt-cut: #ce6336; }
+    &[data-print] .trail-print {
+      @container jacket (aspect-ratio < 1.26) {
+        & .trail-lacquer { top: 56%; left: 65%; }
+        & .trail-print-name { font-size: 20cqw; left: 5%; top: 4%; }
+      }
+      @container jacket (aspect-ratio > 2.25) {
+        & .trail-print-name { top: 18%; left: 3%; font-size: min(11cqw, 42cqh); }
+        & .trail-sleeve { left: 54%; top: 52%; width: 76cqh; rotate: -8deg; }
+        & .trail-lacquer { left: calc(54% + 34cqh); top: 50%; width: 75cqh; }
+      }
     }
     & .trail-scale { display: none; }
     &[data-mode="observatory"] .trail-scale {
       grid-row: 3;
-      padding-top: 6px;
+      padding: 3px 12px;
+      background: var(--lt-stock);
       display: grid;
       min-width: 0;
       grid-template-columns: max-content 1fr max-content;
       gap: 12px;
       align-items: center;
-      color: var(--lt-sub);
+      color: var(--lt-bone);
       font: 500 11px/1.2 var(--lt-mono);
       & input[type="range"] {
-        --rule: linear-gradient(to right, var(--lt-mark) var(--trail-progress), var(--lt-sub) var(--trail-progress));
+        --rule: linear-gradient(to right, var(--lt-foil) var(--trail-progress), var(--lt-bone) var(--trail-progress));
         appearance: none;
-        background: var(--rule) left center / 100% 2px no-repeat;
+        background: var(--rule) left center / 100% 2px no-repeat,
+          repeating-linear-gradient(to right, #f4eedb88 0 1px, transparent 1px 2.5%) left center / 100% 8px no-repeat;
         min-width: 0;
         height: 24px;
         width: 100%;
@@ -352,7 +547,7 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
           clip-path: polygon(0 0, 100% 0, 100% 65%, 50% 100%, 0 65%);
           border: none;
           border-radius: 0;
-          background: var(--lt-mark);
+          background: var(--lt-foil);
         }
       }
     }
@@ -362,6 +557,14 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
 @container desk (height < 214px) {
   html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] .trail-desk {
     & .trail-heading { display: none; }
+  }
+}
+@container desk (width < 510px) {
+  html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] .trail-desk .trail-heading {
+    grid-template-columns: max-content minmax(10px, 1fr) minmax(0, auto);
+    & em { display: none; }
+    & span { justify-self: end; }
+    & strong { font-size: clamp(12px, 4.1cqi, 16px); }
   }
 }
 @container desk (height < 123px) {
@@ -379,9 +582,18 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
 @container browse-tools (width < 690px) {
   html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] .music-browse-tools {
     & .music-browse-tools__group { grid-template-columns: 1fr; gap: 0; }
-    & .music-browse-tools__group > small { font-size: 9px; }
+    & .music-browse-tools__group > small { font-size: 9px; min-height: 15px; }
     & .music-browse-tools__options button { min-height: 24px; min-width: 0; padding-inline: 3px; font-size: 10px; }
-    & .trail-selector select { min-height: 24px; font-size: 10px; padding-block: 3px; }
+    & .trail-selector select { min-height: 24px; font-size: 12px; padding: 3px 18px 3px 5px; background: var(--lt-foil); }
+    & .trail-selector::after { right: 6px; width: 8px; height: 5px; }
+  }
+}
+@container browse-tools (width < 430px) {
+  html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"][data-music-layout="grid"] .music-browse-tools__row:first-child {
+    grid-template-columns: minmax(104px, 1fr) minmax(145px, 1.4fr) minmax(86px, 1fr);
+    column-gap: 5px;
+    & .music-browse-tools__options button { padding-inline: 2px; font-size: 9px; }
+    & .music-browse-tools__options { column-gap: 0; flex-wrap: nowrap; }
   }
 }
 @media (max-width: 1100px) {
@@ -417,6 +629,19 @@ html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
     & .music-browse-tools { gap: 3px; }
     & .music-counter b { font-size: 29px; }
     & .card-caption { display: none; }
+  }
+}
+@media (height <= 560px) {
+  html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] {
+    --browse-top: 83px;
+    & .music-navigation { padding: 0; bottom: 31px; }
+    @container browse-tools (width < 690px) {
+      &:not([data-music-layout="grid"]) .music-browse-tools__row:first-child .music-browse-tools__group {
+        grid-template-columns: max-content minmax(0, 1fr);
+        & > small { gap: 4px; padding-inline: 4px; }
+      }
+    }
+    & .trail-records button { gap: 0 7px; padding-inline: 4px; }
   }
 }
 @media (forced-colors: active) {

@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 304" fill="none">
+  <!-- Plate for the archive jacket. All of the mount, including the feed,
+       shares one inclined datum. The service mast runs off the bottom edge. -->
+  <defs>
+    <pattern id="screen" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(30)">
+      <circle cx="3" cy="3" r="1.65" fill="#292523"/>
+    </pattern>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(42)">
+      <path d="M0 0v5" stroke="#ece3c9" stroke-width="2.5"/>
+    </pattern>
+    <pattern id="collar" width="12" height="14" patternUnits="userSpaceOnUse">
+      <path d="M0 0h12v8H0z" fill="#c7bca8"/>
+      <path d="M0 1h12" stroke="#fff4d7" stroke-width="2"/>
+      <path d="M0 7h12" stroke="#6e6154" stroke-width="2"/>
+    </pattern>
+    <linearGradient id="alloy">
+      <stop stop-color="#3b3533"/>
+      <stop offset=".19" stop-color="#9a8a76"/>
+      <stop offset=".29" stop-color="#ede4c5"/>
+      <stop offset=".48" stop-color="#b1a58c"/>
+      <stop offset=".64" stop-color="#62584d"/>
+      <stop offset=".84" stop-color="#2e2a2a"/>
+      <stop offset="1" stop-color="#c4b594"/>
+    </linearGradient>
+    <g id="parabola">
+      <path d="M-244 0q244 140 488 0-52 89-244 92T-244 0Z"/>
+    </g>
+    <g id="ribs" stroke="#302c2b" stroke-width="1.6">
+      <path d="M0 42L-246 0M0 42L-238-15M0 42L-215-29M0 42L-176-42M0 42L-124-51M0 42L-64-57M0 42V-59"/>
+      <path d="M0 42Q-91 49-238 15M0 42Q-108 55-215 29M0 42Q-93 59-176 42M0 42Q-62 63-124 51M0 42Q-31 60-64 57"/>
+    </g>
+    <g id="brace" stroke-linejoin="round">
+      <path d="M-231 22-102 98-38 107M-214 33-178 65-174 48-143 84-135 57-104 97-90 64-62 104-49 69-30 109" stroke="#302c2b" stroke-width="8"/>
+      <path d="M-231 20-102 96-38 105M-214 31-178 63-174 46-143 82-135 55-104 95-90 62-62 102-49 67-30 107" stroke="#c5bcab" stroke-width="2.5"/>
+      <path d="M-126 82q63 16 92 71M-99 96q59 74 58 115" stroke="#282726" stroke-width="4"/>
+      <path d="M-126 82q63 16 92 71" stroke="#9b8e78" stroke-width="1.4"/>
+    </g>
+  </defs>
+
+  <!-- Screen print and registration marks, not a numerical readout. -->
+  <path d="M28 204 486 0h54v19L29 246z" fill="#b05d36"/>
+  <path d="M0 238 533 1M6 244 540 6" stroke="#e0c8a5" stroke-width="2"/>
+  <path d="M70 229 540 20v83L96 301H70z" fill="url(#screen)" opacity=".45"/>
+  <circle cx="447" cy="58" r="93" stroke="#ded4b6" stroke-width="2"/>
+  <circle cx="447" cy="58" r="74" fill="url(#hatch)" opacity=".68"/>
+  <path d="M447 0v178M324 58h216M54 262h386l58-78h42M36 276h395" stroke="#eae1c8" stroke-width="1.4"/>
+  <path d="M19 70h95l75-33h44M19 65h27m8 0h7m8 0h9" stroke="#968871" stroke-width="2.2"/>
+  <path d="M22 57v24M12 70h20M477 260h30m-15-15v30" stroke="#a59379" stroke-width="3"/>
+
+  <g transform="translate(288 142) rotate(-24)">
+    <path d="M-58 258-35 63h70l23 195z" fill="#272422"/>
+    <path d="M-36 248-28 64h47l16 184z" fill="url(#alloy)"/>
+    <path d="M-29 123h57v134h-57z" fill="url(#collar)"/>
+    <path d="M-30 125v122M8 125v126m13-120v108m19-119 17 121" stroke="#312a25" stroke-width="6"/>
+    <path d="M-45 146V84h90v62l-16 16h-59Z" fill="url(#alloy)" stroke="#292321" stroke-width="4"/>
+    <path d="M-38 128h22v31h-22zm50 0h24v31H12z" fill="#393232"/>
+    <path d="M-35 135h16m-16 8h16m-16 7h16m33-15h16m-16 8h16m-16 7h16" stroke="#dfd4bd" stroke-width="3"/>
+    <path d="M-64 102h128v19H-64z" fill="#2c2826"/>
+    <path d="M-67 104h134v6H-67z" fill="#e3daca"/>
+    <path d="M-80 90q76-21 160 0v9q-76 21-160 0z" fill="url(#alloy)" stroke="#302a28" stroke-width="3"/>
+    <use href="#brace"/><use href="#brace" transform="scale(-1 1)"/>
+    <use href="#parabola" fill="url(#alloy)" stroke="#322c2a" stroke-width="4"/>
+    <use href="#parabola" fill="url(#screen)" opacity=".7"/>
+    <path d="M-244 0c0 84 488 84 488 0v12c0 82-488 82-488 0z" fill="#302925"/>
+    <path d="M-246 10c0 83 492 83 492 0" stroke="#e7dcc2" stroke-width="4" stroke-dasharray="13 5 3 5"/>
+    <ellipse rx="246" ry="60" fill="#b4a78e" stroke="#282523" stroke-width="5"/>
+    <path d="M-244 0C-228-72 198-91 244 0 184-22-82-14-244 0Z" fill="#514941"/>
+    <path d="M-244 0Q-111-36 0 42L-169 43Q-242 30-244 0M240 5Q85 15 0 42L156 44Q232 31 240 5" fill="#897966"/>
+    <ellipse rx="243" ry="58" fill="url(#screen)" opacity=".7"/>
+    <g stroke="#f9ebcb" stroke-width="1.65">
+      <ellipse rx="242" ry="58"/><ellipse cy="5" rx="216" ry="52"/>
+      <ellipse cy="13" rx="181" ry="43"/><ellipse cy="20" rx="146" ry="34"/>
+      <ellipse cy="28" rx="102" ry="25"/><ellipse cy="35" rx="64" ry="16"/>
+    </g>
+    <use href="#ribs"/><use href="#ribs" transform="scale(-1 1)"/>
+    <ellipse cy="38" rx="45" ry="11" fill="#292723" stroke="#dfd4bd" stroke-width="4"/>
+    <path d="M-151-40-2-118 158-40M-193 36-4-118M194 36 2-118" stroke="#2b2725" stroke-width="4"/>
+    <path d="M-193 34-4-120M194 34 2-120" stroke="#eee4cd" stroke-width="1.5"/>
+    <path d="M-12 38-4-123h8l8 161z" fill="url(#alloy)" stroke="#312a26" stroke-width="3"/>
+    <path d="M-110 52-3-118M114 51 3-118" stroke="#2c2825" stroke-width="3"/>
+    <path d="M-9 13h18M-8-21H8M-6-52H6M-6-78H6" stroke="#25211e" stroke-width="5"/>
+    <path d="M-27-128q27-13 54 0v12l-13 10h-28l-13-10z" fill="url(#alloy)" stroke="#312a26" stroke-width="3"/>
+    <ellipse cy="-126" rx="37" ry="8" stroke="#302826" stroke-width="3" fill="#ede0bf"/>
+    <ellipse cy="-127" rx="24" ry="4" fill="#443932"/>
+    <path d="M0-127v-36" stroke="#392d25" stroke-width="3"/>
+  </g>
+</svg>

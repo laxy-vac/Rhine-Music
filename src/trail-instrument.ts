@@ -21,6 +21,8 @@ export type TrailFrame = {
   shift: number;
   slots: readonly TrailSlot[];
   total: number;
+  /** Back print is owned by the desk and sits behind all interactive geometry. */
+  plate?: THREE.Texture;
 };
 
 export interface TrailInstrument {

@@ -5,7 +5,7 @@ import { instrumentWindow, registerWindow, selectionTravel, trailView, trailView
 import { selectPreferenceFields } from '../desktop/app-storage.cjs';
 import { TrailArtwork, trailCover } from '../src/trail-artwork.ts';
 import { createObservatory } from '../src/trail-observatory.ts';
-import { Texture, TextureLoader, Vector3 } from 'three';
+import { Texture, Vector3 } from 'three';
 import { qualityMarkup, syncQualityUI } from '../src/quality-settings.ts';
 import { qualityPresets } from '../src/render-quality.ts';
 
@@ -153,15 +153,14 @@ test('an idle instrument retries once, cancels stale work and never starts paral
   pool.clear(); tick(); assert.equal(timers.size,0); assert.equal(images.length,5);
 });
 
-test('observatory uses the displayed pose, remains reversible and never owns record textures', t => {
-  const store=TextureLoader.prototype.load;
-  TextureLoader.prototype.load=()=>new Texture({width:2172,height:724});
-  t.after(()=>{TextureLoader.prototype.load=store;});
-  const instrument=createObservatory(()=>{});
+test('observatory uses the displayed pose, remains reversible and never owns records or the printed plate', () => {
+  const instrument=createObservatory();
   const stock=new Texture({width:240,height:400});
+  const plate=new Texture({width:900,height:418});
   let released=0;stock.addEventListener('dispose',()=>released++);
-  const renderer={render(scene,camera){camera.updateMatrixWorld();scene.updateMatrixWorld();}};
-  const frame={width:900,height:418,time:1,dt:1/120,night:false,shift:0,total:23,reduced:false,
+  plate.addEventListener('dispose',()=>released++);
+  const renderer={render(scene,camera){assert.equal(scene.background,plate);camera.updateMatrixWorld();scene.updateMatrixWorld();}};
+  const frame={plate,width:900,height:418,time:1,dt:1/120,night:false,shift:0,total:23,reduced:false,
     slots:instrumentWindow(Array.from({length:23},(_,i)=>`${i}`),9,true).map(s=>({...s,texture:stock}))};
   assert.equal(instrument.render(renderer,frame),false);
   assert.equal(instrument.pick(.5,.5),0);
@@ -172,14 +171,12 @@ test('observatory uses the displayed pose, remains reversible and never owns rec
   assert.equal(instrument.render(renderer,{...frame,width:440,night:true,shift:2,reduced:true}),false);
   assert.equal(instrument.pick(.5,.5),0);
   assert.equal(instrument.pick(1.1,.5),null);
-  instrument.dispose();assert.equal(released,0);stock.dispose();
+  instrument.dispose();assert.equal(released,0);stock.dispose();plate.dispose();assert.equal(released,2);
 });
 
 test('the graticule is behind the photographs and all resting mounts are separated in projection', t => {
-  const original = TextureLoader.prototype.load;
-  TextureLoader.prototype.load = () => new Texture({width:2172,height:1448});
-  const instrument = createObservatory(() => {});
-  t.after(() => {TextureLoader.prototype.load = original; instrument.dispose();});
+  const instrument = createObservatory();
+  t.after(() => instrument.dispose());
   const slots = instrumentWindow(Array.from({length:24},(_,i)=>String(i)), 0, true).map(s=>({...s, texture:null}));
   const renderer = { render(scene, camera) {
     scene.updateMatrixWorld(); camera.updateMatrixWorld();

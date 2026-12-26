@@ -1,14 +1,9 @@
 import * as THREE from "three";
 import type { TrailInstrument } from "./trail-instrument";
 
-const backgrounds = [
-  new URL("./assets/style/trail/receive-day.webp", import.meta.url).href,
-  new URL("./assets/style/trail/receive-night.webp", import.meta.url).href,
-];
-
 /** A fixed optical axis, not a carousel of planets. Equal-sized photographic
  * plates move along a rising path in depth. The reticle stays in the gate. */
-export function createObservatory(invalidate: () => void): TrailInstrument {
+export function createObservatory(): TrailInstrument {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(35, 1, .05, 100);
   const ray = new THREE.Raycaster();
@@ -53,31 +48,15 @@ export function createObservatory(invalidate: () => void): TrailInstrument {
     wires.push(line);
   }
   scene.add(graticule);
-  const platesArt: (THREE.Texture | undefined)[] = [];
-  const loader = new THREE.TextureLoader();
   let disposed = false;
-  let lastAspect = 0, lastArt: THREE.Texture | undefined;
+  let lastAspect = 0, lastNight: boolean | undefined;
   let activeKey: string | undefined;
   let travel = 0, arrival = 0;
 
   function field(night: boolean, aspect: number) {
-    const index = night ? 1 : 0;
-    const art = platesArt[index] ??= loader.load(backgrounds[index], () => {
-      if (disposed) return;
-      lastArt = undefined;
-      invalidate();
-    });
-    if (lastArt === art && lastAspect === aspect) return;
-    art.colorSpace = THREE.SRGBColorSpace;
-    // Keep the receiving dish and eclipse inside the composition. Taller
-    // apertures extend the quiet sky, rather than stretching either subject.
-    const width = Math.min(1, Math.max(.90, aspect / 2.1));
-    const height = Math.min(1, width * 1.5 / aspect);
-    art.repeat.set(width, height);
-    art.offset.set((1 - width) * .32, Math.max(0, .48 - height * .81));
-    scene.background = art.image ? art : new THREE.Color(night ? 0x181610 : 0xf6e5bf);
-    border.color.setHex(night ? 0xd2975f : 0x322b20);
-    mount.color.setHex(night ? 0x201f1d : 0xfff8df);
+    if (lastNight === night && lastAspect === aspect) return;
+    border.color.setHex(night ? 0xede4d1 : 0x322b20);
+    mount.color.setHex(night ? 0x14131a : 0xfffaeb);
     hair.color.setHex(night ? 0xe5b570 : 0x6c4023);
     reference.color.setHex(night ? 0xffdb99 : 0x372812);
     camera.aspect = aspect;
@@ -98,7 +77,7 @@ export function createObservatory(invalidate: () => void): TrailInstrument {
     positions.needsUpdate = true;
     rail.geometry.computeBoundingSphere();
     lastAspect = aspect;
-    lastArt = art;
+    lastNight = night;
   }
 
   function rise(u: number) { return u * (.42 - u * u * .66); }
@@ -107,6 +86,7 @@ export function createObservatory(invalidate: () => void): TrailInstrument {
   return {
     render(renderer, frame) {
       const aspect = frame.width / frame.height;
+      scene.background = frame.plate ?? null;
       field(frame.night, aspect);
       const current = frame.slots.find(slot => slot.offset === 0);
       if (!activeKey || (!frame.shift && activeKey !== current?.key) || frame.reduced) {
@@ -124,6 +104,9 @@ export function createObservatory(invalidate: () => void): TrailInstrument {
       const focalSpan = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * .5));
       const pitch = THREE.MathUtils.clamp(.465 / aspect, .132, .228);
       const outerPitch = (.47 - pitch) / (1 - Math.exp(-.57 * 3));
+      // In a panoramic aperture the old recession left very small targets at
+      // the two ends. Bring the outer mounts forward without moving the gate.
+      const depthFalloff = .36 + .43 * THREE.MathUtils.smoothstep(aspect, 1.8, 3.1);
       // A single shutter movement moves the reference plate, its frame and
       // hit surface together. At the ends of finite shelves no clones appear.
       let used = 0;
@@ -135,7 +118,7 @@ export function createObservatory(invalidate: () => void): TrailInstrument {
         if (k >= 5) continue;
         const u = Math.sign(d) * (k <= 1 ? pitch * k : k > 4 ? .47 + (k - 4) * .055
           : pitch + outerPitch * (1 - Math.exp(-.57 * (k - 1))));
-        const z = base * (1 + 1.7 * k * k / (1 + k * .36));
+        const z = base * (1 + 1.7 * k * k / (1 + k * depthFalloff));
         const { group, image, frame: holder } = fronts[used++];
         group.visible = true;
         holder.userData.offset = slot.offset;
@@ -166,7 +149,7 @@ export function createObservatory(invalidate: () => void): TrailInstrument {
       disposed = true;
       for (const plate of fronts) plate.image.material.dispose();
       for (const line of wires) line.geometry.dispose();
-      for (const art of platesArt) art?.dispose();
+      scene.background = null;
       for (const resource of [disk, edge, paper, blank, mount, border, hair, reference]) resource.dispose();
       scene.clear();
     },

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 64">
+  <!-- One common thrust line cuts the R leg and the P stem. -->
+  <path fill="#272326" d="M0 0h80v64H0z"/>
+  <path fill="#b64028" d="M52 0h28v64H23.5Z"/>
+  <path fill="#f4eedb" fill-rule="evenodd" d="M8 15h16c8 0 13 4.5 13 12 0 5.8-2.8 9.3-8.2 11.2L40 51H29L18 37v14H8Zm10 8v8h6a4 4 0 0 0 0-8Zm26-8h15c9 0 14 5 14 13s-5.8 13-14 13h-5v10H44Zm10 8v10h5a5 5 0 0 0 0-10Z"/>
+  <path fill="#272326" d="M0 57 71 1 27 40Zm8-3L76 7 37 41Z"/>
+  <path fill="#eca93b" d="M2 60 69 5 36 36Z"/>
+  <path fill="#87c0af" d="m0 60 46-27L0 64Z"/>
+  <path fill="#f4eedb" d="m67 4 1 4 5 1-5 1-1 4-1-4-5-1 5-1ZM59 55h3v3h-3zm5 0h3v3h-3zm5 0h3v3h-3z"/>
+</svg>

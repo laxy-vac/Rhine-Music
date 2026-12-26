@@ -13,6 +13,7 @@ export function archiveReelFrame(root: HTMLElement) {
 
 function createFrame() {
   const pending = new Set<Read>();
+  const beforeReads = new Map<Read, () => void>();
   let frame = 0;
   const flush = () => {
     if (!frame) return;
@@ -20,16 +21,24 @@ function createFrame() {
     frame = 0;
     const batch = [...pending];
     pending.clear();
+    // Wrapped labels need to expose their single-line measurement spans.
+    // Stage them together, outside resize delivery and before *any* box read.
+    if (beforeReads.size) {
+      for (const stage of beforeReads.values()) stage();
+      beforeReads.clear();
+    }
     const commits = batch.map(read => read());
     TitleTrack.commit(commits);
   };
   return {
     flush,
-    schedule(read: Read) {
+    schedule(read: Read, stage?: () => void) {
+      if (stage) beforeReads.set(read, stage);
       pending.add(read);
       if (!frame) frame = requestAnimationFrame(flush);
     },
     remove(read: Read) {
+      beforeReads.delete(read);
       pending.delete(read);
       if (!pending.size && frame) {
         cancelAnimationFrame(frame);

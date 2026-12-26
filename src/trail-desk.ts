@@ -12,6 +12,7 @@ import { uiLanguage } from "./i18n";
 type Mode = TrailView | "detail";
 type Options = {
   settings(): CaseSettings;
+  refreshScale(): void;
   quality(): RenderQuality;
   reduced(): boolean;
   enabled(): boolean;
@@ -25,7 +26,10 @@ type Options = {
 const printNumber = (n: number) => String(n).padStart(3, "0");
 const t = (zh: string, en: string) => uiLanguage() === "en" ? en : zh;
 const headings: Record<Mode, string> = {
-  index: "CATALOGUE", vault: "FILM TRANSPORT", observatory: "RECEIVING STATION", fusion: "ARCHIVE READER", detail: "INSPECTION",
+  index: "CATALOGUE", vault: "FILM TRANSPORT", observatory: "OBSERVATORY", fusion: "ARCHIVE READER", detail: "INSPECTION",
+};
+const headingLabels: Record<Mode, string> = {
+  index: "档案索引", vault: "机械片库", observatory: "观测站", fusion: "档案检阅", detail: "档案查阅",
 };
 const isRegister = (mode: Mode) => mode === "index" || mode === "fusion";
 
@@ -84,9 +88,7 @@ export class TrailDesk {
     this.desk.className = "trail-desk";
     this.desk.setAttribute("aria-label", t("音乐档案检阅台", "Music archive reader"));
     this.desk.innerHTML = `
-      <div class="trail-heading">
-        <strong></strong><i></i><span></span><b></b>
-      </div>
+      <div class="trail-heading"><strong></strong><em></em><i aria-hidden="true"></i><span></span></div>
       <div class="trail-bay">
         <div class="trail-register">
           <div class="trail-records" role="group" aria-label="${t("当前分类索引", "Category index")}"></div>
@@ -96,7 +98,11 @@ export class TrailDesk {
           </div>
         </div>
         <button type="button" class="trail-port">
-          <span class="trail-print"><img alt="" decoding="async" hidden><b aria-hidden="true"></b></span>
+          <span class="trail-print" aria-hidden="true">
+            <span class="trail-print-name">INDEX</span>
+            <span class="trail-cut"></span><span class="trail-lacquer"></span>
+            <span class="trail-sleeve"><img alt="" decoding="async" hidden><b></b></span>
+          </span>
           <span class="trail-registration" aria-hidden="true"></span>
         </button>
       </div>
@@ -293,9 +299,12 @@ export class TrailDesk {
     const total = group.entryKeys.length;
     this.desk.dataset.mode = mode;
     this.current(".trail-register").hidden = !isRegister(mode);
-    this.current(".trail-heading strong").textContent = headings[mode];
+    if (changedMode || !this.current(".trail-heading strong").textContent) {
+      this.current(".trail-heading strong").textContent = headings[mode];
+      this.current(".trail-heading em").textContent = t(headingLabels[mode], "");
+      this.current(".trail-print-name").textContent = mode === "index" ? "INDEX" : "PRINT";
+    }
     this.current(".trail-heading span").textContent = group.name;
-    this.current(".trail-heading b").textContent = `${show === "albums" ? "ALB" : "TRK"} ${printNumber(cursor + 1)} / ${printNumber(total)}`;
     this.current(".trail-print b").textContent = printNumber(cursor + 1);
     this.port.setAttribute("aria-label", mode === "detail" ? t("拖动旋转，双击回正", "Drag to rotate, double-click to center") :
       `${selected?.record.title ?? ""} · ${t("双击打开专辑", "Double-click to open album")}`);
@@ -355,12 +364,13 @@ export class TrailDesk {
     const { stage, host, controls, panel, navigation, desk, port } = this;
     const width = host.clientWidth, height = host.clientHeight;
     if (!width || !height) return;
+    this.options.refreshScale();
     // Use layout positions, never animated transforms or viewport pixels. The
     // stage may be letterboxed, and the system's DPI is not the renderer DPR.
     const gap = Math.max(9, Math.min(22, width * .012));
     const detail = this.mode === "detail";
     const stacked = panel.offsetLeft <= width * .3;
-    const left = controls.offsetLeft || Math.min(42, width * .032);
+    const left = controls.offsetLeft || stage.querySelector<HTMLElement>(".music-back")!.offsetLeft || Math.min(48, width * .025);
     const top = detail ? Math.max(90, stage.querySelector<HTMLElement>(".music-header")!.offsetHeight + 32,
       stage.querySelector<HTMLElement>(".music-back")!.offsetTop + 46) : controls.offsetTop + controls.offsetHeight + gap;
     const right = stacked ? width - left : panel.offsetLeft - gap;

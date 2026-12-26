@@ -6,6 +6,7 @@ import { createTrailInspector } from "./trail-inspector";
 import { createTrailVault } from "./trail-vault";
 import { createObservatory } from "./trail-observatory";
 import { TrailProjector, type Aperture } from "./trail-projector";
+import { TrailPress } from "./trail-press";
 import { TrailArtwork, trailCover } from "./trail-artwork";
 import { getMusicEntryByKey } from "./music-catalog";
 import { instrumentWindow, type TrailView } from "./trail-layout";
@@ -25,6 +26,7 @@ export class TrailHardware {
   private readonly scene: ArchiveScene;
   private readonly options: InstrumentOptions;
   private readonly projector: TrailProjector;
+  private readonly press: TrailPress;
   private readonly art: TrailArtwork;
   private readonly unregister: () => void;
   private instrument?: TrailInstrument;
@@ -40,6 +42,7 @@ export class TrailHardware {
     this.scene = scene;
     this.options = options;
     this.projector = new TrailProjector(scene.instrumentSamples);
+    this.press = new TrailPress(options.invalidate);
     this.art = new TrailArtwork(options.invalidate, textureFiltering(scene.renderer.capabilities.getMaxAnisotropy()));
     this.unregister = registerRenderCacheClear(() => { this.art.clear(); options.invalidate(); });
   }
@@ -50,7 +53,7 @@ export class TrailHardware {
       this.inspector = undefined;
       this.mode = mode;
       this.instrument = mode === "detail" ? this.inspector = createTrailInspector(this.options)
-        : mode === "observatory" ? createObservatory(this.options.invalidate) : createTrailVault();
+        : mode === "observatory" ? createObservatory() : createTrailVault();
       this.lastTime = this.travel = 0;
       this.submitted = [];
     } else this.travel += shift;
@@ -75,6 +78,8 @@ export class TrailHardware {
         fusion: this.mode === "fusion", time: ms / 1000,
         dt: this.lastTime ? Math.min(.05, (ms - this.lastTime) / 1000) : 0,
         slots, total: this.total, shift: this.travel,
+        plate: this.press.get(this.mode!, Math.max(1, Math.round(rect.w * resolution.width)),
+          Math.max(1, Math.round(rect.h * resolution.height)), night),
       }, rect, resolution, quality, !!this.inspector);
       this.lastTime = ms;
       this.submitted = slots;
@@ -96,6 +101,7 @@ export class TrailHardware {
     this.unregister();
     this.instrument?.dispose();
     this.art.clear();
+    this.press.dispose();
     this.projector.dispose();
   }
 }

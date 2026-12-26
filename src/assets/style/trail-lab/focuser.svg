@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600" fill="none">
+  <title>Reflector and feed assembly · exploded section</title>
+  <defs>
+    <pattern id="dots" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
+      <circle cx="2.5" cy="2.5" r="1.3" fill="#231b19"/>
+    </pattern>
+    <pattern id="cut" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <path stroke="#211b19" stroke-width="1.3" d="M2 0V4"/>
+    </pattern>
+    <linearGradient id="sleeve">
+      <stop stop-color="#241c18"/><stop offset=".1" stop-color="#735444"/>
+      <stop offset=".16" stop-color="#735444"/><stop offset=".16" stop-color="#efdfb9"/>
+      <stop offset=".25" stop-color="#fff8de"/><stop offset=".47" stop-color="#ccb892"/>
+      <stop offset=".48" stop-color="#9b795e"/><stop offset=".72" stop-color="#453029"/>
+      <stop offset=".72" stop-color="#201917"/><stop offset=".94" stop-color="#201917"/>
+      <stop offset=".95" stop-color="#81634e"/><stop offset="1" stop-color="#2d211e"/>
+    </linearGradient>
+    <linearGradient id="foil" x1="0" y1=".8" x2="1" y2=".3">
+      <stop stop-color="#49352d"/><stop offset=".26" stop-color="#cdb58c"/>
+      <stop offset=".34" stop-color="#f9edcd"/><stop offset=".5" stop-color="#eee0b6"/>
+      <stop offset=".67" stop-color="#ab8765"/><stop offset="1" stop-color="#4d382e"/>
+    </linearGradient>
+    <radialGradient id="cone" gradientTransform="translate(.16 .45) scale(.72 .32)">
+      <stop stop-color="#fff9dd"/><stop offset="1" stop-color="#97755b"/>
+    </radialGradient>
+    <g id="rib" stroke="#241d19" stroke-width="1.8" stroke-linejoin="round">
+      <path d="M-43 -7V5C-36 15 36 15 43 5V-7" fill="url(#sleeve)"/>
+      <ellipse cy="-7" rx="43" ry="9" fill="#d0b38a"/>
+      <ellipse cy="-7" rx="36" ry="6" fill="#251b19"/>
+      <path d="M-41 -2Q-32 3 -13 4" stroke="#f3e7c9"/>
+      <path d="M-39 4Q-18 15 36 7"/>
+    </g>
+    <g id="port">
+      <path d="M-8 -4H8V5H-8Z" fill="#1f1816"/>
+      <path d="M-8 -4V5H8" stroke="#f3ebd1" stroke-width="1.5"/>
+    </g>
+    <g id="vents">
+      <use href="#port" x="18"/><use href="#port" x="42" y="-1"/>
+      <use href="#port" x="66" y="-3"/><use href="#port" x="90" y="-6"/>
+      <use href="#port" transform="translate(112 -10) skewY(-12) scale(.85 1)"/>
+      <use href="#port" transform="translate(132 -15) skewY(-16) scale(.72 1)"/>
+      <use href="#port" transform="translate(148 -21) skewY(-23) scale(.55 1)"/>
+    </g>
+    <g id="truss" stroke="#231918" stroke-linejoin="round">
+      <path d="M8 -10L147 -45L158 -37L76 -14L10 -6Z" fill="#d3bc90" stroke-width="2"/>
+      <path d="M27 -14L46 -9L70 -25L86 -17L115 -36L127 -28L147 -45" stroke-width="3"/>
+    </g>
+    <g id="mesh" stroke="#503931" stroke-width="1.15">
+      <path d="M0 0L46 -55M0 0L92 -50M0 0L136 -39M0 0L172 -23M0 0L190 0M0 0L172 23M0 0L136 39M0 0L92 50M0 0L46 55"/>
+      <path d="M22 -33Q114 -18 83 27M43 -44Q149 -16 113 32M82 -50Q162 -28 145 34M80 48Q169 21 145 -34"/>
+    </g>
+    <g id="sling" stroke="#241c18" stroke-linejoin="round">
+      <path d="M0 -7L10 -14L19 -10V16L10 22L0 14Z" fill="url(#sleeve)" stroke-width="2"/>
+      <path d="M4 -5L14 -10M4 0L14 -5M4 5L14 0M4 10L14 5" stroke-width="1.5"/>
+    </g>
+    <g id="register" stroke="#211a18" stroke-width="1.7">
+      <path d="M0 -11V11M-11 0H11"/><circle r="6"/>
+    </g>
+  </defs>
+
+  <!-- Two overprinted fields. The diagonal is the same 24° cut as the case. -->
+  <circle cx="303" cy="192" r="178" fill="url(#dots)" opacity=".44"/>
+  <circle cx="303" cy="192" r="184" stroke="#392420"/>
+  <g transform="rotate(-24 200 300)">
+    <path d="M-150 201H550V396H-150Z" fill="#211c1d"/>
+    <path d="M-150 193H550M-150 399H550" stroke="#211c1d" stroke-width="3"/>
+    <path d="M-150 219H550M-150 378H550" stroke="#efcf9f" opacity=".5"/>
+    <path d="M-150 214H550M-150 382H550" stroke="#efcf9f" stroke-dasharray="3 7" opacity=".54"/>
+    <path d="M-150 423H550V470H-150Z" fill="url(#cut)" opacity=".42"/>
+  </g>
+  <path d="M0 599V545L400 367V600Z" fill="#261f20"/>
+  <path d="M0 541L400 363" stroke="#f8e7c4" stroke-width="3"/>
+  <path d="M0 553L400 375" stroke="#d6a75f" stroke-width="2"/>
+  <g stroke="#30221f" stroke-width="1.2">
+    <path d="M-9 67H213M-9 48H100L125 67M303 46H366V217M358 46H393M40 15V157M32 25H96M168 0V175"/>
+    <path d="M15 171L94 515M150 16L270 514M239 23L276 182M309 53L347 213" stroke-dasharray="6 4 1 4"/>
+    <use href="#register" x="40" y="67"/><use href="#register" x="366" y="46"/>
+    <circle cx="100" cy="48" r="3.5" fill="#271c1a"/>
+  </g>
+
+  <!-- Separate axial sections; the exposed rods project into the lower crown. -->
+  <g transform="translate(202 283) rotate(-13)">
+    <g stroke="#f3dfba" stroke-width="1.2">
+      <path d="M0 -300V396M-116 -59V137M116 -59V137M-48 -74V338M48 -74V338" stroke-dasharray="9 4 1 4"/>
+      <path d="M-140 -55V125M140 -55V125M-147 115H152" opacity=".56"/>
+    </g>
+    <g stroke="#261d1a" stroke-width="2.4">
+      <path d="M-38 128H38V357H-38Z" fill="url(#sleeve)"/>
+      <path d="M-31 171V342M-17 177V342M-10 152V330M18 129V355M26 153V367"/>
+      <path d="M-62 123L-52 336H-40L-48 120Z" fill="url(#foil)"/>
+      <path d="M49 119V356H57L64 116Z" fill="url(#sleeve)"/>
+      <use href="#rib" y="316"/><use href="#rib" y="294"/><use href="#rib" y="272"/>
+      <use href="#rib" y="250"/><use href="#rib" y="228"/><use href="#rib" y="206"/>
+      <use href="#rib" y="184"/><use href="#rib" y="162"/>
+      <path d="M-44 149H-33V377H-44ZM15 129H28V362H15Z" fill="url(#sleeve)"/>
+      <path d="M-22 176L-15 178V333L-22 331Z" fill="#f4e5bd"/>
+      <path d="M-26 151H-17V183H-26ZM-26 247H-17V273H-26Z" fill="#c5683d"/>
+      <path d="M28 90C28 205 85 158 85 247S45 267 42 371M-57 78C-60 180 -111 164 -102 241S-55 290 -62 373" stroke="#1d1717" stroke-width="9"/>
+      <path d="M28 90C28 205 85 158 85 247S45 267 42 371M-57 78C-60 180 -111 164 -102 241S-55 290 -62 373" stroke="#d7be90" stroke-width="2.5"/>
+      <path d="M34 125C30 217 73 175 73 246S26 283 36 377M-42 83C-40 213 -92 166 -92 241S-53 261 -48 366" stroke="#85baa8" stroke-width="3"/>
+      <path d="M-56 139L-133 82H134L58 139Z" fill="url(#sleeve)"/>
+      <path d="M-110 92L-44 148L-6 106L49 152L105 98M-88 108L-52 106L-47 131M45 138L50 108H94" stroke="#1f1a18" stroke-width="7"/>
+      <path d="M-110 89L-44 145L-6 103L49 149L105 95" stroke="#e7d0a7" stroke-width="1.8"/>
+      <ellipse cy="141" rx="64" ry="12" fill="url(#foil)"/>
+      <ellipse cy="141" rx="39" ry="7" fill="#201914"/>
+      <use href="#sling" x="-46" y="156"/><use href="#sling" x="31" y="150"/>
+    </g>
+
+    <!-- Lower bearing housing, deep section with a pierced service rail. -->
+    <g stroke="#211917" stroke-width="2" stroke-linejoin="round">
+      <path d="M-166 50V73A166 46 0 0 0 166 73V50" fill="url(#sleeve)"/>
+      <path d="M-166 53A166 45 0 0 0 166 53M-166 67A166 46 0 0 0 166 67" stroke="#f5ecd0" stroke-width="1.7"/>
+      <use href="#vents" y="106"/><use href="#vents" transform="translate(0 106) scale(-1 1)"/>
+      <ellipse cy="50" rx="166" ry="46" fill="url(#foil)" stroke-width="2.7"/>
+      <ellipse cy="50" rx="159" ry="43" stroke="#fff3cb" stroke-width="2.4"/>
+      <ellipse cy="50" rx="151" ry="39" fill="#30201b"/>
+      <ellipse cy="59" rx="143" ry="30" fill="#8b694d"/>
+      <ellipse cy="59" rx="136" ry="27" fill="url(#cut)"/>
+      <ellipse cy="56" rx="117" ry="25" fill="#211b19" stroke="#ecd9b4"/>
+      <path d="M-142 42L-60 65L130 37L152 52L60 77L-98 35Z" fill="url(#sleeve)"/>
+      <path d="M-66 38V61C-61 80 54 84 66 61V38Z" fill="url(#sleeve)"/>
+      <ellipse cy="38" rx="66" ry="20" fill="#e7cfaa"/>
+      <ellipse cy="38" rx="47" ry="13" fill="#1c1916"/>
+      <path d="M-60 49Q0 71 59 50M-59 61Q-28 75 -7 73" stroke="#f3e6ca"/>
+      <path d="M-145 29V-10H-138V27ZM137 32V-14H143V36ZM-93 74V14H-86V75ZM89 76V11H97V74Z" fill="url(#sleeve)"/>
+      <path d="M-149 -10H-134M134 -14H146M-98 14H-81M86 11H100" stroke="#efe5c3" stroke-width="4"/>
+      <path d="M-169 64A169 45 0 0 0 169 64" stroke-width="5"/>
+      <path d="M-168 63A168 45 0 0 0 168 63" stroke="#e2ccab" stroke-width="1.6"/>
+    </g>
+
+    <g stroke="#241b17" stroke-width="2">
+      <path d="M-33 -96H33V-7C33 5 -33 5 -33 -7Z" fill="url(#sleeve)"/>
+      <use href="#rib" y="-4"/>
+      <ellipse cy="-41" rx="142" ry="43" fill="none" stroke="#d1b792" stroke-width="3"/>
+      <path d="M-134 -30L-121 16L-57 -10L-32 25L9 -4L47 22L90 -15L121 11L139 -29" stroke="#f6e4c4" stroke-width="2.8"/>
+      <path d="M-154 -42V-22A154 44 0 0 0 154 -22V-42Z" fill="url(#sleeve)"/>
+      <ellipse cy="-42" rx="154" ry="44" fill="url(#foil)"/>
+      <ellipse cy="-42" rx="145" ry="40" fill="#271d19"/>
+      <ellipse cy="-37" rx="140" ry="34" fill="#714832"/>
+      <ellipse cy="-37" rx="110" ry="28" fill="url(#dots)"/>
+      <path d="M-149 -33A149 43 0 0 0 149 -33" stroke="#eedcb7" stroke-width="3"/>
+      <path d="M-150 -25A150 43 0 0 0 150 -25" stroke="#201613" stroke-dasharray="3 6" stroke-width="5"/>
+      <use href="#truss" transform="translate(0 -8)"/><use href="#truss" transform="translate(0 -8) scale(-1 1)"/>
+    </g>
+
+    <!-- Reflector: etched diamond mesh in front of a half-cut parabolic shell. -->
+    <g transform="translate(0 -110)" stroke="#201917" stroke-linejoin="round">
+      <path d="M-191 0C-118 79 -63 89 0 89C79 89 135 68 191 0Z" fill="url(#sleeve)" stroke-width="3"/>
+      <path d="M-189 5Q-1 154 188 5M-170 10Q-65 82 20 84M-180 20Q-148 58 -65 73" stroke="#f4e3bd" stroke-width="2"/>
+      <path d="M-181 19Q-50 125 82 71" stroke-width="3"/>
+      <ellipse rx="191" ry="57" fill="url(#foil)" stroke-width="3"/>
+      <ellipse rx="185" ry="53" fill="#30221e"/>
+      <path d="M-185 0Q-143 40 0 52Q147 43 185 0Q134 16 0 14Q-124 18 -185 0" fill="#f7e9c8"/>
+      <path d="M-181 6C-155 -59 147 -65 181 -6C157 55 -130 72 -181 6Z" fill="url(#cone)"/>
+      <ellipse rx="176" ry="49" fill="url(#dots)" stroke-width="1"/>
+      <ellipse rx="146" ry="40" stroke-width="1.7"/>
+      <ellipse rx="102" ry="28" stroke-width="1.2"/>
+      <ellipse rx="68" ry="18" stroke-width="1.2"/>
+      <use href="#mesh"/><use href="#mesh" transform="scale(-1 1)"/>
+      <path d="M-185 0Q0 86 185 0M-181 3Q0 103 179 3M-126 -42Q0 45 129 -42M-56 -52Q0 38 52 -52" stroke="#3e2d25" stroke-width="2"/>
+      <path d="M0 -4L169 -27Q206 -1 151 35Z" fill="#251c19"/>
+      <path d="M0 -4L152 34L114 55Z" fill="#f2e0bc" stroke-width="2"/>
+      <path d="M0 -4L152 34L114 55Z" fill="url(#cut)" stroke-width="2"/>
+      <path d="M-191 0A191 57 0 0 0 191 0" stroke-width="5"/>
+      <path d="M-185 3A185 53 0 0 0 185 3" stroke="#f2e4bd" stroke-width="2.8"/>
+      <path d="M-170 21Q-96 65 0 61M76 55Q114 51 158 34" stroke-width="3" stroke-dasharray="3 5"/>
+      <path d="M-176 16L0 -74L159 30M-52 53L0 -74L123 -40M-98 -43L0 -74L24 51" stroke-width="2.6"/>
+      <path d="M-175 14L0 -76L159 28M-53 52L0 -77" stroke="#f3e6c8" stroke-width="1.3"/>
+      <path d="M-26 3L-11 -24H11L26 3Q8 10 -26 3Z" fill="url(#sleeve)" stroke-width="2"/>
+      <path d="M-6 -92H6V-22H-6Z" fill="url(#sleeve)" stroke-width="2"/>
+      <path d="M-12 -92H12L9 -72H-9Z" fill="#26201d"/>
+      <ellipse cy="-91" rx="18" ry="5" fill="#ecdbb3" stroke-width="2"/>
+      <path d="M-12 -69H12M-8 -65H8M-10 -30H10" stroke-width="3"/>
+    </g>
+    <path d="M-61 -240V-204M61 -240V-204M0 -299V-201" stroke="#281b18" stroke-dasharray="5 4"/>
+    <path d="M-72 -235C-55 -263 48 -268 72 -235Q18 -215 -72 -235Z" fill="url(#sleeve)" stroke="#251c19" stroke-width="2.4"/>
+    <ellipse cy="-234" rx="72" ry="8" fill="#221d1a" stroke="#2a1d18" stroke-width="1.8"/>
+    <ellipse cy="-232" rx="52" ry="4" fill="#b88858"/>
+    <path d="M-70 -236Q0 -224 70 -236M-56 -245Q-44 -253 0 -255" stroke="#f3e5c5" stroke-width="2.2"/>
+  </g>
+  <g stroke="#f7e7c2" stroke-width="1.35">
+    <path d="M0 352H57L122 314M111 314H158M261 404L344 325H400M386 313V337M-10 576H212L249 539"/>
+    <circle cx="122" cy="314" r="4" fill="#f7e7c2"/><circle cx="261" cy="404" r="4"/>
+    <path d="M340 536H382V577H340ZM353 524V589M370 524V589M328 548H394M328 565H394" opacity=".8"/>
+    <path d="M16 464H31V475H16ZM39 464H54V475H39Z"/>
+  </g>
+</svg>

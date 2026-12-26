@@ -6,9 +6,10 @@ import { createTrailVault } from '../src/trail-vault.ts';
 // Inspect the actual Three scene submitted to the stage, not a second layout
 // model. Only the canvas and WebGL submission are stubbed in this Node test.
 function fixture(t) {
-  const labels = [];
+  const labels = [], inks = [], fonts = [];
   const canvas = { getContext: () => ({
-    fillRect() {}, fillText(text) { labels.push(text); },
+    fillRect(...bounds) { inks.push([this.fillStyle, ...bounds]); },
+    fillText(text) { labels.push(text); fonts.push(this.font); },
     measureText(text) { return { width: text.length * 115 }; },
   }) };
   const original = globalThis.document;
@@ -43,7 +44,7 @@ function fixture(t) {
     const p = new THREE.Vector3(u, v, 0).applyMatrix4(mesh.matrixWorld).project(view.camera);
     return machine.pick((p.x + 1) / 2, (1 - p.y) / 2);
   };
-  return { frame, view, machine, labels, covers, positives, hit };
+  return { frame, view, machine, labels, inks, fonts, covers, positives, hit };
 }
 
 test('real film gates stay framed and unobscured in vault, fusion and narrow crops', t => {
@@ -55,12 +56,14 @@ test('real film gates stay framed and unobscured in vault, fusion and narrow cro
   ]) {
     assert.equal(frame(8, { width, height, fusion }), false);
     assert.equal(positives().length, count);
+    assert.equal(view.scene.background, null);
+    assert.equal(machine.pick(.5, .5), 0, 'the viewport centre must still open the current item');
     const hero = view.scene.getObjectByName('Enlargement');
     assert.equal(hero.material.map, covers[7]);
     assert.equal(labels.at(-1), '08');
     const surfaces = [];
     let draws = 0;
-    const v = new THREE.Vector3();
+    const v = new THREE.Vector3(), silhouette = new THREE.Box2();
     view.scene.traverseVisible(mesh => {
       if (!mesh.isMesh) return;
       draws += Array.isArray(mesh.material) ? mesh.geometry.groups.length : 1;
@@ -69,12 +72,19 @@ test('real film gates stay framed and unobscured in vault, fusion and narrow cro
       const positions = mesh.geometry.attributes.position;
       for (let i = 0; i < positions.count; i++) {
         v.fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld).project(view.camera);
+        silhouette.expandByPoint(v);
         if (!(Math.abs(v.x) < 1 && Math.abs(v.y) < 1 && Math.abs(v.z) < 1)) {
           assert.fail(`${width}x${height} clipped ${mesh.name} at ${v.toArray()}`);
         }
       }
     });
     assert.ok(draws <= 16, `expected batched geometry, got ${draws} draws`);
+    if (width >= 480) {
+      const proportion = silhouette.getSize(new THREE.Vector2()).y / 2;
+      const centre = .5 + silhouette.getCenter(new THREE.Vector2()).x / 2;
+      assert.ok(proportion >= .78 && proportion <= .81, `printed field reserved: ${proportion}`);
+      assert.ok(Math.abs(centre - .54) < .005, `asymmetric framing: ${centre}`);
+    }
     const ray = new THREE.Raycaster();
     for (const mesh of [hero, ...positives()]) {
       const offset = mesh.userData.offset;
@@ -98,6 +108,35 @@ test('real film gates stay framed and unobscured in vault, fusion and narrow cro
     assert.equal(machine.pick(0.01, 0.99), null);
     assert.equal(machine.pick(1.01, 0.42), null);
   }
+});
+
+test('borrowed press plate, adjacent ink register and display stencil survive theme and format changes', t => {
+  const { frame, view, machine, labels, inks, fonts } = fixture(t);
+  const plate = new THREE.Texture();
+  let released = false;
+  plate.addEventListener('dispose', () => { released = true; });
+  frame(7, { plate, total: 103 });
+  assert.equal(view.scene.background, plate);
+  assert.equal(labels.at(-1), '007');
+  assert.match(fonts.at(-1), /Pioneer Display/);
+  const stripe = inks.slice(-3);
+  assert.deepEqual(stripe.map(row => row[0]), ['#9a2d28', '#eca93b', '#87c0af']);
+  for (let i = 1; i < stripe.length; i++) {
+    assert.equal(stripe[i][1], stripe[i - 1][1] + stripe[i - 1][3]);
+    assert.equal(stripe[i][2], stripe[i - 1][2]);
+    assert.equal(stripe[i][4], stripe[i - 1][4]);
+  }
+  const draws = inks.length;
+  frame(7, { plate, total: 103 });
+  assert.equal(inks.length, draws, 'idle counter does not repaint');
+  frame(7, { total: 103, night: true, fusion: true });
+  assert.equal(view.scene.background, null);
+  assert.notEqual(inks[0][0], inks[draws][0]);
+  frame(7, { plate, width: 472, height: 316, fusion: true });
+  assert.equal(machine.pick(.5, .5), 0);
+  machine.dispose();
+  assert.equal(view.scene.background, null);
+  assert.equal(released, false);
 });
 
 test('contact settings switch the reader footprint without rebuilding the machine', t => {

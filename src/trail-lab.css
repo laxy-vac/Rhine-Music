@@ -1,0 +1,1173 @@
+/* Lone Trail • three plates on one bench. The section numbers, channels,
+   response nodes, cursor and analyzer all belong to the original controls. */
+html[data-theme="lonetrail"][data-mode="light"] #music-eq-page {
+  --lab-scope: #e5ecda;
+  --lab-scale: #788c80;
+  --lab-hair: #bbcbb9;
+  --lab-letter: #29372e;
+  --lab-trace: #9a2d28;
+  --lab-rack: #dedbc8;
+  --lab-recess: #f7f2e1;
+  --lab-lug: #756c5a;
+  --lab-paddle: #292524;
+  --lab-cap: #625c54;
+  --lab-knife: #fff5db;
+  --lab-jacket: #e39356;
+}
+html[data-theme="lonetrail"][data-mode="dark"] #music-eq-page {
+  --lab-scope: #112322;
+  --lab-scale: #59726a;
+  --lab-hair: #314740;
+  --lab-letter: #d9ebd7;
+  --lab-trace: #f5bb62;
+  --lab-rack: #34302d;
+  --lab-recess: #161515;
+  --lab-lug: #bfb298;
+  --lab-paddle: #c4b89e;
+  --lab-cap: #f9efd7;
+  --lab-knife: #171516;
+  --lab-jacket: #df8248;
+}
+
+html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) #stage.music-app[data-design="rhine"] #music-eq-page.music-audio-lab {
+  --lab-spine: clamp(204px, min(22%, 39vh), 640px);
+  --lab-seam: clamp(10px, 1.1vw, 22px);
+  --lab-edge: color-mix(in srgb, var(--lt-ink) 42%, var(--lt-surface));
+  --lab-retainer: inset 0 1px 3px #100b0924, 0 1px var(--lt-glint);
+  --lab-reflector: url("./assets/style/trail-lab/focuser.svg");
+  --lab-shutter: url("./assets/style/trail-lab/aperture.svg");
+  --lab-stud: url("./assets/style/trail-lab/stud.svg");
+  --future-eq-panel: var(--lt-surface);
+  --future-eq-glass: var(--lt-surface);
+  --future-eq-edge: var(--lt-line);
+  --future-eq-accent: var(--lt-mark);
+  --future-eq-instrument: var(--lt-ink);
+  --future-eq-label: var(--lt-sub);
+  container: lab-sheet / size;
+  grid-template-columns: var(--lab-spine) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--lt-ink);
+  background: var(--lt-surface);
+  box-shadow: none;
+  font-variant-numeric: tabular-nums;
+  &::before, &::after { content: none; }
+  &[data-lab-tab="details"] { --lab-jacket: var(--lt-mineral); }
+  &[data-lab-tab="spectrum"] { --lab-jacket: var(--lt-foil); }
+
+  /* The heading is an unlabelled wrapper. The h1 and native tablist remain
+     intact; the former occupies the cover and the latter the index rail. */
+  > .audio-lab-heading { display: contents; }
+  .audio-lab-heading > div {
+    grid-area: 1 / 1;
+    position: relative;
+    isolation: isolate;
+    container: lab-cover / size;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    overflow: hidden;
+    min-width: 0;
+    min-height: 0;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    padding: 0;
+    color: var(--lt-stock);
+    background: var(--lab-jacket);
+    &::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0;
+      background: var(--lt-paper);
+      opacity: .15;
+      mix-blend-mode: multiply;
+      pointer-events: none;
+    }
+    small { display: none; }
+    h1 {
+      position: relative;
+      margin: 0 5%;
+      color: inherit;
+      font: 900 min(17.7cqw, 64cqh)/1 var(--lt-poster);
+      letter-spacing: 0;
+      white-space: nowrap;
+    }
+    h1:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  }
+  .audio-lab-tabs {
+    grid-area: 1 / 2;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
+    min-height: clamp(52px, 7.8vh, 86px);
+    background: var(--lt-raised);
+    &::before, &::after { content: none; }
+    button {
+      --lab-symbol: url("./assets/style/trail-lab/index-eq.svg");
+      position: relative;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-rows: auto auto;
+      gap: 2px clamp(8px, 1.1cqw, 22px);
+      align-items: center;
+      align-content: center;
+      min-width: 0;
+      min-height: 42px;
+      padding: 8px clamp(8px, 1.25cqw, 26px);
+      border: 0;
+      border-left: 1px solid var(--lab-edge);
+      border-radius: 0;
+      color: var(--lt-sub);
+      background: transparent;
+      box-shadow: inset 0 -1px var(--lab-edge);
+      cursor: pointer;
+      &[data-lab-tab="details"] { --lab-symbol: url("./assets/style/trail-lab/index-details.svg"); }
+      &[data-lab-tab="spectrum"] { --lab-symbol: url("./assets/style/trail-lab/index-spectrum.svg"); }
+      &::before {
+        content: "";
+        grid-area: 1 / 3 / 3;
+        width: clamp(24px, 2.4cqw, 48px);
+        aspect-ratio: 1;
+        background: currentColor;
+        mask: var(--lab-symbol) center / contain no-repeat;
+      }
+      small {
+        grid-area: 1 / 1 / 3;
+        display: grid;
+        place-items: center;
+        width: 1.45em;
+        height: 1.2em;
+        padding: 0;
+        color: inherit;
+        font: 900 clamp(24px, 2.3cqw, 48px)/1 var(--lt-poster);
+        letter-spacing: 0;
+      }
+      span { color: inherit; font: 900 clamp(16px, 1.55cqw, 32px)/1 var(--lt-poster); letter-spacing: 0; }
+      em { color: inherit; font: 600 clamp(11px, .8cqw, 15px)/1.35 MiSans, system-ui, sans-serif; }
+      &[aria-selected="true"] {
+        color: var(--lt-stock);
+        background: var(--lab-jacket);
+        box-shadow: inset 0 -4px var(--lt-stock);
+        small { color: var(--lab-jacket); background: var(--lt-stock); font-weight: 900; }
+        span { font-weight: 900; }
+        &::after {
+          content: "";
+          position: absolute;
+          left: clamp(8px, 1.25cqw, 26px);
+          bottom: 0;
+          width: 14px;
+          height: 10px;
+          background: var(--lt-stock);
+          clip-path: polygon(50% 0,100% 100%,0 100%);
+        }
+      }
+      @media (hover: hover) and (pointer: fine) {
+        &:hover:not([aria-selected="true"]) { color: var(--lt-ink); background: var(--lt-well); box-shadow: inset 0 -3px currentColor; }
+      }
+      &:enabled:active { box-shadow: inset 0 0 0 3px currentColor; }
+      &:focus-visible { outline: 2px solid currentColor; outline-offset: -6px; }
+    }
+  }
+  > #audio-lab-eq-panel { grid-area: 2 / 2; }
+  > :is(#audio-lab-details-panel, #music-signal-page) { grid-area: 2 / 1 / 3 / -1; }
+  @container lab-sheet (width < 1070px) {
+    .audio-lab-tabs button { grid-template-columns: auto minmax(0, 1fr); }
+    .audio-lab-tabs button::before { content: none; }
+  }
+
+  /* I · The full-height exploded plate terminates in the transfer shaft.
+     The drawing never enters the SVG plot or the fader hit boxes. */
+  &[data-lab-tab="eq"] .audio-lab-heading > div {
+    grid-area: 1 / 1 / 3;
+    justify-content: flex-start;
+    small {
+      display: flex;
+      align-items: center;
+      gap: 5%;
+      margin: 5% 5% 3%;
+      font: 700 clamp(9px, 3.45cqw, 18px)/1.3 var(--lt-mono);
+      color: inherit;
+      letter-spacing: .12em;
+      &::after { content: ""; flex: 1; height: 5px; background: var(--lt-stripe); }
+    }
+    h1 {
+      font-size: min(29.5cqw, 16.5cqh);
+      white-space: normal;
+      line-height: .84;
+      /* Reserve the typeface's descender without opening the A/L seam. */
+      padding-bottom: .1em;
+      margin-bottom: -.1em;
+      &::after {
+        content: "";
+        position: absolute;
+        bottom: .16em;
+        right: 0;
+        width: .73em;
+        aspect-ratio: 1;
+        border-radius: 50%;
+        background: linear-gradient(90deg, transparent 50%, currentColor 50%), repeating-linear-gradient(to right, currentColor 0 2px, transparent 2px 5px);
+      }
+    }
+    &::after {
+      content: "";
+      flex: 1;
+      margin-top: 2%;
+      background: var(--lab-reflector) center top / cover no-repeat;
+      pointer-events: none;
+    }
+  }
+  @container lab-cover (aspect-ratio > 4 / 5) {
+    &[data-lab-tab="eq"] .audio-lab-heading > div h1::after { content: none; }
+  }
+  #eq-page-content {
+    padding: var(--lab-seam) calc(var(--lab-seam) * .7) var(--lab-seam) var(--lab-seam);
+    scrollbar-width: thin;
+    scrollbar-color: var(--lt-scroll);
+    :is(.eq-session, .eq-head-controls, .tone-controls) { color: var(--lt-ink); }
+    .eq-session > [data-processing-apply-status] { color: var(--lt-sub); font-size: 12px; }
+    .eq-session > .eq-preset-trigger {
+      min-height: 36px;
+      padding: 0 9px 0 0;
+      gap: 8px;
+      border: 1px solid var(--lt-stock);
+      border-radius: 0;
+      background: var(--lt-stock);
+      color: var(--lt-bone);
+      box-shadow: inset 0 -2px var(--lt-machine-edge);
+      > span {
+        display: grid;
+        place-items: center;
+        align-self: stretch;
+        padding: 0 9px;
+        color: var(--lt-stock);
+        background: var(--lab-jacket);
+        font-weight: 750;
+      }
+      #eq-preset-summary { color: inherit; font-weight: 700; }
+      svg { margin-left: auto; stroke-width: 2; color: var(--lab-jacket); }
+      &:hover, &[aria-expanded="true"] { box-shadow: inset 0 -3px var(--lab-jacket); }
+      &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: 2px; }
+    }
+    .eq-head-controls {
+      padding: 5px 11px;
+      gap: 6px clamp(7px, .8cqw, 16px);
+      background: var(--lab-rack);
+      border-block: 1px solid var(--lab-edge);
+      > :is(.eq-mode, .eq-count) .settings-select-trigger {
+        gap: 8px;
+        padding: 4px 7px;
+        min-height: 34px;
+        font-weight: 650;
+        border: 0;
+        border-radius: 0;
+        color: var(--lt-ink);
+        background: var(--lt-surface);
+        box-shadow: inset 0 -3px var(--lab-edge);
+        &::after {
+          flex-basis: 10px;
+          width: 10px;
+          height: 7px;
+          border: 0;
+          opacity: 1;
+          transform: none;
+          clip-path: polygon(0 0, 100% 0, 50% 100%);
+          background: currentColor;
+        }
+        &[aria-expanded="true"]::after { transform: rotate(180deg); }
+        &:hover:enabled, &[aria-expanded="true"] { box-shadow: inset 0 -3px var(--lt-mark); }
+        &:disabled { color: var(--lt-muted); box-shadow: none; border-bottom: 1px dashed; }
+      }
+      > :is(.eq-bandwidth, .eq-preamp) { padding-left: 10px; border-left: 1px solid var(--lab-edge); }
+      .eq-preamp > span, .eq-bandwidth .editable-range-value { border-bottom: 2px solid var(--lt-mark); }
+    }
+    .eq-engine-choice {
+      padding: 2px;
+      gap: 1px;
+      background: var(--lt-surface);
+      border-radius: 0;
+      box-shadow: var(--lab-retainer);
+      button {
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        color: var(--lt-sub);
+        box-shadow: none;
+        &[aria-pressed="true"] {
+          background: var(--lt-inverse);
+          color: var(--lt-on-inverse);
+          box-shadow: inset 0 -3px var(--lt-mark);
+        }
+        @media (hover: hover) and (pointer: fine) {
+          &:enabled:hover { text-decoration: underline; text-underline-offset: 3px; }
+        }
+        &:enabled:active { box-shadow: var(--lt-slot); }
+        &:disabled { opacity: 1; border-bottom: 1px dashed currentColor; cursor: not-allowed; }
+      }
+    }
+    .eq-controls[aria-busy="true"] .eq-engine-choice { opacity: 1; border-bottom: 1px dashed var(--lt-mark); }
+    :is(.eq-control-error, [data-state="error"], [data-error="true"]) { color: var(--lt-danger); }
+    .eq-workspace {
+      --eq-text: var(--lt-sub);
+      --eq-wash: var(--lt-raised);
+      border: 1px solid var(--lab-edge);
+      border-radius: 0;
+      background: var(--lt-surface);
+      box-shadow: none;
+    }
+    .eq-response-figure {
+      --panel-ink: var(--lab-letter);
+      --panel-accent-text: var(--lab-trace);
+      --accent-primary: var(--lab-trace);
+      --elevated: var(--lab-scope);
+      padding: 0 clamp(8px, 1cqw, 16px) 9px;
+      background: var(--lab-scope);
+      box-shadow: inset 0 0 0 4px var(--lab-rack), inset 0 0 0 5px var(--lab-edge), inset 0 0 0 6px #18171933;
+      figcaption {
+        margin: 5px 0 6px;
+        padding-inline: 2px;
+        border-bottom: 1px solid var(--lab-scale);
+        color: var(--lab-letter);
+        font-size: 12px;
+      }
+      figcaption strong { color: var(--lab-letter); font: 900 clamp(16px, 3.4cqw, 24px)/1 var(--lt-poster); letter-spacing: 0; }
+      [data-eq-preview] { color: var(--lab-trace); font-weight: 700; }
+      .eq-response-key::before { height: 2px; background: var(--lab-letter); }
+      [data-eq-rate] { font-size: 12px; }
+    }
+    .eq-chart-grid {
+      line { stroke: var(--lab-scale); stroke-opacity: .72; }
+      .eq-grid-minor { stroke: var(--lab-scale); stroke-opacity: .92; }
+      .is-zero { stroke: var(--lab-letter); stroke-opacity: .8; }
+      text { fill: var(--lab-letter); }
+    }
+    .eq-response-chart {
+      .eq-response-band-line.is-selected { stroke-opacity: 1; }
+      .eq-response-node { fill: var(--lab-scope); }
+      .eq-handle.is-selected .eq-response-node { fill: var(--lab-trace); stroke: var(--lab-scope); }
+      .eq-coordinate text { fill: var(--lab-trace); }
+      .eq-guide, .eq-coordinate circle { stroke-opacity: 1; }
+    }
+    .eq-columns { scrollbar-color: var(--lt-scroll); }
+    .eq-bank, .eq-bank-heading { background: var(--lt-surface); }
+    .eq-bank-heading strong { font: 900 18px/1 var(--lt-poster); letter-spacing: 0; }
+    .eq-axes { color: var(--lt-sub); }
+    .eq-index::before { border-radius: 0; }
+    .eq-column {
+      &.is-selected { background: var(--lt-well); box-shadow: inset 4px 0 var(--lt-mark); }
+      &.is-muted :is(strong, .eq-db, .eq-q, .eq-filter-symbol) { opacity: 1; color: var(--lt-muted); }
+      &.is-muted .eq-index { text-decoration-thickness: 2px; }
+      &:not(.is-selected)[data-eq-linked] { background: var(--lt-well); }
+      @media (hover: hover) and (pointer: fine) {
+        &:not(.is-selected):hover { background: var(--lt-well); }
+      }
+      button:active { box-shadow: var(--lt-slot); }
+    }
+    .eq-ledger {
+      .eq-axes { background: var(--lt-well); }
+      .eq-column + .eq-column { border-top: 1px solid var(--lt-line); }
+    }
+    .eq-faders {
+      background: var(--lab-rack);
+      padding: 4px 5px 5px 0;
+      .eq-axes, .eq-column button {
+        position: relative;
+        grid-template-rows: 21px 23px 18px;
+        padding: 0 0 4px;
+        color: var(--lt-ink);
+        border-bottom: 2px solid var(--lt-stock);
+      }
+      .eq-axes {
+        align-self: stretch;
+        align-content: start;
+        border: 0;
+        font-weight: 650;
+        background: var(--lab-stud) center bottom 8px / 14px 14px no-repeat;
+      }
+      .eq-axes > span:first-child, .eq-index {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        place-self: stretch;
+        color: var(--lt-bone);
+        background: var(--lt-stock);
+      }
+      .eq-column {
+        border-left: 1px solid var(--lab-edge);
+        background: var(--lt-raised);
+        &:nth-child(5n + 6) { border-left: 2px solid var(--lt-ink); }
+        .eq-index { font-weight: 650; font-size: 12px; }
+        .eq-index::before { height: 9px; width: 4px; }
+        .eq-db { font-size: 12px; font-weight: 600; }
+        strong { font-size: 14px; font-weight: 700; }
+        &.is-selected {
+          background: var(--lab-recess);
+          box-shadow: inset 2px 0 var(--lt-mark), inset -2px 0 var(--lt-mark);
+          button { color: var(--lt-stock); background: var(--lab-jacket); border-bottom-color: var(--lt-stock); }
+          button::after {
+            content: "";
+            position: absolute;
+            bottom: 0;
+            width: 12px;
+            height: 5px;
+            background: var(--lt-stock);
+            clip-path: polygon(50% 0, 100% 100%, 0 100%);
+          }
+          :is(.eq-index, strong, .eq-db) { color: inherit; }
+          .eq-index { background: transparent; }
+          .eq-index::before { background: currentColor; }
+        }
+        button:focus-visible { outline-color: var(--lt-mark); outline-offset: -3px; }
+        &.is-selected button:focus-visible { outline-color: var(--lt-stock); }
+      }
+      .eq-graphic-gain {
+        padding: 8px 0;
+        background: linear-gradient(var(--lab-edge) 0 0) center / 100% 1px no-repeat;
+      }
+    }
+    #eq-inspector {
+      background: var(--lt-well);
+      color: var(--lt-ink);
+      border-top: 2px solid var(--lab-edge);
+      #eq-band-title { color: var(--lt-ink); font: 700 12px/1.25 var(--lt-mono); }
+      .eq-value:has(input) {
+        padding: 0 6px;
+        border: 1px solid var(--lab-edge);
+        border-radius: 1px;
+        background: var(--lab-recess);
+        box-shadow: var(--lab-retainer);
+        &:has([aria-invalid="true"]) { border-color: var(--lt-danger); }
+        &:has(:disabled) { border-bottom-style: dashed; opacity: 1; color: var(--lt-muted); }
+        &::after { bottom: -1px; height: 4px; }
+      }
+      .eq-value:has(output) { background: transparent; color: var(--lt-ink); }
+      .eq-actions button { border-radius: 1px; }
+      .eq-actions button[aria-pressed="true"] { background: var(--lt-surface); box-shadow: inset 0 -3px var(--lt-mark); }
+    }
+    :is(.eq-preamp > span, .eq-bandwidth :is(.editable-range-value, .editable-range-number),
+        #tone-settings input[type="number"], #tone-settings .editable-range-value) {
+      color: var(--lt-ink);
+      background: var(--lab-recess);
+      border-radius: 1px;
+      box-shadow: var(--lab-retainer);
+      font-variant-numeric: tabular-nums;
+    }
+    #tone-settings {
+      margin-top: var(--lab-seam);
+      .tone-filter-card {
+        padding: 8px;
+        border-top: 2px solid var(--lab-edge);
+        background: var(--lt-raised);
+        h4 { padding: 6px; background: var(--lt-stock); color: var(--lt-bone); }
+      }
+      .tone-controls > p { font-size: 12px; }
+    }
+    .lsp-native-editor { border-radius: 0; background: var(--lt-well); border-color: var(--lab-edge); }
+    .lsp-native-editor-status, .lsp-eq-description { font-size: 12px; color: var(--lt-sub); }
+    .lsp-native-editor-status[data-state="error"] { color: var(--lt-danger); }
+    .lsp-native-editor-open::before { content: none; }
+  }
+
+  /* In a shallow rack give the meter the remaining width after ten 52px
+     channels. Fractional frequencies and bigger banks scroll as before. */
+  @container eq-body (min-width: 895px) and (height < 680px) {
+    #eq-page-editor [data-eq-mode="graphic"] .eq-workspace {
+      grid-template-columns: minmax(0, 1fr) min(64%, max(576px, 50%));
+      grid-template-areas: "plot bands" "desk desk";
+      .eq-response-figure { height: clamp(240px, 100cqh - var(--eq-top) - 72px, 548px); }
+      .eq-faders { contain: size; height: auto; border-top: 0; border-left: 1px solid var(--lab-edge); }
+    }
+  }
+  /* Keep the bass/treble bay in view instead of always allotting its space
+     to the graph. When a note wraps or an error appears the deck can scroll. */
+  @container eq-body (min-width: 1080px) and (height < 680px) {
+    #eq-page-content:has(.eq-controls[data-eq-engine="standard"]) {
+      grid-template-rows: auto auto auto minmax(min-content, 1fr) auto;
+      gap: 0;
+      padding-block: 10px;
+      .eq-preset-trigger { align-self: stretch; }
+      .eq-session > [data-processing-apply-status] { grid-row: 2; margin-block: 4px; }
+      .eq-control-error { grid-row: 3; }
+      .eq-workspace { grid-row: 4; grid-template-rows: minmax(254px, 1fr) auto; }
+      .eq-workspace .eq-response-figure { height: auto; align-self: stretch; }
+      #tone-settings { grid-row: 5; margin-top: 10px; padding: 0; }
+      .tone-controls { gap: 6px 18px; }
+      .tone-filter-grid { gap: 12px; }
+    }
+  }
+  /* On tall, narrow panels let the preset share the engine switch rail. */
+  @container eq-body (600px <= width < 895px) and (height >= 410px) {
+    #eq-page-content:has(.eq-controls[data-eq-engine="standard"]) {
+      display: grid;
+      grid-template-columns: fit-content(22%) minmax(0, 1fr);
+      align-content: start;
+      gap: 5px;
+      .eq-session, #eq-page-editor, .eq-controls, .eq-controls-main { display: contents; }
+      .eq-session > .eq-preset-trigger { grid-area: 1 / 1; align-self: start; max-width: 100%; }
+      .eq-head-controls { grid-area: 1 / 2; padding: 0 4px; }
+      [data-processing-apply-status], .eq-control-error, .eq-workspace, #tone-settings { grid-column: 1 / -1; }
+      .eq-response-figure { height: clamp(205px, 34cqh, 320px); }
+      .eq-faders { height: clamp(216px, 37cqh, 300px); }
+    }
+  }
+  /* Short bench: the controls occupy the left half in their existing tab
+     order. The chart gets the full first sheet, above the full-width bank. */
+  @container eq-body (570px <= width < 895px) and (height < 410px) {
+    #eq-page-content:has(.eq-controls[data-eq-engine="standard"]) {
+      display: grid;
+      grid-template-columns: minmax(124px, 20%) minmax(92px, 14.6%) minmax(0, 1fr);
+      grid-template-rows: repeat(5, auto);
+      align-content: start;
+      align-items: center;
+      gap: 4px 7px;
+      padding: 6px;
+      .eq-session, #eq-page-editor, .eq-controls, .eq-controls-main, .eq-head-controls, .eq-workspace { display: contents; }
+      .eq-session > .eq-preset-trigger { grid-area: 1 / 1; max-width: 100%; padding-right: 5px; gap: 5px; }
+      .eq-head-controls {
+        > .eq-power { grid-area: 1 / 2; justify-content: center; gap: 6px; }
+        .eq-engine-choice { grid-area: 2 / 1 / 3 / 3; }
+        .eq-engine-choice button { flex: 1; }
+        .eq-mode { grid-area: 3 / 1; }
+        .eq-count { grid-area: 3 / 2; }
+        .settings-select-trigger { width: 100%; background: var(--lt-well); }
+        .eq-bandwidth { grid-area: 4 / 1 / 5 / 3; }
+        .eq-preamp { grid-area: 5 / 1 / 6 / 3; }
+        :is(.eq-bandwidth, .eq-preamp) {
+          margin: 0;
+          padding: 0 0 0 6px;
+          gap: 5px;
+          border-left: 3px solid var(--lt-mark);
+          background: var(--lt-raised);
+          justify-content: space-between;
+        }
+        .eq-bandwidth input[type="range"] { min-width: 0; flex: 1 1 76px; }
+      }
+      [data-eq-mode="parametric"] .eq-mode { grid-column: 1 / 3; }
+      .eq-workspace .eq-response-figure {
+        grid-area: 1 / 3 / 6 / 4;
+        align-self: stretch;
+        height: auto;
+        min-height: clamp(191px, 100cqh - 35px, 260px);
+        figcaption { padding: 4px 0; margin-bottom: 2px; min-height: 29px; }
+      }
+      [data-processing-apply-status], .eq-control-error, .eq-bank, #eq-inspector, #tone-settings { grid-area: auto / 1 / auto / -1; }
+    }
+  }
+  @container eq-plot (width < 520px) {
+    #eq-page-content .eq-response-figure figcaption {
+      padding-block: 7px;
+      gap: 3px 7px;
+      [data-eq-rate] { margin-left: auto; }
+    }
+  }
+  /* The 15px cap sets the dead travel. Tick pitch is calculated inside
+     that travel: 24 intervals of 3dB and six of 12dB, plus both stops. */
+  #eq-page-editor .eq-graphic-gain input[type="range"] {
+    --lab-tooth: linear-gradient(var(--lab-lug) 0 0);
+    --lab-pitch: repeating-linear-gradient(to bottom, var(--lab-lug) 0 1px, transparent 1px calc(100% / 24));
+    --lab-major: repeating-linear-gradient(to bottom, var(--lab-lug) 0 1px, transparent 1px calc(100% / 6));
+    --lab-edge-band: linear-gradient(to bottom, var(--lab-cap), var(--lab-paddle) 30% 43%, var(--lab-knife) 43% 57%, var(--lab-paddle) 57% 75%, var(--lab-cap));
+    background:
+      var(--lab-tooth) center / 44px 2px no-repeat,
+      var(--lab-tooth) center bottom 7px / 36px 1px no-repeat,
+      var(--lab-major) center 7px / 36px calc(100% - 15px) no-repeat,
+      var(--lab-pitch) center 7px / 22px calc(100% - 15px) no-repeat;
+    border-radius: 0;
+    &::-webkit-slider-runnable-track {
+      width: 7px;
+      border: 0;
+      border-radius: 2px;
+      background: linear-gradient(to top, transparent var(--gain-min), var(--lt-mark) var(--gain-min) var(--gain-max), transparent var(--gain-max)) center / 3px calc(100% - 15px) no-repeat, #141315;
+      box-shadow: 0 0 0 1px var(--lab-lug), 1px 0 var(--lt-glint);
+    }
+    &::-webkit-slider-thumb {
+      width: 37px;
+      height: 15px;
+      margin: 0 0 0 -15px;
+      border: 1px solid var(--lab-paddle);
+      border-radius: 1px;
+      background: linear-gradient(var(--lab-knife) 0 0) center / 100% 2px no-repeat,
+        repeating-linear-gradient(to right, #1c161526 0 1px, transparent 1px 3px), var(--lab-edge-band);
+      box-shadow: 0 2px var(--lt-stock), 0 4px 4px #0c09085c, inset 2px 0 #0c090833, inset -2px 0 #0c090833;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      &:enabled:hover::-webkit-slider-thumb { outline: 2px solid var(--lt-mark); }
+    }
+    &:enabled:active::-webkit-slider-thumb { border-color: var(--lt-stock); box-shadow: 0 0 0 2px var(--lt-mark); }
+    &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: -2px; }
+    &:disabled { opacity: .55; }
+  }
+  #eq-page-editor .eq-column.is-selected .eq-graphic-gain input[type="range"]::-webkit-slider-thumb {
+    border-color: var(--lt-stock);
+    background: linear-gradient(var(--lt-stock) 0 0) center / 100% 3px no-repeat,
+      linear-gradient(#ffe5ba, #f59244 32% 72%, #ce6318);
+  }
+  :is(#tone-settings, .eq-bandwidth) input[type="range"] {
+    &::-webkit-slider-runnable-track { border-radius: 0; background-color: var(--lt-muted); }
+    &::-webkit-slider-thumb {
+      border-radius: 1px;
+      border: 1px solid var(--lt-inverse);
+      background: linear-gradient(90deg, var(--lab-cap), var(--lab-paddle) 39%, var(--lab-knife) 40% 56%, var(--lab-paddle) 57%);
+      box-shadow: 0 1px 2px #0004;
+    }
+    &:enabled:active::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--lt-mark); }
+  }
+
+  /* II · The photograph and current track share one folded leaf. The
+     controller's four headings run in sequence across the spread. */
+  #audio-lab-details-content {
+    container: lab-file / size;
+    padding: 0;
+    .lyrics-details-layout {
+      --file-edge: clamp(14px, 1.55cqw, 36px);
+      grid-template-columns: minmax(0, .39fr) minmax(0, .61fr);
+      grid-template-rows: minmax(min-content, 1.23fr) minmax(min-content, 1fr);
+      align-content: stretch;
+      gap: 0;
+      padding: 0;
+      scrollbar-color: var(--lt-scroll);
+      scrollbar-width: thin;
+      .lyrics-data-heading {
+        display: flex;
+        align-items: center;
+        gap: clamp(7px, .9cqw, 18px);
+        margin: 0;
+        color: var(--lt-ink);
+        font: 800 clamp(16px, 1.23cqw, 26px)/1.2 var(--lt-display);
+        letter-spacing: 0;
+        overflow-wrap: anywhere;
+        &::before {
+          flex: none;
+          margin: 0;
+          color: inherit;
+          font: 900 clamp(32px, min(3.6cqw, 9cqh), 74px)/1 var(--lt-poster);
+          letter-spacing: 0;
+        }
+      }
+      .lyrics-details-summary {
+        grid-area: 1 / 1 / 3;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-rows: minmax(clamp(186px, 44cqh, 570px), 1fr) auto auto;
+        align-items: center;
+        gap: 0;
+        padding: 0;
+        border: 0;
+        color: var(--lt-stock);
+        background: var(--lab-jacket);
+        box-shadow: none;
+        &::before, &::after {
+          content: "";
+          grid-area: 1 / 1 / 2 / -1;
+          place-self: stretch;
+          pointer-events: none;
+        }
+        &::before { background: var(--lt-art-dome) 57% 52% / cover no-repeat; }
+        &::after {
+          /* The sloping trim belongs to the print, never to the data rows. */
+          background: linear-gradient(156deg, transparent 77%, #87c0af 77% 78%, #eca93b 78% 79%, #9a2d28 79% 80%, var(--lt-stock) 80% 81%, var(--lab-jacket) 81%);
+        }
+        > .lyrics-data-heading {
+          grid-area: 2 / 1;
+          margin: var(--file-edge) 6px 0 var(--file-edge);
+          color: inherit;
+          font: 900 clamp(16px, 2cqw, 42px)/1 var(--lt-poster);
+          &::before { font-size: 1.84em; }
+        }
+        .lyrics-transport-state {
+          grid-area: 2 / 2;
+          margin: var(--file-edge) var(--file-edge) 0 0;
+          padding: 6px 9px;
+          color: var(--lt-bone);
+          background: var(--lt-stock);
+          font-size: 12px;
+          font-weight: 650;
+        }
+        .lyrics-state-dot {
+          border: 1px solid var(--lt-bone);
+          border-radius: 0;
+          box-shadow: none;
+          &.is-playing { background: var(--lt-mineral); border-color: var(--lt-mineral); }
+          &.is-error { background: #ff7467; border-color: #ff7467; }
+        }
+        .lyrics-track-reference {
+          grid-area: 3 / 1 / 4 / -1;
+          margin: .4em var(--file-edge) var(--file-edge);
+          padding-top: .35em;
+          border-top: 2px solid currentColor;
+          color: inherit;
+          text-align: left;
+          font: 800 clamp(23px, min(2.65cqw, 7.5cqh), 70px)/1.22 var(--lt-display);
+          letter-spacing: -.015em;
+          white-space: normal;
+          overflow: visible;
+          overflow-wrap: anywhere;
+          &[data-trail-copy="long"] { font-size: clamp(16px, min(1.7cqw, 4.1cqh), 36px); }
+        }
+      }
+      .lyrics-details-cards {
+        grid-area: 1 / 2;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 244px), 1fr));
+        gap: var(--file-edge);
+        align-items: stretch;
+        padding: var(--file-edge);
+      }
+      .lyrics-details-cards > .lyrics-data-block, .lyrics-details-metadata {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-content: stretch;
+        padding: 0;
+        border-top: 3px solid var(--lt-ink);
+        .lyrics-data-heading {
+          margin: 0;
+          padding-block: clamp(7px, 1.5cqh, 18px);
+          border-bottom: 1px solid var(--lab-edge);
+          &::after {
+            content: "";
+            flex: none;
+            width: 25px;
+            height: 25px;
+            margin-left: auto;
+            background: var(--lt-ink);
+            mask: var(--lab-symbol) center / contain no-repeat;
+          }
+        }
+        .lyrics-data-row {
+          grid-template-columns: minmax(min(100px, 42%), .9fr) minmax(0, 1.25fr);
+          align-items: baseline;
+          align-content: center;
+          border-bottom: 1px solid var(--lt-line);
+          padding-block: clamp(6px, 1.15cqh, 14px);
+        }
+        .lyrics-data-label { font-size: clamp(12px, .95cqw, 16px); color: var(--lt-sub); overflow-wrap: anywhere; }
+        .lyrics-archive-key { font: 650 clamp(12px, .92cqw, 16px)/1.5 var(--lt-mono); color: var(--lt-sub); }
+        :is(.lyrics-data-value, .lyrics-archive-value) {
+          font: 650 clamp(13px, 1.05cqw, 21px)/1.4 var(--lt-mono);
+          color: var(--lt-ink);
+          font-variant-numeric: tabular-nums;
+        }
+      }
+      .lyrics-details-cards > .lyrics-data-block {
+        --lab-symbol: url("./assets/style/trail-lab/index-eq.svg");
+        grid-template-rows: auto repeat(4, minmax(min-content, 1fr));
+        &:last-child { --lab-symbol: url("./assets/style/trail-lab/index-spectrum.svg"); }
+      }
+      .lyrics-details-metadata {
+        --lab-symbol: url("./assets/style/trail-lab/index-details.svg");
+        grid-area: 2 / 2;
+        grid-template-rows: auto repeat(3, minmax(min-content, 1fr));
+        margin: 0 var(--file-edge) var(--file-edge);
+        .lyrics-data-heading { font: 900 clamp(18px, 1.6cqw, 32px)/1 var(--lt-poster); }
+        .lyrics-data-row { grid-template-columns: minmax(min(110px, 40%), .6fr) minmax(0, 1.4fr); }
+      }
+      .lyrics-link-stage {
+        align-self: center;
+        margin: 0;
+        padding: 8px 0;
+        color: var(--lt-sub);
+        border-top: 1px dashed var(--lab-edge);
+        font-size: clamp(12px, .9cqw, 16px);
+      }
+    }
+    @container lab-file (width < 925px) {
+      .lyrics-details-layout {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: repeat(3, auto);
+        align-content: start;
+        .lyrics-details-summary {
+          grid-area: auto;
+          grid-template-columns: minmax(0, 39%) minmax(0, 1fr) auto;
+          grid-template-rows: auto minmax(90px, auto);
+          &::before, &::after { grid-area: 1 / 1 / 3; }
+          > .lyrics-data-heading { grid-area: 1 / 2; }
+          .lyrics-transport-state { grid-area: 1 / 3; }
+          .lyrics-track-reference { grid-area: 2 / 2 / 3 / -1; align-self: start; }
+        }
+        .lyrics-details-cards, .lyrics-details-metadata { grid-area: auto; }
+      }
+    }
+    @container lab-file (width < 555px) {
+      .lyrics-details-layout .lyrics-details-summary {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-rows: clamp(128px, 36cqw, 190px) auto auto;
+        &::before, &::after { grid-area: 1 / 1 / 2 / -1; }
+        > .lyrics-data-heading { grid-area: 2 / 1; }
+        .lyrics-transport-state { grid-area: 2 / 2; }
+        .lyrics-track-reference { grid-area: 3 / 1 / 4 / -1; }
+      }
+    }
+    @container lab-file (555px <= width < 925px) and (height < 340px) {
+      .lyrics-details-layout {
+        --file-edge: 8px;
+        .lyrics-details-summary {
+          grid-template-columns: 32% minmax(0, 1fr) auto;
+          grid-template-rows: auto minmax(52px, auto);
+          .lyrics-track-reference { margin-top: 5px; padding-top: 5px; font-size: 20px; }
+        }
+        .lyrics-details-cards .lyrics-data-heading { padding-block: 4px; }
+        .lyrics-data-heading::before { font-size: 25px; }
+      }
+    }
+  }
+
+  /* III · The photographic aperture, CRT and six mechanical number windows
+     are independent bays. The analyzer owns every pixel inside its canvas. */
+  #music-signal-page #signal-page-content {
+    container: lab-analyzer / size;
+    border: 0;
+    padding: 0;
+    .signal-workspace[data-signal-surface="spectrum"] {
+      --spectrum-surface: var(--lab-scope);
+      --spectrum-panel: var(--lt-surface);
+      --spectrum-grid: var(--lab-scale);
+      --spectrum-minor: var(--lab-hair);
+      --spectrum-muted: var(--lab-letter);
+      --spectrum-trace: var(--lab-trace);
+      --meter-seam: clamp(6px, .7cqw, 13px);
+      display: grid;
+      grid-template-columns: var(--lab-spine) minmax(0, 1fr) clamp(182px, 17.5%, 350px);
+      grid-template-rows: minmax(218px, 1fr) auto;
+      grid-template-areas: "shutter tube meters" "shutter probe meters";
+      background: var(--lab-rack);
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+      overflow: auto;
+      scrollbar-color: var(--lt-scroll);
+      scrollbar-width: thin;
+      /* The four clamps attach to the surround, not to the canvas. The
+         observer can keep using the viewport's unpadded content box. */
+      &::before {
+        --keeper: linear-gradient(var(--lab-lug) 0 0);
+        --screw: var(--lab-stud) no-repeat;
+        --lug-size: calc(var(--meter-seam) + 6px);
+        content: "";
+        grid-area: tube;
+        z-index: 1;
+        pointer-events: none;
+        margin: 2px;
+        background:
+          var(--screw) top left / var(--lug-size) var(--lug-size),
+          var(--screw) top right / var(--lug-size) var(--lug-size),
+          var(--screw) bottom left / var(--lug-size) var(--lug-size),
+          var(--screw) bottom right / var(--lug-size) var(--lug-size),
+          var(--keeper) left top / 9% 3px no-repeat,
+          var(--keeper) right top / 9% 3px no-repeat,
+          var(--keeper) left bottom / 9% 3px no-repeat,
+          var(--keeper) right bottom / 9% 3px no-repeat;
+      }
+    }
+    .signal-toolbar {
+      grid-area: shutter;
+      container: well-print / inline-size;
+      flex-flow: column nowrap;
+      align-items: stretch;
+      justify-content: flex-start;
+      gap: 0;
+      padding: 0;
+      border: 0;
+      background: var(--lab-jacket);
+      color: var(--lt-stock);
+      &::before {
+        content: "";
+        order: 1;
+        flex: 1 0 98px;
+        margin-top: 4%;
+        background: var(--lab-shutter) 75% 45% / cover no-repeat, var(--lt-art-well) 75% 45% / cover no-repeat;
+      }
+    }
+    .signal-ident {
+      display: contents;
+      color: inherit;
+      > span:nth-of-type(2) {
+        display: block;
+        margin: 0 5%;
+        border-top: 2px solid currentColor;
+        padding-top: 3%;
+        white-space: normal;
+        font: 900 17.6cqw/.95 var(--lt-poster);
+        letter-spacing: 0;
+        &::first-line { font-size: 58cqw; line-height: .86; }
+      }
+    }
+    .signal-status {
+      order: 2;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      align-self: flex-start;
+      margin-top: -34px;
+      min-height: 34px;
+      padding: 5px 14px;
+      border: 0;
+      border-radius: 0;
+      background: var(--lt-stock);
+      color: var(--lt-bone);
+      font: 700 13px/1.3 var(--lt-mono);
+      letter-spacing: .1em;
+      &::before { content: ""; width: 8px; height: 8px; border: 1px solid currentColor; }
+      &[data-live="true"] { color: var(--lt-mineral); }
+      &[data-live="true"]::before { background: currentColor; }
+    }
+    .signal-freeze {
+      order: 3;
+      min-height: 36px;
+      margin: clamp(9px, 4cqw, 20px) 5%;
+      padding: 5px 12px;
+      border: 2px solid var(--lt-stock);
+      border-radius: 0;
+      color: var(--lt-stock);
+      background: var(--lt-bone);
+      font-size: 13px;
+      font-weight: 700;
+      box-shadow: 0 2px 0 var(--lt-stock);
+      &::before {
+        content: "";
+        display: inline-block;
+        width: 8px;
+        height: .88em;
+        margin-right: 7px;
+        border-inline: 3px solid currentColor;
+        vertical-align: -.03em;
+      }
+      &:disabled {
+        color: var(--lt-stock);
+        background: repeating-linear-gradient(114deg, #141315 0 2px, transparent 2px 5px) left center / 9px 100% no-repeat;
+        border: 1px solid var(--lt-stock);
+        box-shadow: none;
+      }
+      &:disabled::before { content: none; }
+      &[aria-pressed="true"] { background: var(--lt-stock); color: var(--lt-bone); box-shadow: inset 5px 0 var(--lt-mineral); }
+      &[aria-pressed="true"]::before { border: 0; background: var(--lt-mineral); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+      @media (hover: hover) and (pointer: fine) {
+        &:enabled:hover { text-decoration: underline; text-underline-offset: 3px; }
+      }
+      &:enabled:active { box-shadow: inset 0 0 0 2px var(--lt-mineral); }
+      &:focus-visible { outline: 2px solid var(--lt-stock); outline-offset: 2px; }
+    }
+    .spectrum-readouts {
+      grid-area: meters;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: repeat(6, minmax(min-content, 1fr));
+      gap: 1px;
+      margin: var(--meter-seam) var(--meter-seam) var(--meter-seam) 0;
+      border: 1px solid var(--lt-stock);
+      background: var(--lt-stock);
+      > div {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 4px;
+        padding: clamp(4px, .9cqh, 10px) clamp(9px, .9cqw, 22px);
+        align-content: center;
+        border: 0;
+        background: var(--lt-surface);
+        box-shadow: inset 0 1px var(--lt-glint), inset 0 -1px var(--lab-edge);
+        &:nth-child(n+4) { background: var(--lt-well); --roll-ink: var(--lt-foil); }
+      }
+      dt {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--lt-ink);
+        font: 650 clamp(11px, .85cqw, 16px)/1.35 var(--lt-mono);
+        letter-spacing: .05em;
+        &::before {
+          content: "";
+          flex: none;
+          width: 22px;
+          height: 9px;
+          background: repeating-linear-gradient(114deg, currentColor 0 2px, transparent 2px 5px);
+        }
+      }
+      dd {
+        margin: 0;
+        padding: 2px 8px;
+        border: 1px solid var(--lt-stock);
+        text-align: right;
+        color: var(--roll-ink, var(--lt-mineral));
+        background: var(--lt-stock);
+        box-shadow: inset 0 2px 0 #080707, 0 1px 0 var(--lab-lug);
+        font: 650 clamp(20px, min(2cqw, 5.75cqh), 48px)/1.2 var(--lt-mono);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: .015em;
+      }
+      [data-spectrum-readout="peak"] { box-shadow: inset 4px 0 var(--lt-foil); }
+      dd.is-over { color: #ff7467; box-shadow: inset 4px 0 currentColor; }
+    }
+    .signal-viewport {
+      grid-area: tube;
+      margin: var(--meter-seam);
+      border: 1px solid var(--lt-stock);
+      border-radius: 0;
+      background: var(--lab-scope);
+      box-shadow: 0 0 0 2px var(--lab-edge), inset 0 0 0 1px var(--lab-scale);
+    }
+    .signal-spectrum-caption {
+      grid-area: probe;
+      margin: 0 var(--meter-seam) var(--meter-seam);
+      min-height: 38px;
+      padding: 7px 12px;
+      border: 0;
+      border-left: 5px solid var(--lt-mineral);
+      background: var(--lt-stock);
+      color: var(--lt-bone);
+      font: 600 clamp(12px, .9cqw, 16px)/1.4 var(--lt-mono);
+    }
+    .signal-resolution { white-space: normal; overflow-wrap: anywhere; }
+    .signal-probe { white-space: normal; color: var(--lt-foil); }
+    @container lab-analyzer (width < 1050px) or (height < 415px) {
+      .signal-workspace[data-signal-surface="spectrum"] {
+        grid-template-columns: var(--lab-spine) minmax(0, 1fr);
+        grid-template-rows: auto minmax(176px, 1fr) auto;
+        grid-template-areas: "shutter meters" "shutter tube" "shutter probe";
+      }
+      .spectrum-readouts {
+        margin: var(--meter-seam) var(--meter-seam) 0;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        grid-template-rows: none;
+        > div { padding: 5px 8px; }
+        dt { display: block; font-size: 11px; letter-spacing: 0; }
+        dt::before { content: none; }
+        dd { padding: 1px 5px; font-size: clamp(14px, 1.5cqw, 24px); }
+      }
+      .signal-toolbar { min-height: 250px; }
+      .signal-ident > span:nth-of-type(2) { font-size: 13cqw; }
+      .signal-ident > span:nth-of-type(2)::first-line { font-size: 13cqw; line-height: 1.1; }
+    }
+    @container lab-analyzer (width < 870px) {
+      .signal-workspace[data-signal-surface="spectrum"] {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto minmax(180px, 1fr) auto;
+        grid-template-areas: "shutter" "meters" "tube" "probe";
+      }
+      .signal-toolbar {
+        flex-flow: row nowrap;
+        align-items: center;
+        min-height: clamp(56px, 14cqh, 114px);
+        padding-left: 10px;
+        &::before { flex: 1 1 auto; min-width: 0; align-self: stretch; margin: 0 8px; }
+      }
+      .signal-ident > span:nth-of-type(2) {
+        width: 22cqw;
+        margin: 0;
+        padding: 0;
+        font-size: 4cqw;
+        border: 0;
+        &::first-line { font-size: 6cqw; line-height: .94; }
+      }
+      .signal-status { align-self: center; margin: 0; padding: 3px 7px; font-size: 11px; letter-spacing: 0; gap: 5px; }
+      .signal-freeze { margin: 6px; padding-inline: 7px; font-size: 12px; }
+      .spectrum-readouts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .signal-spectrum-caption { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    }
+    @container lab-analyzer (width < 425px) {
+      .spectrum-readouts > div { padding-inline: 4px; }
+      .spectrum-readouts dt { font-size: 10px; }
+      .signal-status::before { content: none; }
+      .signal-status { padding-inline: 5px; }
+    }
+    /* A low window trades columns for height. With 660 × 218px of bench
+       there is room for the whole measured trace and its lowest dBFS line. */
+    @container lab-analyzer (min-width: 605px) and (height < 365px) {
+      .signal-workspace[data-signal-surface="spectrum"] {
+        --meter-seam: 6px;
+        grid-template-columns: clamp(116px, 20%, 213px) minmax(0, 1fr) clamp(164px, 24%, 240px);
+        grid-template-rows: minmax(164px, 1fr) auto;
+        grid-template-areas: "shutter tube meters" "shutter probe meters";
+      }
+      .signal-toolbar {
+        flex-flow: column nowrap;
+        min-height: 0;
+        padding: 0;
+        align-items: stretch;
+        &::before { flex: 1 0 48px; margin: 4% 0 0; }
+      }
+      .signal-ident > span:nth-of-type(2) {
+        width: auto;
+        margin: 0 5%;
+        padding-top: 4%;
+        border-top: 1px solid currentColor;
+        font-size: 17cqw;
+        &::first-line { font-size: 25cqw; line-height: .94; }
+      }
+      .signal-status { margin-top: -26px; align-self: flex-start; min-height: 26px; padding: 3px 7px; font-size: 11px; }
+      .signal-freeze { margin: 6px; min-height: 36px; padding: 4px; font-size: 12px; }
+      .spectrum-readouts {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: repeat(6, minmax(min-content, 1fr));
+        margin: 6px 6px 6px 0;
+        > div { grid-template-columns: minmax(0, 1fr) 46%; align-items: center; padding: 2px 4px; }
+        dt { line-height: 1.15; }
+        dd { padding: 1px 4px; font-size: 13px; }
+      }
+      .signal-spectrum-caption { min-height: 30px; padding: 4px 7px; gap: 2px; font-size: 12px; line-height: 1.25; }
+    }
+    @container lab-analyzer (width < 605px) and (height < 410px) {
+      .signal-workspace[data-signal-surface="spectrum"] {
+        grid-template-rows: auto minmax(175px, 1fr) auto auto;
+        grid-template-areas: "shutter" "tube" "probe" "meters";
+      }
+    }
+  }
+
+  /* The three page tabs stay in reading order when the cover folds flat. */
+  @media (max-width: 920px) {
+    --lab-spine: clamp(180px, 29%, 240px);
+    > #audio-lab-eq-panel { grid-area: 2 / 1 / 3 / -1; }
+    &[data-lab-tab="eq"] .audio-lab-heading > div {
+      grid-area: 1 / 1;
+      justify-content: center;
+      small, h1::after { display: none; }
+      h1 { width: 50%; font-size: min(16cqw, 48cqh); }
+      &::after {
+        position: absolute;
+        inset: 0 0 0 55%;
+        margin: 0;
+        background-position: 50% 33%;
+      }
+    }
+    .audio-lab-tabs { min-height: clamp(44px, 6.4vh, 60px); }
+    .audio-lab-tabs button { gap: 2px 6px; padding: 8px; }
+    .audio-lab-tabs button small { font-size: 20px; }
+    .audio-lab-tabs button span { font-size: 15px; }
+    .audio-lab-tabs button em { white-space: normal; }
+  }
+  @media (max-width: 670px) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    > :is(#audio-lab-eq-panel, #audio-lab-details-panel, #music-signal-page) { grid-area: 3 / 1; }
+    .audio-lab-heading > div {
+      height: 38px;
+      h1 { margin: 0 12px; font-size: 28px; }
+    }
+    &[data-lab-tab="eq"] .audio-lab-heading > div {
+      height: clamp(62px, 11vh, 106px);
+      h1 { width: 47%; font-size: min(15cqw, 49cqh); }
+      &::after { inset-inline-start: 50%; }
+    }
+    .audio-lab-tabs {
+      grid-area: 2 / 1;
+      min-height: 38px;
+      button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding-inline: 4px;
+        min-height: 40px;
+        small { display: grid; font-size: 16px; }
+        span { font-size: clamp(12px, 3.45cqw, 16px); }
+        em { display: none; }
+      }
+    }
+  }
+  @container lab-sheet (width < 350px) {
+    .audio-lab-tabs button small { display: none; }
+  }
+}

@@ -109,15 +109,16 @@ export function setupMusicTextMotion(root: HTMLElement) {
         animate = false;
       };
     };
+    const stageReel = () => {
+      if (!element.contains(controller.value)) return;
+      reel.style.display = "inline-block";
+      plain.style.display = "none";
+    };
     const schedule = () => {
       if (disposed || text === undefined || !element.contains(controller.value)) return;
-      // Stage the actual selectable value, not a second off-screen copy. All
-      // labels are measured before any glyph layer or wrap is committed.
-      if (!usingReel) {
-        reel.style.display = "inline-block";
-        plain.style.display = "none";
-      }
-      frame.schedule(read);
+      // A scrollbar can change the measured width while ResizeObserver is
+      // delivering the previous line count. Do not collapse those lines here.
+      frame.schedule(read, usingReel ? undefined : stageReel);
     };
     observe(controller.value, box => {
       if (usingReel && (Math.abs(box.width - lastWidth) > 0.01 || Math.abs(box.height - lastHeight) > 0.01)) schedule();

@@ -1187,12 +1187,13 @@ function syncDesignIdentity() {
   $("#selection-code").firstChild!.textContent = inTrail() ? "ALBUM ID " : "ALBUM ";
   $(".music-back").firstChild!.textContent = inTrail()
     ? (uiLanguage() === "en" ? "← Back to archive " : "← 返回档案 ") : ui`← 返回专辑架 `;
-  $(".music-brand strong").textContent = inTrail() ? "LONE TRAIL" : "RHINE LAB";
-  $(".music-brand > span").innerHTML = inTrail() ? "RHINE LAB <i>／</i> MUSIC ARCHIVE" : ui`MUSIC ARCHIVE <i>／</i> Terminal`;
+  $(".music-brand strong").textContent = inTrail() ? "LONETRAIL" : "RHINE LAB";
+  $(".music-brand > span").innerHTML = inTrail() ? "Rhine Lab <i>Pioneer Project</i>" : ui`MUSIC ARCHIVE <i>／</i> Terminal`;
   const shelfLabel = $("#genre-position").firstChild;
   if (shelfLabel?.nodeType === Node.TEXT_NODE) shelfLabel.textContent = sortLabel.code + " ";
   if (catalogGrid) {
     detailTransition.dispose();browseTransition.dispose();
+    if ("refreshMetrics" in tickMotion) tickMotion.refreshMetrics();
     albumPanel.setActive(true);
     albumPanel.setOpen(musicApplication.mode === "detail");
     textMotion.refresh();
@@ -4709,6 +4710,7 @@ function syncTrailDesk() {
   if (!trailDesk) {
     trailDesk = new TrailDesk(stage, scene, {
       quality: () => renderQuality,
+      refreshScale: () => { if ("refreshMetrics" in tickMotion) tickMotion.refreshMetrics(); },
       settings: activeCaseSettings,
       reduced: () => preferences.reduced,
       enabled: () => page === "music" && !panel && ready && !libraryRebuilding && !viewer?.isOpen &&

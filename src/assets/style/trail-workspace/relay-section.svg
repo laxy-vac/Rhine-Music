@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 330">
+  <!-- Exploded view of a short-focus orbital receiver. Fine lines join the
+       drawing to the actual oblique of the broad launch-print on the page. -->
+  <defs>
+    <pattern id="cross" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(25)">
+      <path d="M0 0V7" stroke="#e5ddc5" stroke-width="1.4"/>
+    </pattern>
+    <pattern id="rib" width="18" height="16" patternUnits="userSpaceOnUse">
+      <path d="M0 0H18V16H0ZM0 0 18 16 0 16 18 0" fill="none" stroke="#d6bd93" stroke-width=".9"/>
+    </pattern>
+    <g id="screw" stroke-width="1.5">
+      <ellipse rx="3.6" ry="2.6" fill="#171819"/>
+      <path d="M-2 1 2-1"/>
+    </g>
+    <g id="wing">
+      <path d="M-130-6H0V6H-130Z"/>
+      <path d="M-157-23h124v46h-124z" fill="#567e79" stroke-width="2"/>
+      <path d="M-157-23h124v46h-124z" fill="url(#rib)"/>
+      <path d="M-152-19v38h114v-38zm24 0v38m30-38v38m31-38v38m30-19h-116"/>
+      <path d="M-152-23v-3h24v3m63 0v-3h24v3m-100 46v3h24v-3m48 0v3h24v-3"/>
+    </g>
+    <g id="base">
+      <path d="M-74 0v12c0 23 148 23 148 0V0" fill="#242329"/>
+      <ellipse rx="74" ry="17" fill="#242329"/>
+      <ellipse rx="67" ry="13"/>
+      <ellipse rx="55" ry="10"/>
+      <path d="M-72 6c5 22 139 22 144 0m-135 3v11m13-8v12m12-9v11m14-10v12m15-11v12m18-12v12m15-13v12m14-13v12m12-15v12m13-15v11"/>
+    </g>
+    <g id="reflector">
+      <path d="M-137 0Q-93 60-19 64h38Q93 60 137 0Z" fill="#222228" stroke-width="1.8"/>
+      <path d="M-130 6Q-76 69 0 56Q76 69 130 6M-105 19l44 34m-19-31 36 35m-10-31 23 32m2-30 14 31m120-40L61 53m19-31L44 57m10-31L31 58m-2-30L15 59M0 20v39"/>
+      <ellipse rx="137" ry="30" fill="#d6bc8c" stroke-width="2"/>
+      <ellipse rx="131" ry="27" fill="#1b2023"/>
+      <ellipse rx="119" ry="23" fill="url(#cross)"/>
+      <ellipse rx="74" ry="15" fill="#171718"/>
+      <ellipse rx="44" ry="9" fill="#e49544"/>
+      <ellipse rx="31" ry="7" fill="#171718"/>
+      <path d="M-127 0h90m74 0h90M-108-16l70 12m76-1 70-11M-111 15l72-10m78-1 72 11M-44-25l29 18m30 0 29-18M-44 24l29-17m30 0 29 17"/>
+      <use href="#screw" x="-123"/><use href="#screw" x="123"/>
+      <use href="#screw" x="-66" y="-19"/><use href="#screw" x="66" y="-19"/>
+      <use href="#screw" x="-66" y="19"/><use href="#screw" x="66" y="19"/>
+      <path d="M-116-6 -11-78M-68 17-11-78M116-6 11-78M68 17 11-78M0-13v-65" fill="none" stroke-width="1.8"/>
+      <path d="M-14-79v7l9 4v6H5v-6l9-4v-7z" fill="#1a191c"/>
+      <ellipse cy="-79" rx="14" ry="3.5" fill="#e4a442"/>
+      <path d="M0-83v-13m-7 17v8M7-79v8"/>
+    </g>
+  </defs>
+  <g transform="translate(316 129) rotate(-24)" fill="none" stroke="#f6e8c8" stroke-linejoin="round">
+    <g opacity=".78" stroke-dasharray="12 4 2 4">
+      <path d="M0-156V224M-287 0H315M-264 107h480M-191-78h395M-137-66V93M137-44V95M-74 39v143M74 39v143"/>
+      <ellipse rx="182" ry="46"/><ellipse rx="195" ry="49"/>
+    </g>
+    <use href="#wing" y="112"/><use href="#wing" y="112" transform="scale(-1 1)"/>
+    <use href="#base" y="148"/>
+    <path fill="#28272a" d="M-48 104v39q48 20 96 0v-39z"/>
+    <ellipse cy="104" rx="48" ry="10" fill="#1b1d20"/>
+    <path d="M-39 110v36m10-34v38m13-37v39m8-38v39m47-43v36m-10-34v38m-13-37v39m-8-38v39m-56-28q48 20 96 0m-96 11q48 20 96 0"/>
+    <path d="M-47 129q47 20 94 0" stroke="#cf4936" stroke-width="6"/>
+    <use href="#base" transform="translate(0 85) scale(.85 .77)"/>
+    <path d="M-23 62v21q22 14 46 0V62zm-1 7q25 12 48 0m-47 5q22 14 46 0" fill="#252427"/>
+    <use href="#reflector"/>
+    <path d="M-105 41c-14 66-4 41 42 47M98 39c-16 59 57 22 44 67M-87 46c-21 49 12 56 30 56M-86 51c-11 29-7 43 26 48M65 174q10 21 24 8l23-41" stroke-width="1.4"/>
+    <g stroke-width="1.15">
+      <path d="M-149-39h-63v155h41m12 23v44h70m259-208v135h54M109 44l36-30h70m-62 25h49m-48-3 3-3M-54 191h111M-52 184v14m107-13v14"/>
+      <path d="M-148-39l-9-2v4zm-23 155-10 3v-6zm82 67-10-3v6zM-52 191l7-2v4zm107 0-7 2v-4z" fill="#eee3ca"/>
+      <circle cx="109" cy="44" r="4"/><circle cx="-212" cy="-39" r="2"/>
+    </g>
+    <g transform="translate(-242 43)" stroke-width="1.3">
+      <circle r="20"/><circle r="17"/><circle r="8"/><circle r="3"/>
+      <path d="M0-27v54m-27-27h54M-14-14l9 8m10 12 9 8M-14 14l9-8m10-12 9-8"/>
+    </g>
+  </g>
+</svg>

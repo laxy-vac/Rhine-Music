@@ -5,6 +5,8 @@ import dayRing from "./assets/signal/ring-day.png";
 import nightRing from "./assets/signal/ring-night.png";
 import ringMeta from "./assets/signal/ring.json";
 import { createSignalRingPaths } from "./signal-ring-path";
+import { createTrailSignal } from "./trail-signal";
+import { setPlaybackCaption } from "./trail-caption";
 import type { MusicPlayerState } from "./music-player";
 import type { MusicAlbum } from "./music-types";
 import { setSpectrumDemand } from "./native-audio";
@@ -143,6 +145,8 @@ export function setupSignalPage(
     traceLayerCtx = traceLayer.getContext("2d")!;
   const ringPaths = createSignalRingPaths(infinityPoints);
   const drawBands = new Float32Array(32);
+  const inTrail = () => musicApp?.dataset.family === "lonetrail";
+  let trail: ReturnType<typeof createTrailSignal> | undefined;
   let ringLayerKey = "", previewRingLayerKey = "", traceLayerKey = "", historyRevision = 0, drawEnergy = 0;
   let traceDirty = true, traceTimeValue = -1, traceDurationValue = -1, lastBandDraw = 0;
   const cover = new Image(),
@@ -205,9 +209,20 @@ export function setupSignalPage(
   } catch {}
 
   function syncDesign() {
+    if (!inTrail() && trail) {
+      trail.dispose();
+      trail = undefined;
+    }
     const archive = musicApp?.dataset.design === "archive";
     root.dataset.design = archive ? "archive" : "rhine";
+    syncCaptions();
     signalLabel.textContent = surface === "spectrum" ? "FFT SPECTRUM" : "SIGNAL MONITOR · 04";
+  }
+
+  function syncCaptions() {
+    const trail = inTrail();
+    setPlaybackCaption(trackTitle, state?.currentTrack?.title ?? trUi("暂无信号"), trail, 10);
+    setPlaybackCaption(trackArtist, state?.currentTrack?.artist ?? trUi("等待播放"), trail);
   }
 
   function setMode(next: Mode) {
@@ -340,6 +355,7 @@ export function setupSignalPage(
         paletteTransitionUntil = performance.now() + 700;
         lastPaletteRead = -Infinity;
         spectrumGridDirty = true;
+        if (Object.keys(previewTargets).length) paintPreviews(previewTargets);
         invalidate();
       })
     : undefined;
@@ -353,7 +369,8 @@ export function setupSignalPage(
     if (Object.keys(previewTargets).length) paintPreviews(previewTargets);
     invalidate();
   };
-  cover.onload = imageReady;
+  cover.onload = () => { trail?.coverChanged(); imageReady(); };
+  cover.onerror = () => { if (trail) { trail.coverChanged(); imageReady(); } };
   rings.forEach((img) => (img.onload = imageReady));
   function strokePath(points: number[][], colour: string, lw: number) {
     if (!points.length) return;
@@ -568,11 +585,7 @@ export function setupSignalPage(
     ctx.beginPath();
     ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + progress * TAU);
     ctx.stroke();
-    if (cover.complete && cover.naturalWidth && musicApp?.dataset.family === "lonetrail") {
-      const scale = size / Math.max(cover.naturalWidth, cover.naturalHeight);
-      const w = cover.naturalWidth * scale, h = cover.naturalHeight * scale;
-      ctx.drawImage(cover, cx - w / 2, cy - h / 2, w, h);
-    } else if (cover.complete && cover.naturalWidth) {
+    if (cover.complete && cover.naturalWidth) {
       const side = Math.min(cover.naturalWidth, cover.naturalHeight);
       ctx.drawImage(
         cover,
@@ -648,6 +661,35 @@ export function setupSignalPage(
       );
     }
   }
+  function drawDisplay(style: Exclude<Mode, "spectrum">, preview = false) {
+    if (!inTrail()) {
+      if (style === "classic") drawClassic();
+      else drawRing(preview);
+      return;
+    }
+    // No second animation loop, sampler or player-sized canvas. While this
+    // family owns the backing store, the Access ring must miss its cache.
+    if (!preview) ringLayerKey = "";
+    trail ??= createTrailSignal(() => {
+      if (Object.keys(previewTargets).length) paintPreviews(previewTargets);
+      if (surface === "display") invalidate();
+    });
+    const track = state?.currentTrack;
+    const live = visible && !document.hidden && !held && state?.playing && snapshot?.available &&
+      snapshot.bands.some(value => Number.isFinite(value) && value > 0);
+    trail.paint(ctx, {
+      mode: style, width, height, dpr: pixelRatio, night: theme === "night", preview,
+      duration: track ? state?.duration : undefined, elapsed: track ? state?.currentTime : undefined,
+      clock: time, reduced: callbacks.reduced(),
+      signal: live ? { bands: drawBands, energy: drawEnergy } : undefined,
+      sleeve: style === "classic" ? {
+        image: cover, missing: trUi("暂无封面"),
+        format: track?.format || "—", rate: track?.sampleRate ? hz(track.sampleRate) : "—",
+        nextLabel: trUi("下一首"),
+        nextTitle: state?.queue[(state?.currentIndex ?? -1) + 1]?.title ?? trUi("播放列表末尾"),
+      } : undefined,
+    }, ringLayerCtx);
+  }
   function paintPreviews(targets: Partial<Record<Exclude<Mode, "spectrum">, HTMLCanvasElement>>): void {
     previewTargets = { ...targets };
     if (!Object.keys(previewTargets).length || disposed) return;
@@ -673,8 +715,7 @@ export function setupSignalPage(
         mode = previewMode;
         ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
         ctx.clearRect(0, 0, width, height);
-        if (previewMode === "classic") drawClassic();
-        else drawRing(true);
+        drawDisplay(previewMode, true);
       }
     } finally {
       ctx = previous.ctx;
@@ -1012,9 +1053,8 @@ export function setupSignalPage(
     palette(now);
     smoothBands(now);
     ctx.clearRect(0, 0, width, height);
-    if (mode === "classic") drawClassic();
-    else if (mode === "spectrum") drawSpectrum(now);
-    else drawRing();
+    if (mode === "spectrum") drawSpectrum(now);
+    else drawDisplay(mode);
     if (traceDirty) { drawTrace(); traceDirty = false; }
     const available = snapshot?.available,
       transport = state?.transport,
@@ -1253,16 +1293,19 @@ export function setupSignalPage(
         lastRead = 0;
       }
       const src = album?.coverUrl ?? "";
-      if (src !== cover.getAttribute("src")) {
+      if (src !== (cover.getAttribute("src") ?? "")) {
+        trail?.coverChanged();
         if (src) cover.src = src;
-        else cover.removeAttribute("src");
+        else {
+          cover.removeAttribute("src");
+          if (trail && Object.keys(previewTargets).length) paintPreviews(previewTargets);
+        }
         classicGround.style.backgroundImage = src
           ? `url(${JSON.stringify(src)})`
           : "none";
       }
-      setText(trackTitle, next.currentTrack?.title ?? trUi("暂无信号"));
-      setText(trackArtist, next.currentTrack?.artist ?? trUi("等待播放"));
-      setText(largeTime, time(next.currentTime));
+      syncCaptions();
+      setText(largeTime, inTrail() && (!next.currentTrack || !Number.isFinite(next.currentTime)) ? "--:--" : time(next.currentTime));
       const currentTimeText = `${time(next.currentTime)} / ${time(next.duration)}`;
       setText(traceTime, currentTimeText);
       const disabled = !next.duration;
@@ -1295,8 +1338,9 @@ export function setupSignalPage(
       themeObserver?.disconnect();
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("keydown", archiveKeydown, true);
-      cover.onload = null;
+      cover.onload = cover.onerror = null;
       rings.forEach((img) => (img.onload = null));
+      trail?.dispose();
       previewTargets = {};
       root.remove();
     },

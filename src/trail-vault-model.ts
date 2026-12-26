@@ -4,25 +4,30 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 // The upper gate is an optical enlargement of the positive in the lower feed.
 // All coordinates are in the machine's frame; +Z faces the operator.
-export const gate = { y: 0.64, z: 0.745, size: 3.16 };
-export const feed = { y: -1.99, z: 0.69, size: 0.96, guardZ: 0.794 };
+export const gate = { y: 0.66, z: 0.82, size: 3.36 };
+export const feed = { y: -2.085, z: 1.01, size: 1.135, guardZ: 1.115 };
 export type Span = 1 | 2 | 3;
 
-const pitch = 1.14;
+const pitch = 1.34;
 const sides = [-1, 1] as const;
 const tau = Math.PI * 2;
+type Point = [number, number, number];
 type Stock = readonly [day: number, night: number, polished?: boolean];
-const shell: Stock = [0xe9e4d3, 0x595553];
-const panel: Stock = [0xc9c4b2, 0x383535];
-const lip: Stock = [0xfaf6e8, 0xa59e8e];
-const alloy: Stock = [0xb7b6af, 0x958f88, true];
-const nickel: Stock = [0xf2eee1, 0xddd3bc, true];
-const gunmetal: Stock = [0x676662, 0x5a5654, true];
-const carbon: Stock = [0x343333, 0x292729];
-const rubber: Stock = [0x171516, 0x111012];
-const copper: Stock = [0xce6318, 0xe18142];
-const anodized: Stock = [0x8b451e, 0xbd7139, true];
-const sage: Stock = [0x629e90, 0x87c0af];
+const shell: Stock = [0xf1e9d6, 0xbdb6a6];
+const panel: Stock = [0x9d998c, 0x484d51];
+const lip: Stock = [0xfff8e6, 0xeee7d5];
+const alloy: Stock = [0xb8b9b4, 0x9fa3a5, true];
+const nickel: Stock = [0xefeee9, 0xe9e4d8, true];
+const gunmetal: Stock = [0x515453, 0x555a5d, true];
+const carbon: Stock = [0x2b2a29, 0x2a2d32];
+const rubber: Stock = [0x171516, 0x141315];
+const copper: Stock = [0xca531b, 0xf98739];
+const anodized: Stock = [0x9a4526, 0xe29749, true];
+const brass: Stock = [0xd6a560, 0xf6bf6f, true];
+
+function polar(radius: number, angle: number, z: number): Point {
+  return [radius * Math.cos(angle), gate.y + radius * Math.sin(angle), z];
+}
 
 /** Accumulate a rigid part in shop coordinates, then submit it as one batch.
  * A second draw for bright metal is useful on the large, fixed casting only. */
@@ -51,12 +56,28 @@ class Jig {
     this.mill(stock, s, x, y, z, d);
   }
 
-  arc(stock: Stock, z: number, inner: number, outer: number, begin: number, end: number, depth: number) {
+  arc(stock: Stock, z: number, inner: number, outer: number, begin: number, end: number, depth: number, y = gate.y) {
     const s = new THREE.Shape();
     s.absarc(0, 0, outer, begin, end, false);
     s.absarc(0, 0, inner, end, begin, true);
     s.closePath();
-    this.mill(stock, s, 0, gate.y, z, depth);
+    this.mill(stock, s, 0, y, z, depth);
+  }
+
+  // [radius, axial station] pairs describe the machined cross-section of a
+  // race, rather than a stack of opaque discs filling the optical tunnel.
+  race(stock: Stock, profile: [number, number][], y = gate.y) {
+    const g = new THREE.LatheGeometry(profile.map(p => new THREE.Vector2(...p)), 112);
+    this.add(g.rotateX(Math.PI / 2), stock, 0, y, 0);
+  }
+
+  rod(stock: Stock, radius: number, start: Point, end: Point, segments = 12) {
+    const a = new THREE.Vector3(...start), b = new THREE.Vector3(...end);
+    const direction = b.clone().sub(a);
+    const g = new THREE.CylinderGeometry(radius, radius, direction.length(), segments);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize()));
+    a.lerp(b, 0.5);
+    this.add(g, stock, a.x, a.y, a.z);
   }
 
   private mill(stock: Stock, s: THREE.Shape, x: number, y: number, z: number, depth: number) {
@@ -80,7 +101,7 @@ class Jig {
     this.box(carbon, x, y, seat + 0.022, r * 1.48, r * 0.39, 0.003, 0, x * 9 + y);
   }
 
-  wire(stock: Stock, radius: number, points: [number, number, number][]) {
+  wire(stock: Stock, radius: number, points: Point[]) {
     const path = new THREE.CatmullRomCurve3(points.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
     this.add(new THREE.TubeGeometry(path, 28, radius, 8), stock, 0, 0, 0);
   }
@@ -105,7 +126,11 @@ class Jig {
       let i = 0;
       for (const { count, stock } of ranges) {
         c.setHex(stock[night ? 1 : 0]);
-        for (const end = i + count; i < end; i++) colors.setXYZ(i, c.r, c.g, c.b);
+        for (const end = i + count; i < end; i++) {
+          // Baked falloff down the bore also survives the no-shadow preset.
+          const light = 0.44 + 0.56 * THREE.MathUtils.smoothstep(geometry.attributes.position.getZ(i), -1.92, 0.36);
+          colors.setXYZ(i, c.r * light, c.g * light, c.b * light);
+        }
       }
       colors.needsUpdate = true;
     };
@@ -113,219 +138,291 @@ class Jig {
   }
 }
 
+/** A long open optical tube, with triangular webs between the two unequal
+ * flanges. The ribs have actual gaps: the print behind is visible through it. */
+function chamber(j: Jig, wheel: Jig) {
+  j.race(alloy, [[2.83, -1.98], [2.9, -1.95], [2.91, -1.89], [2.91, -1.79],
+    [2.87, -1.76], [2.64, -1.76], [2.6, -1.8], [2.6, -1.95], [2.83, -1.98]]);
+  j.race(carbon, [[2.47, -1.93], [2.53, -1.85], [2.53, -0.64], [2.24, -0.64],
+    [2.18, -0.68], [2.16, -1.92], [2.47, -1.93]]);
+  j.race(brass, [[2.55, -1.24], [2.57, -1.23], [2.57, -1.16], [2.5, -1.15]]);
+  for (let i = 0; i < 24; i++) {
+    const a = tau * i / 24;
+    const low = polar(2.8, a, -1.76), high = polar(2.69, a + tau / 48, -0.59);
+    j.rod(i % 3 ? alloy : nickel, i % 3 ? 0.034 : 0.055, low, high, 8);
+    j.rod(gunmetal, 0.031, high, polar(2.8, a + tau / 24, -1.76), 8);
+    j.rod(carbon, 0.083, low, polar(2.8, a, -1.66), 8);
+  }
+  // Turned outer barrel, gasket and lip. The open sectors of the tiled
+  // collar expose the dark running rail and its closer-set registration marks.
+  j.race(gunmetal, [[2.64, -0.69], [2.76, -0.64], [2.78, -0.58], [2.78, -0.43],
+    [2.72, -0.38], [2.72, -0.07], [2.68, -0.01], [2.36, -0.01], [2.25, -0.62], [2.64, -0.69]]);
+  j.race(nickel, [[2.715, -0.32], [2.745, -0.3], [2.745, -0.245], [2.72, -0.22]]);
+  j.race(rubber, [[2.69, -0.07], [2.69, 0.048], [2.385, 0.048], [2.385, -0.12]]);
+  j.race(alloy, [[2.405, -0.21], [2.405, 0.109], [2.393, 0.135], [2.365, 0.135],
+    [2.35, 0.11], [2.35, 0.022], [2.08, 0.022], [2.015, -0.16], [1.89, -1.7], [1.98, -1.78]]);
+  for (let i = 0; i < 12; i++) {
+    const a = (i - 0.5) * tau / 12;
+    if (i === 0 || i === 4 || i === 7) {
+      for (let k = 0; k < 8; k++) {
+        const t = a + (k + 0.5) * tau / 96;
+        j.box(k % 4 === 0 ? brass : alloy, ...polar(2.553, t, 0.089), 0.168, 0.031, 0.041, 0, t);
+      }
+      continue;
+    }
+    const b = a + tau / 12;
+    j.arc(i === 1 ? copper : i === 6 ? panel : shell, 0.215, 2.434, 2.684, a + 0.014, b - 0.014, 0.167);
+    for (const t of [a + 0.061, b - 0.061]) j.pin(...polar(2.56, t, 0.215), 0.032);
+  }
+  // The capstan is the entire moving calibrated annulus inside the barrel,
+  // not an unrelated reel. Its angular travel comes directly from film pitch.
+  wheel.race(carbon, [[2.335, 0.028], [2.335, 0.131], [2.305, 0.162], [2.13, 0.162],
+    [2.084, 0.119], [2.084, 0.028], [2.335, 0.028]], 0);
+  wheel.race(nickel, [[2.137, 0.146], [2.137, 0.166], [2.11, 0.175], [2.09, 0.166], [2.09, 0.12]], 0);
+  for (let i = 0; i < 96; i++) {
+    const a = i * tau / 96;
+    wheel.box(i % 8 ? alloy : lip, 2.221 * Math.cos(a), 2.221 * Math.sin(a), 0.167,
+      i % 8 ? 0.055 : 0.133, i % 8 ? 0.013 : 0.035, 0.005, 0, a);
+  }
+  for (let i = 0; i < 3; i++) {
+    const a = i * tau / 3 + 0.19;
+    wheel.arc(copper, 0.198, 2.16, 2.29, a, a + 0.26, 0.03, 0);
+  }
+}
+
 function enlarger(j: Jig) {
   const y = gate.y;
-  const first = -0.28 * Math.PI, last = Math.PI - first;
-  j.plate(carbon, 0, 0.39, -0.12, 4.42, 3.22, 0.91, 0.28);
-  j.arc(gunmetal, 0.04, 1.41, 2.19, first, last, 0.83);
-  j.arc(rubber, 0.15, 1.47, 2.15, first, last, 0.32);
-  j.arc(alloy, 0.22, 1.55, 1.9, first, last, 0.31);
-  // Radial expansion joints follow the casting, not the edge of the album.
-  const step = (last - first) / 9;
-  for (let i = 0; i < 9; i++) {
-    const a = first + i * step, b = a + step;
-    j.arc(i === 4 ? copper : shell, 0.29, 1.93, 2.13, a + 0.015, b - 0.015, 0.14);
-    for (const t of [a + 0.065, b - 0.065]) j.pin(2.04 * Math.cos(t), y + 2.04 * Math.sin(t), 0.29, 0.029);
-  }
-  j.plate(gunmetal, 0, y, 0.35, 3.53, 3.53, 0.56, 0.17);
-  j.plate(rubber, 0, y, 0.41, 3.59, 3.59, 0.06, 0.16);
-  j.plate(shell, 0, y, 0.59, 3.62, 3.62, 0.18, 0.15);
-  j.plate(alloy, 0, y, 0.63, 3.46, 3.46, 0.04, 0.08);
-  j.box(carbon, 0, y, 0.715, 3.39, 3.39, 0.085, 0.035);
-  j.box(rubber, 0, y, 0.73, 3.27, 3.27, 0.015);
-  j.box(lip, 0, y, gate.z - 0.004, gate.size + 0.042, gate.size + 0.042, 0.011);
+  // The central print is suspended across the bore, rather than being a
+  // door on a solid cabinet. Its neutral matte also holds non-square artwork.
+  j.plate(gunmetal, 0, y, 0.686, 3.57, 3.57, 0.245, 0.119);
+  j.plate(alloy, 0, y, 0.744, 3.538, 3.538, 0.058, 0.081);
+  j.box(carbon, 0, y, 0.803, 3.477, 3.477, 0.059, 0.02);
+  j.box(rubber, 0, y, gate.z - 0.003, 3.412, 3.412, 0.014);
   for (const side of sides) {
+    const x = 1.92 * side;
     for (const top of sides) {
-      j.pin(side * 1.69, y + top * 1.69, 0.635, 0.034);
-      j.box(gunmetal, side * 1.975, y + top * 0.93, 0.68, 0.31, 0.26, 0.59, 0.034);
+      const v = y + top * 1.038;
+      const t = Math.atan2(top * 1.31, side * 2.21);
+      j.rod(gunmetal, 0.095, polar(2.56, t, 0.21), [x, v, 0.611]);
+      j.rod(nickel, 0.052, [x, v, 0.612], [side * 1.724, v, 0.612]);
+      j.box(carbon, x, v, 0.773, 0.337, 0.216, 0.258, 0.027);
+      j.pin(side * 1.71, y + top * 1.71, 0.803, 0.022);
+      // Registration brackets sit outboard of the emulsion on both axes.
+      j.box(lip, side * 1.538, y + top * 1.712, 0.806, 0.279, 0.018, 0.003);
+      j.box(lip, side * 1.712, y + top * 1.538, 0.806, 0.018, 0.279, 0.003);
     }
-    j.box(rubber, side * 1.935, y, 0.56, 0.14, 1.7, 0.23, 0.024);
-    j.box(nickel, side * 1.935, y, 0.61, 0.08, 1.7, 0.05, 0.02);
+    j.rod(nickel, 0.043, [x, y - 1.28, 0.635], [x, y + 1.28, 0.635]);
+    j.rod(brass, 0.021, [x + side * 0.084, y - 1.14, 0.64], [x + side * 0.084, y + 1.14, 0.64]);
   }
 }
 
 function gripper(side: number) {
   const j = new Jig();
   for (const top of sides) {
-    const y = gate.y + top * 0.93;
+    const y = gate.y + top * 1.038;
     // Pads bear only on the metal surround. Even fully seated they are
     // outside the paper margin, and rack outwards to release the gate.
-    j.box(rubber, side * 1.689, y, 0.755, 0.114, 0.265, 0.04, 0.009);
-    j.box(copper, side * 1.85, y, 0.835, 0.445, 0.235, 0.08, 0.033);
-    j.box(anodized, side * 1.865, y, 0.838, 0.032, 0.195, 0.003);
-    j.disc(carbon, side * 2, y, 0.848, 0.092, 0.168);
-    j.pin(side * 2, y, 0.848, 0.058);
+    j.box(rubber, side * 1.755, y, 0.835, 0.081, 0.198, 0.032, 0.009);
+    j.plate(shell, side * 1.901, y, 0.903, 0.34, 0.179, 0.068, 0.036);
+    j.box(copper, side * 1.802, y, 0.908, 0.061, 0.163, 0.005);
+    j.disc(gunmetal, side * 1.999, y, 0.925, 0.081, 0.152);
+    j.pin(side * 1.999, y, 0.925, 0.046);
   }
   return j;
 }
 
-function drive(j: Jig, wheel: Jig, x: number, width: number) {
-  const y = 0.79, r = Math.min(width * 0.405, 0.85);
-  j.disc(rubber, x, y, 0.085, r * 1.12, 0.18);
-  j.disc(sage, x, y, 0.123, r * 1.075, 0.038);
-  j.disc(carbon, x, y, 0.174, r * 1.04, 0.051);
-  j.disc(rubber, x, y, 0.218, r, 0.044);
-  // The rotating face, its recesses and hub are a single balanced assembly.
-  wheel.disc(gunmetal, 0, 0, 0.258, r * 0.945, 0.04);
-  wheel.disc(alloy, 0, 0, 0.321, r * 0.89, 0.063);
-  for (let i = 0; i < 6; i++) {
-    const a = tau * i / 6;
-    const dx = r * 0.61 * Math.sin(a), dy = r * 0.61 * Math.cos(a);
-    wheel.disc(nickel, dx, dy, 0.325, r * 0.211, 0.004);
-    wheel.disc(rubber, dx, dy, 0.33, r * 0.185, 0.005);
-    wheel.box(i ? carbon : copper, 0.807 * r * Math.sin(a), 0.807 * r * Math.cos(a), 0.34, r * 0.068, r * 0.153, 0.01, 0, -a);
-  }
-  wheel.disc(anodized, 0, 0, 0.358, r * 0.332, 0.037);
-  wheel.disc(carbon, 0, 0, 0.397, r * 0.265, 0.039);
-  wheel.pin(0, 0, 0.397, 0.103 * r);
-  // Service loop between the capstan and the transport. The cables end in
-  // separate sockets, with slack on the operator side of the casting.
+function outriggers(j: Jig, half: number, span: Span) {
+  // Both long spars carry the weight into the two end blocks of the bridge.
   for (const side of sides) {
-    const left = x - width * 0.31 + side * 0.083;
-    const right = x + width * 0.31 + side * 0.083;
-    const z = 0.354 + side * 0.054;
-    for (const u of [left, right]) {
-      j.disc(gunmetal, u, -0.415, 0.18, 0.079, 0.26);
-      j.disc(nickel, u, -0.415, 0.225, 0.061, 0.045);
-      j.disc(rubber, u, -0.415, 0.278, 0.047, 0.053);
-    }
-    j.wire(side === 1 ? copper : rubber, 0.031, [
-      [left, -0.415, 0.269], [left, -0.46, z], [left + 0.071, -0.8, z + 0.06],
-      [x, -0.966 + 0.065 * side, z + 0.09], [right - 0.07, -0.77, z + 0.075],
-      [right, -0.475, z], [right, -0.415, 0.269],
+    const a = Math.atan2(-0.75, side * 2.53);
+    const lug: Point = [side * (half - 0.44), -1.29, 0.43];
+    j.rod(gunmetal, 0.118, polar(2.68, a, -0.39), lug);
+    j.rod(alloy, 0.056, polar(2.8, a, -1.785), lug);
+    j.rod(nickel, 0.039, polar(2.65, a, -0.27), [lug[0], lug[1] + 0.11, lug[2]]);
+  }
+  if (span === 1) return null;
+  // A single cantilevered, screen-printed identity plate, not a second door.
+  const large = span === 3, x = large ? -3.93 : -3.36, y = large ? 0.17 : -0.026;
+  const width = large ? 1.86 : 1.256, height = width * 0.746;
+  for (const side of sides) {
+    const from: Point = [x + 0.23 * side, y + height / 2 - 0.073, 0.415];
+    const angle = Math.PI - 0.57 + 0.096 * side;
+    j.rod(side < 0 ? alloy : gunmetal, side < 0 ? 0.052 : 0.095, from, polar(2.567, angle, 0.215));
+    j.rod(alloy, 0.058, [x + width * 0.31 * side, y - height / 2, 0.47],
+      [x + width * 0.43 * side, -1.33, 0.5]);
+  }
+  j.plate(carbon, x, y, 0.589, width + 0.21, height + 0.195, 0.281, 0.112);
+  j.plate(alloy, x, y, 0.649, width + 0.152, height + 0.135, 0.06, 0.081);
+  j.box(rubber, x, y, 0.724, width + 0.064, height + 0.059, 0.075, 0.022);
+  j.box(anodized, x - width / 2 - 0.093, y, 0.668, 0.029, height * 0.68, 0.08);
+
+  // Only one sector is serviced. Three hoses with distinct ferrules follow
+  // the same curve, with a little extra length to accommodate the carriage.
+  const terminal = half - 0.732;
+  j.plate(gunmetal, 2.665, 0.74, 0.278, 0.37, 0.79, 0.35, 0.08);
+  j.plate(panel, terminal, -1.174, 0.799, 0.875, 0.308, 0.521, 0.075);
+  j.box(carbon, terminal, -1.125, 0.819, 0.662, 0.155, 0.02);
+  for (let i = -1; i <= 1; i++) {
+    const v = 0.74 + i * 0.218, u = terminal + i * 0.219;
+    const finish = i === 1 ? brass : nickel;
+    j.disc(rubber, 2.673, v, 0.337, 0.097, 0.059);
+    j.disc(finish, 2.673, v, 0.422, 0.073, 0.085);
+    j.disc(carbon, 2.673, v, 0.472, 0.061, 0.05);
+    j.rod(finish, 0.091, [u, -1.02, 0.524], [u, -0.935, 0.524]);
+    j.rod(rubber, 0.064, [u, -0.935, 0.524], [u, -0.846, 0.524]);
+    j.wire(i === 0 ? copper : rubber, i === 0 ? 0.041 : 0.047, [
+      [2.673, v, 0.46], [2.712, v, 0.58], [2.943, v - 0.068, 0.734],
+      [2.82 + (u - 2.82) * 0.55, v - 0.26, 0.784], [u - 0.097, -0.114 + i * 0.146, 0.711],
+      [u, -0.665, 0.562], [u, -0.863, 0.524],
     ]);
   }
-}
-
-function sideBays(j: Jig, wheel: Jig, half: number) {
-  const width = half - 2.61, x = 2.35 + width / 2;
-  for (const side of sides) {
-    j.plate(gunmetal, side * x, 0.26, -0.18, width + 0.19, 3.32, 0.85, 0.19);
-    j.plate(rubber, side * x, 0.26, -0.133, width + 0.09, 3.23, 0.047, 0.16);
-    j.plate(shell, side * x, 0.25, -0.065, width, 3.15, 0.068, 0.14);
-    j.box(alloy, side * (x + width / 2 - 0.088), 0.16, -0.029, 0.029, 2.68, 0.036);
-    for (const end of sides) j.pin(side * (x + end * (width / 2 - 0.133)), 1.676, -0.065, 0.032);
-  }
-  drive(j, wheel, x, width);
-  const w = width - 0.205, h = Math.min(w * 1.09, 1.58);
-  j.plate(gunmetal, -x, 0.717, 0.013, w + 0.03, h + 0.04, 0.078, 0.068);
-  j.box(rubber, -x, 0.717, 0.077, w - 0.013, h, 0.064, 0.029);
-  j.box(panel, -x, -0.608, 0.008, w, 0.75, 0.073, 0.024);
-  const vents = Math.floor((w - 0.2) / 0.115);
-  for (let i = 0; i < vents; i++) {
-    const u = -x + (i - (vents - 1) / 2) * 0.115;
-    j.box(lip, u, -0.602, 0.014, 0.059, 0.44, 0.006);
-    j.box(carbon, u, -0.582, 0.019, 0.059, 0.421, 0.005);
-  }
-  return { x: -x, y: 0.717, z: 0.082, width: w - 0.1, height: h - 0.092 };
+  return { x, y, z: 0.728, width, height };
 }
 
 function transport(j: Jig, band: Jig, half: number, aperture: number, span: Span) {
   const y = feed.y;
-  j.plate(carbon, 0, y, 0.42, half * 2, 1.59, 1.45, 0.115);
-  j.box(rubber, 0, y, 0.666, aperture * 2 + 0.28, 1.26, 0.246, 0.036);
+  j.box(rubber, 0, y, 0.989, aperture * 2 + 0.26, 1.442, 0.45, 0.028);
   for (const side of sides) {
     const x = side * (half + aperture) / 2;
-    j.box(gunmetal, side * (half - 0.69), -2.841, 0.34, 0.89, 0.156, 1.01, 0.047);
-    j.box(rubber, side * (half - 0.69), -2.924, 0.34, 0.78, 0.052, 0.96, 0.019);
-    j.plate(panel, x, y, feed.guardZ, half - aperture - 0.045, 1.491, 0.085, 0.089);
-    // Open-backed guards leave a continuous channel at film depth.
-    for (const end of sides) j.box(gunmetal, x, y + end * 0.668, 0.709, 0.77, 0.115, 0.289, 0.016);
-    j.disc(carbon, x, y, 0.812, 0.347, 0.018);
-    j.disc(alloy, x, y, 0.871, 0.289, 0.059);
-    j.disc(gunmetal, x, y, 0.898, 0.23, 0.027);
-    j.disc(rubber, x, y, 0.917, 0.134, 0.019);
-    j.pin(x, y, 0.917, 0.078);
-    for (const end of sides) j.pin(x + side * 0.31, y + end * 0.57, feed.guardZ);
-    const v = y + side * 0.663;
-    j.box(panel, 0, v, 0.605, aperture * 2, 0.181, 0.184, 0.023);
-    j.box(gunmetal, 0, v, 0.675, aperture * 2, 0.094, 0.07, 0.014);
-    j.box(nickel, 0, v, 0.743, aperture * 2, 0.064, 0.068, 0.032);
-    // Two pressure shoes frame the central positive without touching the art.
-    j.box(rubber, 0, v, 0.782, 1.128, 0.213, 0.039, 0.018);
-    j.box(copper, 0, v, 0.839, 1.057, 0.163, 0.057, 0.016);
-    for (const end of sides) j.pin(end * 0.423, v, 0.839, 0.027);
-    j.box(lip, 0, v, 0.843, 0.028, 0.151, 0.004);
+    // Twin machined runners take the film in front of the chamber. The
+    // pressure jaws land above/below it; neither touches a moving image.
+    const v = y + side * 0.78;
+    j.box(carbon, 0, v, 0.923, 2 * half, 0.158, 0.628, 0.027);
+    j.rod(nickel, 0.055, [-half, v, 1.022], [half, v, 1.022], 20);
+    j.rod(alloy, 0.032, [-half, v + side * 0.136, 0.56], [half, v + side * 0.136, 0.56]);
+    j.plate(gunmetal, 0, v, 1.142, 1.284, 0.216, 0.067, 0.047);
+    j.box(copper, 0, v, 1.189, 0.822, 0.182, 0.047, 0.012);
+    j.box(rubber, 0, v, 1.195, 0.073, 0.182, 0.006);
+    j.box(lip, 0, v, 1.199, 0.024, 0.182, 0.004);
+    for (const end of sides) {
+      j.pin(end * 0.521, v, 1.142, 0.037);
+      j.box(gunmetal, x, y + end * 0.759, 1.029, 0.91, 0.108, 0.11, 0.016);
+      j.rod(brass, 0.076, [x - 0.47, y + end * 0.78, 1.022], [x + 0.47, y + end * 0.78, 1.022]);
+    }
+    j.plate(carbon, x, y, 0.927, half - aperture - 0.025, 1.825, 0.69, 0.144);
+    // The feed end has a sprung brake; the other end is a keyed drive.
+    const z = feed.guardZ;
+    j.plate(side < 0 ? shell : alloy, x, y, z, half - aperture - 0.045, 1.667, 0.085, 0.119);
+    if (side < 0) {
+      j.box(carbon, x, y + 0.198, z + 0.02, 0.879, 0.811, 0.02, 0.009);
+      for (let i = 0; i < 9; i++) {
+        j.box(i === 8 ? copper : alloy, x, y - 0.125 + i * 0.08, z + 0.062, 0.823, 0.041, 0.042);
+      }
+      j.rod(gunmetal, 0.107, [x - 0.392, y - 0.471, z + 0.05], [x + 0.392, y - 0.471, z + 0.05]);
+      for (const end of sides) j.pin(x + end * 0.302, y - 0.471, z + 0.15, 0.046);
+    } else {
+      j.disc(gunmetal, x, y, z + 0.059, 0.485, 0.059);
+      j.disc(nickel, x, y, z + 0.11, 0.44, 0.051);
+      j.disc(rubber, x, y, z + 0.127, 0.382, 0.017);
+      j.disc(anodized, x, y, z + 0.174, 0.241, 0.047);
+      j.disc(carbon, x, y, z + 0.207, 0.193, 0.033);
+      j.pin(x, y, z + 0.207, 0.095);
+      for (let i = 0; i < 8; i++) {
+        j.disc(i === 3 ? copper : nickel, x + Math.cos(i * tau / 8) * 0.31,
+          y + Math.sin(i * tau / 8) * 0.31, z + 0.133, 0.034, 0.006);
+      }
+      for (const end of sides) j.box(carbon, x, y + end * 0.647, z + 0.003, 0.764, 0.027, 0.003);
+    }
   }
   // Five perforations per positive, plus one hidden under each end guard.
   for (const side of sides) {
-    j.box(carbon, 0, y + 0.497 * side, 0.68, aperture * 2, 0.016, 0.014);
+    j.box(gunmetal, 0, y + 0.591 * side, 0.998, aperture * 2, 0.012, 0.009);
     for (let i = -span * 5 - 3; i <= span * 5 + 3; i++) {
-      band.box(panel, pitch * i / 5, y + side * 0.549, 0.674, 0.108, 0.049, 0.008);
+      band.box(panel, pitch * i / 5, y + side * 0.659, 1.002, 0.122, 0.061, 0.013);
     }
   }
 }
 
-// A short soft contact footprint below the feet, separate from cast shadows
-// between the actual parts. It fades to zero over the host's own clear colour.
-function footprint(half: number) {
-  const w = 128, h = 48, bytes = new Uint8Array(w * h * 4);
+// Contact matte on the print behind the instrument. This separate, unlit
+// receiver preserves the silhouette even if cast shadows are switched off.
+function footprint(half: number, label: ReturnType<typeof outriggers>) {
+  const w = 256, h = 144, bytes = new Uint8Array(w * h * 4);
+  const width = 2 * half + 1.28, height = 8;
   for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) {
-    const x = Math.abs((u / (w - 1) * 2 - 1) * (half + 0.5));
-    const z = v / (h - 1) * 2 - 1;
-    const body = Math.exp(-4 * Math.max(0, x - half + 0.72) ** 2 - z * z * 6);
-    const foot = Math.exp(-((x - half + 0.69) ** 2) * 5 - z * z * 14);
-    bytes.set([255, 255, 255, Math.round(98 * body + 81 * foot)], (v * w + u) * 4);
+    const x = (u / (w - 1) - 0.5) * width, y = (v / (h - 1) - 0.5) * height;
+    const drum = Math.hypot(x - 0.235, y - gate.y - 0.124) - 2.655;
+    const rail = Math.max(Math.abs(x) - half, Math.abs(y - feed.y) - 0.85);
+    const dial = label ? Math.max(Math.abs(x - label.x) - label.width / 2, Math.abs(y - label.y) - label.height / 2) : Infinity;
+    const d = Math.min(drum, rail, dial);
+    const alpha = 122 - 82 * THREE.MathUtils.smoothstep(d, -0.08, 0.1) - 40 * THREE.MathUtils.smoothstep(d, -0.13, 0.34);
+    bytes.set([255, 255, 255, Math.round(alpha)], (v * w + u) * 4);
   }
   const map = new THREE.DataTexture(bytes, w, h);
   map.magFilter = map.minFilter = THREE.LinearFilter;
   map.needsUpdate = true;
-  const material = new THREE.MeshBasicMaterial({ map, color: 0x100e0b, transparent: true, depthWrite: false, toneMapped: false });
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(half * 2 + 1, 3.37), material);
+  const material = new THREE.MeshBasicMaterial({ map, color: 0x0b0b0c, transparent: true, depthWrite: false, toneMapped: false });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material);
   floor.name = "Footprint";
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.set(0.088, -2.953, -0.137);
   return floor;
 }
 
+function machinedAlloy() {
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.29, metalness: 0.47, toneMapped: false });
+  // Long overhead reflectors only in the metal pass. Their highlights follow
+  // the bevel normals, without a PMREM capture or touching the album shaders.
+  material.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
+      vec3 eye = normalize(vViewPosition);
+      vec3 beam = reflect(-eye, normal);
+      float strip = 1.0 - smoothstep(.026, .145, abs(beam.y - .57 + .15 * beam.x));
+      float edge = 1.0 - smoothstep(.018, .081, abs(beam.x - .76));
+      float rim = pow(1.0 - clamp(dot(normal, eye), 0.0, 1.0), 3.0);
+      vec3 lamps = vec3(1.0, .93, .77) * strip + vec3(.71, .84, 1.0) * (.74 * edge + rim);
+      outgoingLight += lamps * (.07 + diffuseColor.rgb * .62);
+      #include <opaque_fragment>
+    `);
+  };
+  material.customProgramCacheKey = () => "trail-turned-metal-v1";
+  return material;
+}
+
 export function createVaultModel(span: Span) {
-  const aperture = (span + 0.5) * pitch, half = aperture + 1.055;
+  const aperture = (span + 0.5) * pitch, half = aperture + 1.22;
   const root = new THREE.Group();
-  const enamel = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.52, metalness: 0.085, toneMapped: false });
-  const steel = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.31, metalness: 0.32, toneMapped: false });
+  const enamel = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.43, metalness: 0.085, toneMapped: false });
+  const steel = machinedAlloy();
   const housing = new Jig(), belt = new Jig(), rotor = new Jig();
+  chamber(housing, rotor);
   enlarger(housing);
   transport(housing, belt, half, aperture, span);
-  const label = span > 1 ? sideBays(housing, rotor, half) : null;
+  const label = outriggers(housing, half, span);
   const fixed = housing.cast("Vault casting", enamel, steel);
   fixed.mesh.castShadow = true;
   const film = belt.cast("Film transport", enamel);
   const jaws = sides.map(side => gripper(side).cast("Gate shoe", enamel));
-  const parts = [fixed, film, ...jaws];
-  const wheel = label ? rotor.cast("Capstan", steel) : null;
-  if (wheel && label) {
-    wheel.mesh.position.set(-label.x, 0.79, 0);
-    parts.push(wheel);
-  }
-  const floor = footprint(half);
-  const key = new THREE.DirectionalLight(0xfff4e4, 3.03);
-  key.position.set(-6, 8, 10);
+  const wheel = rotor.cast("Capstan", steel);
+  wheel.mesh.position.y = gate.y;
+  const parts = [fixed, film, ...jaws, wheel];
+  const floor = footprint(half, label);
+  const key = new THREE.DirectionalLight(0xfff4e4, 4.53);
+  key.position.set(-4.8, 7, 5.95);
   key.castShadow = true;
   // The embossed housing is the only caster. The small moving assemblies
   // receive its shadows, and never leave a baked silhouette behind.
-  Object.assign(key.shadow.camera, { left: -6, right: 6, top: 4.8, bottom: -4.8, near: 5, far: 24 });
+  Object.assign(key.shadow.camera, { left: -6.4, right: 6.4, top: 5.9, bottom: -5.9, near: 2, far: 20 });
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.mapSize.set(1024, 1024);
-  Object.assign(key.shadow, { autoUpdate: false, needsUpdate: true, bias: -0.00018, normalBias: 0.009, radius: 1.8 });
-  const edge = new THREE.DirectionalLight(0xd7edff, 2.23);
-  edge.position.set(7, 3, -4);
-  const sky = new THREE.HemisphereLight(0xfffcf2, 0xaba6a1, 1.74);
+  Object.assign(key.shadow, { autoUpdate: false, needsUpdate: true, bias: -0.00018, normalBias: 0.009, radius: 1.32 });
+  const edge = new THREE.DirectionalLight(0xd7edff, 2.3);
+  edge.position.set(6.4, 7.5, -5);
+  const sky = new THREE.HemisphereLight(0xfffcf2, 0x8b8480, 1.05);
   root.add(floor, key, edge, sky, ...parts.map(p => p.mesh));
   let dark: boolean | undefined;
   return {
-    root, span, aperture, pitch, half, label, floor,
+    root, span, aperture, pitch, label, floor, casting: fixed.mesh,
     setNight(night: boolean) {
       if (dark === night) return;
       dark = night;
       for (const p of parts) p.paint(night);
-      sky.intensity = night ? 1.43 : 1.74;
-      edge.intensity = night ? 3.1 : 2.23;
+      key.intensity = night ? 4.06 : 4.53;
+      sky.intensity = night ? 0.79 : 1.05;
+      edge.intensity = night ? 3.95 : 2.3;
     },
     pose(travel: number, turn: number, release: number) {
       film.mesh.position.x = (travel * 5 - Math.round(travel * 5)) * pitch / 5;
-      if (wheel) wheel.mesh.rotation.z = turn * (tau / 8);
-      jaws[0].mesh.position.x = -0.091 * release;
-      jaws[1].mesh.position.x = 0.091 * release;
+      wheel.mesh.rotation.z = turn * (tau / 32);
+      jaws[0].mesh.position.x = -0.126 * release;
+      jaws[1].mesh.position.x = 0.126 * release;
     },
     dispose() {
       for (const p of parts) p.mesh.geometry.dispose();

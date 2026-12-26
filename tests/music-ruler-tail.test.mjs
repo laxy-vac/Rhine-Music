@@ -55,7 +55,7 @@ function fixture(t) {
     assert.ok(frames.size <= 1);
     for (const fn of [...frames]) { frames.delete(fn); fn(now); }
   };
-  return { ruler, buttons: host.children, advance, media, frames };
+  return { ruler, host, buttons: host.children, advance, media, frames };
 }
 
 function group(key, length) {
@@ -64,6 +64,24 @@ function group(key, length) {
     return { index: 1000 * key + row, title: `Track ${key}/${row}` };
   } };
 }
+
+test('a wider instrument pitch and a return to the original theme preserve focus and every target', t => {
+  const { ruler, host, buttons } = fixture(t);
+  ruler.update(group(1, 20), 1005, true, undefined, 5);
+  const target = buttons.find(button => button.active);
+  target.focus();
+  const labels = buttons.map(b => b.dataset.select);
+  const refresh = (width, gap) => {
+    globalThis.getComputedStyle = () => ({ getPropertyValue: name => ({'--tick-width': width, '--tick-gap': gap})[name] ?? '' });
+    ruler.refreshMetrics();
+    assert.equal(host.style.width, `${(12 * width + 11 * gap).toFixed(3)}px`);
+    assert.equal(target.style.transform, `translate3d(${(5 * (width + gap)).toFixed(3)}px, 0, 0)`);
+    assert.equal(document.activeElement, target);
+    assert.equal(buttons.filter(b => !b.disabled).length, 12);
+    assert.deepEqual(buttons.map(b => b.dataset.select), labels);
+  };
+  refresh(19, 1); refresh(3, 8);
+});
 
 test('synchronous large jumps publish only the final hit targets, including the reverse jump', t => {
   const { ruler, buttons, frames } = fixture(t), files = group(1, 200);

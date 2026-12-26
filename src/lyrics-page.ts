@@ -3,6 +3,7 @@ import type { MusicPlayerState } from "./music-player";
 import type { MusicAlbum } from "./music-types";
 import { audioStageName, pcmConsistencyStatus } from "./audio-info";
 import { setSpectrumDemand } from "./native-audio";
+import { setPlaybackCaption } from "./trail-caption";
 import "./lyrics-profile.css";
 
 export type SpectrumSnapshot = {
@@ -335,6 +336,12 @@ export function setupLyricsPage(
   const archiveLayout = element("div", "lyrics-archive-layout");
   archiveLayout.style.display = "contents";
   const coverColumn = element("div", "lyrics-cover-column");
+  // A single print behind both halves of the listening surface. Never put
+  // grain or the engineering overlays on the actual jacket or transcript.
+  const trailPrint = element("div", "trail-listening-print");
+  trailPrint.hidden = true;
+  trailPrint.setAttribute("aria-hidden", "true");
+  trailPrint.append(element("i", "trail-exposure"), element("i", "trail-orbits"), element("span", "trail-imprint", "PLAYBACK"));
   const musicApp = host.closest<HTMLElement>(".music-app");
   const left = element("details", "lyrics-side lyrics-left");
   left.open = true;
@@ -409,7 +416,9 @@ export function setupLyricsPage(
   const mainHeading = element("div", "lyrics-main-title");
   const lyricsEyebrow = element("small", "lyrics-eyebrow", trUi("02 / 同步文本"));
   const lyricsTitle = element("h2", "", trUi("歌词"));
-  mainHeading.append(lyricsEyebrow, lyricsTitle);
+  const trailByline = element("p", "trail-listening-byline");
+  trailByline.hidden = true;
+  mainHeading.append(lyricsEyebrow, lyricsTitle, trailByline);
   const lineCounter = element("div", "lyrics-line-counter", "— / —");
   const headerActions = element("div", "lyrics-header-actions");
   const cloudTabButton = element("button", "lyrics-dialog-tab", trUi("云歌词"));
@@ -691,7 +700,7 @@ export function setupLyricsPage(
       sourceAnalysis.replaceChildren(sourceAnalysisHeading, ...sourceAnalysisRows);
       leftBody.replaceChildren(transportState, leftTrack, decodeBlock, linkBlock, sourceReadouts, sourceAnalysis);
       spectrumSection.remove();
-      coverColumn.append(coverFrame);
+      coverColumn.append(trailPrint, coverFrame);
       archiveLayout.replaceChildren(coverColumn, main);
     } else if (surface === "details") {
       detailsSummary.replaceChildren(detailsSummaryHeading, transportState, leftTrack);
@@ -868,8 +877,20 @@ export function setupLyricsPage(
 
   function syncListeningReadout(): void {
     const trail = musicApp?.dataset.family === "lonetrail";
-    const title = (trail && latestState?.currentTrack?.title) || trUi("歌词");
-    if (lyricsTitle.textContent !== title) lyricsTitle.textContent = title;
+    const track = latestState?.currentTrack;
+    const title = (trail && track?.title) || trUi("歌词");
+    setPlaybackCaption(lyricsTitle, title, trail, 13);
+    if (trailPrint.hidden !== !trail) trailPrint.hidden = !trail;
+    const index = track?.trackNumber;
+    const trackLabel = index && Number.isSafeInteger(index) && index > 0 ? `TRACK ${String(index).padStart(2, "0")}` : "AUDIO RECORD";
+    const heading = trail ? trackLabel : "02 / SYNC TEXT";
+    if (lyricsEyebrow.textContent !== heading) lyricsEyebrow.textContent = heading;
+    const byline = trail && track ? [track.artist, latestAlbum?.title].filter(Boolean).join("  /  ") : "";
+    if (trailByline.textContent !== byline) {
+      trailByline.textContent = byline;
+      trailByline.title = byline;
+      trailByline.hidden = !byline;
+    }
     // The ruler represents playback, never the temporarily browsed line.
     const duration = latestState?.duration ?? 0;
     const time = latestState?.currentTime ?? 0;
@@ -896,7 +917,8 @@ export function setupLyricsPage(
       : state?.transport === "idle" ? trUi("已停止") : trUi("已暂停");
     transportDot.classList.toggle("is-playing", playing);
     transportDot.classList.toggle("is-error", state?.transport === "error");
-    leftTrack.textContent = track ? `${track.title} · ${track.artist}` : trUi("未选择曲目");
+    setPlaybackCaption(leftTrack, track ? `${track.title} · ${track.artist}` : trUi("未选择曲目"),
+      musicApp?.dataset.family === "lonetrail", 30);
     const sourceFormat = `${track?.codec ?? ""} ${track?.format ?? ""}`;
     const isDsd = /\bDSD\b|DSD\d+|\bDSF\b|\bDFF\b/iu.test(sourceFormat);
     setPair(decodeCodec, trUi("编码"), track ? processingStageLabel(track.codec || track.format || trUi("未知")) : "—");

@@ -1,0 +1,88 @@
+/* The print and its live parts share the signal canvas. Only the real track
+   caption is typeset in the DOM, clear of the moving probe and the sleeve. */
+html[data-theme="lonetrail"] #stage.music-app[data-family="lonetrail"] #music-lyrics-page #player-signal-content {
+  container: display-bay / size;
+  position: relative;
+  background: var(--lt-bg);
+
+  .signal-workspace[data-signal-surface="display"] {
+    gap: 0;
+    .signal-viewport { border: 0; background: var(--lt-bg); box-shadow: none; }
+    .signal-viewport::before, .signal-viewport::after { content: none; }
+    .signal-classic-ground { display: none; }
+    .signal-classic-caption {
+      display: block;
+      /* Follow the cap height of ASCENT rather than drifting away from it
+         in a tall player. Keep the right edge before the first leader. */
+      inset: calc(18.6cqh + min(21.8cqh, 9cqw)) auto auto 3.5%;
+      width: 27%;
+      padding: 0;
+      border: 0;
+      color: var(--lt-ink);
+      small, .signal-large-time { display: none; }
+      > div { min-width: 0; gap: 2cqw; }
+      h2, p {
+        pointer-events: auto;
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+        color: inherit;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-family: var(--lt-display);
+        letter-spacing: 0;
+      }
+      h2 { font-size: clamp(15px, min(2.6cqw, 5.8cqh), 86px); font-weight: 800; line-height: 1.18; }
+      p { margin-top: .68cqh; font-size: clamp(11px, min(1.32cqw, 3cqh), 36px); font-weight: 600; line-height: 1.22; }
+    }
+
+    &[data-signal-mode="3d"] .signal-classic-caption {
+      top: calc(19.3cqh + min(20.8cqh, 8.2cqw));
+      width: 24%;
+    }
+    /* Two lines of long copy take the same strip between the headline
+       and the engineering study. At small heights keep a single line. */
+    @container display-bay (min-height: 370px) {
+      &:is([data-signal-mode="2d"], [data-signal-mode="3d"]) .signal-classic-caption h2[data-trail-copy="long"] {
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        font-size: clamp(14px, min(1.86cqw, 3.8cqh), 58px);
+      }
+    }
+    &[data-signal-mode="classic"] .signal-classic-caption {
+      inset: auto 3.5% 3%;
+      width: auto;
+      color: #f4eedb;
+      small {
+        display: block;
+        position: static;
+        padding: 0;
+        margin: 0 0 .86cqh;
+        color: inherit;
+        background: none;
+        font: 650 clamp(10px, min(1cqw, 2.1cqh), 24px)/1.15 var(--lt-mono);
+        letter-spacing: .16em;
+      }
+      h2 { font-size: clamp(17px, min(5cqw, 9.1cqh), 124px); }
+      h2[data-trail-copy="long"] { font-size: clamp(17px, min(3.1cqw, 6.6cqh), 100px); }
+      .signal-large-time {
+        display: block;
+        flex: none;
+        color: inherit;
+        font: 700 clamp(16px, min(4.2cqw, 8.1cqh), 102px)/1.35 var(--lt-mono);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0;
+      }
+    }
+  }
+
+  @container display-bay (height < 330px) or (width < 530px) {
+    .signal-workspace[data-signal-surface="display"] {
+      &[data-signal-mode="classic"] .signal-classic-caption small { display: none; }
+    }
+  }
+}

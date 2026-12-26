@@ -92,10 +92,13 @@ function fixture(t) {
     titles.update(name, animated);
     labels.flushPending(); titles.flushPending();
   }
-  const resize = (node, width) => {
+  const notifyResize = (node, width) => {
     node.clientWidth = width;
     for (const observer of observers) if (observer.targets.has(node))
       observer.cb([{ target: node, contentRect: { width, height: node.clientHeight } }]);
+  };
+  const resize = (node, width) => {
+    notifyResize(node, width);
     labels.flushPending();
   };
   t.after(() => {
@@ -103,7 +106,7 @@ function fixture(t) {
     for (const [k, original] of originals)
       if (original) Object.defineProperty(globalThis, k, original); else delete globalThis[k];
   });
-  return { doc, media, frames, animations, log, root, title, titles, labels, update, resize, node: id => nodes['#' + id] };
+  return { doc, media, frames, animations, log, root, title, titles, labels, update, resize, notifyResize, node: id => nodes['#' + id] };
 }
 
 test('one staged read pass, real 460 ms tracks, interrupted carries and no work for identical targets', t => {
@@ -177,6 +180,27 @@ test('badge changes pre-stage probe widths, but a new scrollbar or hidden panel 
   resize(title, 506);
   titles.finish();
   assert.equal(title.children[1].children.filter(c => !c.hidden).map(c => c.textContent).join(''), '隐藏期间的新标题');
+});
+
+test('a scrollbar resize cannot collapse an already wrapped artist in the observer callback', t => {
+  const { node, labels, update, notifyResize, log, frames } = fixture(t);
+  const artist = node('selection-artist');
+  const artistName = 'Meridian Quartet · '.repeat(4);
+  update({ artist: artistName });
+  const [reel, plain] = artist.children;
+  assert.equal(plain.style.display, 'inline');
+  const { writes, reads } = log;
+  notifyResize(artist, 496);
+  notifyResize(artist, 800);
+  assert.equal(log.writes, writes);
+  assert.equal(log.reads, reads);
+  assert.equal(plain.textContent, artistName);
+  assert.equal(plain.style.display, 'inline');
+  assert.equal(frames.size, 1);
+  labels.flushPending();
+  assert.equal(plain.style.display, 'none');
+  assert.equal(reel.firstChild.textContent, artistName);
+  assert.equal(frames.size, 0);
 });
 
 test('mixed graphemes, line wrapping, font invalidation, hidden hosts and empty-filter restoration', t => {

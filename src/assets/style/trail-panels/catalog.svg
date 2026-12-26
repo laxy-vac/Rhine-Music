@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 48" fill="none" stroke="#000">
+  <!-- Finder, card locator and punched filter stock; one mask per cell. -->
+  <circle cx="20" cy="20" r="14" stroke-width="5"/>
+  <circle cx="20" cy="20" r="7.5" stroke-width="2"/>
+  <path d="M29.5 29.5 43 43" stroke-width="6"/>
+  <path d="M15 20h10m-5-5v10" stroke-width="2.5"/>
+  <g transform="translate(48)">
+    <path d="M4 13 27 4h16l-23 9H4Zm0 8 15-6h16l-15 6H4Z" fill="#000" stroke="none"/>
+    <path d="M5 27h23v15H5zM34 21v19M40 13v23" stroke-width="4"/>
+    <path d="M12 33h9" stroke-width="3"/>
+  </g>
+  <g transform="translate(96)" stroke-width="4">
+    <path d="M3 10h8m10 0h24M3 24h24m10 0h8M3 38h8m10 0h24"/>
+    <circle cx="16" cy="10" r="5"/><circle cx="32" cy="24" r="5"/><circle cx="16" cy="38" r="5"/>
+  </g>
+</svg>

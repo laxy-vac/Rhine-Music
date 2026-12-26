@@ -44,7 +44,7 @@ class Indexer {
     }
     const t = this.age / this.duration;
     const smooth = THREE.MathUtils.smoothstep;
-    this.travel = this.from * (1 - smooth(t, 0, 1));
+    this.travel = this.from * (1 - smooth(t, 0.052, 0.93));
     this.release = t < 0.28
       ? this.open + (1 - this.open) * smooth(t, 0, 0.28)
       : 1 - smooth(t, 0.53, 1);
@@ -52,40 +52,41 @@ class Indexer {
   }
 }
 
-/** Off-axis framing keeps the film deck horizontal in the housing, without
- * stretching either the negative or its projected enlargement to fit the UI. */
-function frameCamera(camera: THREE.PerspectiveCamera, vault: Vault, width: number, height: number) {
-  const { span, half } = vault;
-  camera.position.set(span === 3 ? 4.35 : 2.95, 4.32, 21);
+/** Measure the actual silhouette once per casting. An axis-aligned box would
+ * include two large empty triangles above the diagonally suspended bridge. */
+function sight(camera: THREE.PerspectiveCamera, vault: Vault) {
+  const { span, floor } = vault;
+  camera.position.set(span === 3 ? 6.6 : span === 2 ? 5.65 : 3.5, 4.28, 22);
   camera.lookAt(0, 0, 0);
+  camera.rotateZ(span === 1 ? -0.106 : -0.19);
   camera.updateMatrixWorld();
+  // The contact matte is on the poster plane behind all three flanges.
+  const rear = -2.19, ratio = (camera.position.z - rear) / (camera.position.z - feed.z);
+  floor.scale.setScalar(ratio);
+  floor.position.set(camera.position.x * (1 - ratio) + 0.169, camera.position.y * (1 - ratio) - 0.245, rear);
   const box = new THREE.Box2();
-  const bounds = (w: number, y: number, z: number) => {
-    for (const side of [-1, 1]) {
-      const v = new THREE.Vector3(side * w, y, z).applyMatrix4(camera.matrixWorldInverse);
-      box.expandByPoint(new THREE.Vector2(-v.x / v.z, -v.y / v.z));
-    }
-  };
-  bounds(half + 0.03, -1.18, 0.94);
-  bounds(half + 0.03, -2.82, -1.04);
-  bounds(half, -2.82, 0.95);
-  bounds(half - 0.27, -2.96, 1.07);
-  bounds(2.22, 2.5, 0.84);
-  bounds(1.1, 2.87, -0.8);
-  if (span !== 1) {
-    bounds(half - 0.1, 1.97, -1.04);
-    bounds(half - 0.1, 1.97, 0.42);
+  const p = new THREE.Vector3(), xy = new THREE.Vector2();
+  const points = vault.casting.geometry.attributes.position;
+  for (let i = 0; i < points.count; i++) {
+    p.fromBufferAttribute(points, i).applyMatrix4(camera.matrixWorldInverse);
+    box.expandByPoint(xy.set(-p.x / p.z, -p.y / p.z));
   }
-  const size = box.getSize(new THREE.Vector2());
-  const centre = box.getCenter(new THREE.Vector2());
-  const scale = 0.946 * Math.min(width / size.x, height / size.y);
+  return box;
+}
+
+function frameCamera(camera: THREE.PerspectiveCamera, box: THREE.Box2, width: number, height: number) {
+  const size = box.getSize(new THREE.Vector2()), centre = box.getCenter(new THREE.Vector2());
+  const compact = width < 480 || height < 350 || width < height * 1.12;
+  const scale = Math.min(width * (compact ? 0.946 : 0.876) / size.x, height * (compact ? 0.908 : 0.8) / size.y);
+  const right = compact ? 0 : Math.min(width * 0.04, height * 0.09);
+  const down = compact ? 0 : height * 0.028;
   camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(height / (2 * scale)));
-  camera.setViewOffset(width, height, centre.x * scale, -centre.y * scale, width, height);
+  camera.setViewOffset(width, height, centre.x * scale - right, -centre.y * scale - down, width, height);
 }
 
 function indexPlate(label: NonNullable<Vault["label"]>) {
   const canvas = document.createElement("canvas");
-  const w = canvas.width = 384;
+  const w = canvas.width = 512;
   const h = canvas.height = Math.round(w * label.height / label.width);
   const ctx = canvas.getContext("2d");
   const map = new THREE.CanvasTexture(canvas);
@@ -94,31 +95,39 @@ function indexPlate(label: NonNullable<Vault["label"]>) {
     new THREE.MeshBasicMaterial({ map, toneMapped: false }));
   mesh.name = "Index plate";
   mesh.position.set(label.x, label.y, label.z);
-  let last = "";
+  let last = "", displayReady = false;
+  const display = '"Pioneer Display", "Archive Mono", monospace';
   return {
     mesh,
     print(ordinal: number | undefined, total: number, night: boolean) {
-      const signature = `${ordinal}:${total}:${night}`;
+      displayReady ||= document.fonts?.check('48px "Pioneer Display"') ?? false;
+      const signature = `${ordinal}:${total}:${night}:${displayReady}`;
       if (!ctx || signature === last) return;
       last = signature;
       const ink = night ? "#141315" : "#f4eedb";
       ctx.fillStyle = night ? "#f4eedb" : "#1e191c";
       ctx.fillRect(0, 0, w, h);
       ctx.fillStyle = ink;
-      ctx.textBaseline = "middle";
+      ctx.textBaseline = "alphabetic";
       ctx.textAlign = "left";
-      const mono = '"Geist Mono", monospace';
-      ctx.font = `700 ${Math.round(h * 0.088)}px ${mono}`;
-      ctx.fillText("I N D E X", 24, h * 0.146);
-      ctx.fillRect(24, h * 0.245, w - 48, 3);
-      ctx.fillRect(w - 59, h * 0.088, 35, h * 0.114);
+      ctx.font = `${Math.round(h * 0.136)}px ${display}`;
+      ctx.fillText("INDEX", 27, h * 0.174);
+      ctx.fillRect(28, h * 0.231, w - 56, 3);
+      // One adjacent, three-ink register on the removable plate. It never
+      // carries state and never enters the optical path of the cover.
+      for (const [i, ink] of ["#9a2d28", "#eca93b", "#87c0af"].entries()) {
+        ctx.fillStyle = ink;
+        ctx.fillRect(w - 28 - (3 - i) * 58, Math.round(h * 0.088), 58, Math.round(h * 0.078));
+      }
+      ctx.fillStyle = ink;
       const value = ordinal ? String(ordinal).padStart(Math.max(2, String(total).length), "0") : "—";
-      const size = Math.round(h * 0.69);
-      ctx.font = `700 ${size}px ${mono}`;
+      const size = Math.round(h * 0.787);
+      ctx.font = `${size}px ${display}`;
       const fit = Math.min(1, (w - 38) / ctx.measureText(value).width);
-      ctx.font = `700 ${Math.floor(size * fit)}px ${mono}`;
+      const fitted = Math.floor(size * fit);
+      ctx.font = `${fitted}px ${display}`;
       ctx.textAlign = "center";
-      ctx.fillText(value, w / 2, h * 0.634);
+      ctx.fillText(value, w / 2, h * 0.607 + fitted * 0.375);
       map.needsUpdate = true;
     },
     dispose() { map.dispose(); mesh.geometry.dispose(); mesh.material.dispose(); },
@@ -127,7 +136,9 @@ function indexPlate(label: NonNullable<Vault["label"]>) {
 
 export function createTrailVault(): TrailInstrument {
   const scene = new THREE.Scene();
+  scene.background = null;
   const camera = new THREE.PerspectiveCamera(18, 1, 5, 42);
+  let outline: THREE.Box2;
   const index = new Indexer();
   const plane = new THREE.PlaneGeometry();
   // Keep the textured shader variant warm even while the stage is waiting
@@ -179,6 +190,7 @@ export function createTrailVault(): TrailInstrument {
       if (!model || rebuild) {
         removeModel();
         model = createVaultModel(span);
+        outline = sight(camera, model);
         scene.add(model.root);
         if (model.label) {
           counter = indexPlate(model.label);
@@ -188,7 +200,7 @@ export function createTrailVault(): TrailInstrument {
       if (rebuild || width !== frame.width || height !== frame.height) {
         width = frame.width;
         height = frame.height;
-        frameCamera(camera, model, width, height);
+        frameCamera(camera, outline, width, height);
       }
       const current = frame.slots.find(slot => slot.offset === 0);
       const moving = index.advance(frame, current);
@@ -208,6 +220,7 @@ export function createTrailVault(): TrailInstrument {
         film[count].visible = false;
         film[count].material.map = blank;
       }
+      scene.background = frame.plate ?? null;
       renderer.render(scene, camera);
       return moving;
     },
@@ -238,6 +251,7 @@ export function createTrailVault(): TrailInstrument {
         mesh.material.dispose();
       }
       plane.dispose(); blank.dispose();
+      scene.background = null;
       scene.clear();
     },
   };

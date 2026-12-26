@@ -201,6 +201,7 @@ export function createTrailInspector(options: {
       pickable = false;
       const slot = frame.slots[0];
       if (disposed || !slot || frame.width <= 0 || frame.height <= 0) return false;
+      scene.background = frame.plate ?? null;
       if (entryKey !== slot.key) {
         if (entryKey) ({ yaw, pitch } = home);
         entryKey = slot.key;
@@ -255,6 +256,7 @@ export function createTrailInspector(options: {
       print.material.map = proof.material.map = null;
       print.material.dispose(); proof.material.dispose();
       plane.dispose(); paper.dispose();
+      scene.background = null;
       scene.clear();
     },
   };

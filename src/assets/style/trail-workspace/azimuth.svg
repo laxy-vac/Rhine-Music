@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-450 -450 900 900">
+  <!-- Two-piece azimuth yoke. The aperture behind the record remains open. -->
+  <defs>
+    <pattern id="h" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(24)">
+      <path stroke="#171619" stroke-width="1.3" d="M0 0V4"/>
+    </pattern>
+    <pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse">
+      <path fill="#f7eac8" d="M0 0h2v2H0zm3 3h2v2H3z"/>
+    </pattern>
+    <g id="clamp" fill="#dfd3ae" stroke="#161516" stroke-width="1.4">
+      <path d="M334-18h18l8-10h18l9 8v40l-9 8h-18l-8-10h-18z"/>
+      <path d="M338-17v34m5-34v34m12-39v44m6-49v54m16-54v54" fill="none"/>
+      <rect x="363" y="-20" width="12" height="40" rx="4" fill="#252326"/>
+      <circle cx="369" cy="-12" r="4"/><circle cx="369" cy="12" r="4"/>
+      <path d="M366-14l6 4m-6 24 6-4M381-15v30"/>
+    </g>
+    <g id="cap" fill="#191719" stroke="#eddcbd" stroke-width="1.25">
+      <circle cx="329" cy="0" r="5.5"/><path d="M326-2l6 4"/>
+    </g>
+    <g id="segment">
+      <use href="#cap"/><use href="#cap" transform="rotate(9)"/>
+      <use href="#cap" transform="rotate(18)"/><use href="#cap" transform="rotate(27)"/>
+      <use href="#cap" transform="rotate(36)"/>
+    </g>
+    <g id="spring" fill="none" stroke="#111214" stroke-width="1.35">
+      <path d="M-9-344 0-369 9-344 18-368 27-343 36-367 45-341 54-365 63-339 72-362 81-335 90-357"/>
+    </g>
+    <g id="suspension">
+      <use href="#spring"/><use href="#spring" transform="rotate(15.5)"/><use href="#spring" transform="rotate(31)"/>
+      <use href="#spring" transform="rotate(46.5)"/><use href="#spring" transform="rotate(62)"/>
+      <use href="#spring" transform="rotate(77.5)"/>
+    </g>
+  </defs>
+  <g fill="none">
+    <circle r="438" stroke="#ecae56" opacity=".65"/>
+    <circle r="423" stroke="#a8bfb0" opacity=".45"/>
+    <circle r="414" stroke="#b03225" stroke-width="6" stroke-dasharray="614 1290"/>
+    <circle r="402" stroke="#e6dbbb" stroke-width="1.6"/>
+    <circle r="395" stroke="#e6dbbb" stroke-width="5" stroke-dasharray="1 7"/>
+    <circle r="387" stroke="#e6dbbb" opacity=".5"/>
+    <circle r="324" stroke="#19191a" stroke-width="110"/>
+    <circle r="307" stroke="#4f4a3c" stroke-width="70"/>
+    <circle r="310" stroke="#e59e47" stroke-width="38" stroke-dasharray="399 94 198 432 111 215 144 223"/>
+    <circle r="310" stroke="url(#h)" stroke-width="37"/>
+    <circle r="323" stroke="#e9dabe" stroke-width="1.5"/>
+    <circle r="328" stroke="#201d20" stroke-width="12"/>
+    <circle r="336" stroke="#eee0c3"/>
+    <circle r="356" stroke="#d1c69f" stroke-width="26"/>
+    <circle r="356" stroke="#7fae9c" stroke-width="26" stroke-dasharray="690 530 596 640"/>
+    <circle r="344" stroke="#1b1819" stroke-width="2"/>
+    <circle r="367" stroke="#1b1819" stroke-width="2"/>
+    <circle r="373" stroke="#e8d9b8" stroke-width="4"/>
+    <circle r="378" stroke="#ecac46" stroke-width="1.5"/>
+  </g>
+  <g transform="rotate(-24)">
+    <use href="#segment"/><use href="#segment" transform="rotate(45)"/>
+    <use href="#segment" transform="rotate(90)"/><use href="#segment" transform="rotate(135)"/>
+    <use href="#segment" transform="rotate(180)"/><use href="#segment" transform="rotate(225)"/>
+    <use href="#segment" transform="rotate(270)"/><use href="#segment" transform="rotate(315)"/>
+    <use href="#suspension"/><use href="#suspension" transform="rotate(90)"/>
+    <use href="#suspension" transform="rotate(180)"/><use href="#suspension" transform="rotate(270)"/>
+    <use href="#clamp"/><use href="#clamp" transform="rotate(90)"/>
+    <use href="#clamp" transform="rotate(180)"/><use href="#clamp" transform="rotate(270)"/>
+    <path d="M321 0H448m-896 0h127M0-450v130M0 320v130" stroke="#eee0c3" stroke-width="1.2"/>
+    <path d="M-445-37v75h45l21-38-21-37zm847 27h27v20h-27l-9-10z" fill="#c9482f"/>
+    <path d="M-442-34v67h39l19-33-19-34z" fill="url(#dots)"/>
+    <circle r="6" cx="413" fill="#171619"/>
+    <path d="M-16-385 0-399 16-385zM-16 385 0 399 16 385z" fill="#f3c461"/>
+  </g>
+</svg>
