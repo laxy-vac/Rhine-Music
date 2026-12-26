@@ -3,6 +3,7 @@ export type CoverSource = {
   source: HTMLImageElement | ImageBitmap | HTMLCanvasElement;
   width: number;
   height: number;
+  encoded?: Blob;
 };
 
 // A prediction is revocable. A separate nearby/selected consumer of the
@@ -21,20 +22,23 @@ type Job<T> = {
 
 const parallel = 6;
 
-async function openSource(url: string, signal: AbortSignal): Promise<CoverSource> {
+async function openSource(url: string, signal: AbortSignal, original?: Blob): Promise<CoverSource> {
   // Let Chromium decode local library bytes asynchronously. Cross-origin,
   // data and non-HTTP sources retain the existing anonymous Image semantics.
   const address = new URL(url, document.baseURI);
   let fallback: Blob | undefined;
   if (typeof createImageBitmap === "function" && address.origin === location.origin &&
       (address.protocol === "http:" || address.protocol === "https:")) {
-    const response = await fetch(address, { signal, mode: "cors" });
-    if (!response.ok) throw new Error(`Artwork HTTP ${response.status}`);
-    const blob = await response.blob();
+    let blob = original;
+    if (!blob) {
+      const response = await fetch(address, { signal, mode: "cors" });
+      if (!response.ok) throw new Error(`Artwork HTTP ${response.status}`);
+      blob = await response.blob();
+    }
     if (!signal.aborted) {
       try {
         const source = await createImageBitmap(blob);
-        return { source, width: source.width, height: source.height };
+        return { source, width: source.width, height: source.height, encoded: blob };
       } catch {
         // Some formats (notably SVG) are supported only by the image loader.
         fallback = blob;
@@ -65,6 +69,9 @@ export class CoverDecodeQueue<T> {
     prediction: new Set<Job<T>>(), tile: new Set<Job<T>>() };
   private latestSelection?: Job<T>;
   private active = 0;
+  private readonly original?: (url: string) => Blob | undefined;
+
+  constructor(original?: (url: string) => Blob | undefined) { this.original = original; }
 
   get size() { return this.jobs.size; }
   has(url: string) { return this.jobs.has(url); }
@@ -155,7 +162,7 @@ export class CoverDecodeQueue<T> {
 
   private async run(job: Job<T>): Promise<void> {
     const controller = job.controller = new AbortController();
-    const image = await openSource(job.url, controller.signal).catch(() => undefined);
+    const image = await openSource(job.url, controller.signal, this.original?.(job.url)).catch(() => undefined);
     let value: T | undefined;
     try {
       if (!controller.signal.aborted) value = job.complete(image, job.priority !== "tile");

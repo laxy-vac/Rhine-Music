@@ -293,6 +293,7 @@ type Slot = {
   host: HTMLSpanElement;
   reel: HTMLSpanElement;
   faces: HTMLSpanElement[];
+  faceStyles: { font?: string; spacing?: string; height?: number; y?: number }[];
   values: Face[];
   offsets: number[];
   roll: TitleTrack;
@@ -359,11 +360,11 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
   const writeFaces = (slot: Slot, values: Face[]) => {
     // Usually the visible pair plus one target. A simultaneous font-size change
     // can expose a third smaller face; retain it instead of discarding pixels.
-    const previous = slot.values, offsets = slot.offsets, count = slot.faces.length;
     while (slot.faces.length < values.length) {
       const face = document.createElement("span");
       face.className = "music-title-face";
       slot.faces.push(face);
+      slot.faceStyles.push({});
       slot.reel.append(face);
     }
     slot.values = values.map((value) =>
@@ -375,15 +376,21 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
       slot.offsets.push(y);
       const face = slot.faces[index];
       writeReelText(face, value.text);
-      const old = index < count ? previous[index] : undefined;
+      // A retired face loses its ink, not its CSS. Cache the applied values
+      // on the pooled face, including the inherited font of a blank row.
+      const old = slot.faceStyles[index];
       const font = value.font || slot.glyph.font;
       const spacing = value.letterSpacing || slot.glyph.letterSpacing;
-      if (old?.font !== font) face.style.font = font;
-      if (old?.letterSpacing !== spacing) face.style.letterSpacing = spacing;
+      if (old.font !== font) face.style.font = font;
+      if (old.spacing !== spacing) face.style.letterSpacing = spacing;
       // Setting the font shorthand also resets line-height.
-      if (old?.height !== value.height || old.font !== font) face.style.lineHeight = `${value.height}px`;
-      if (old?.height !== value.height) face.style.height = `${value.height}px`;
-      if (!old || offsets[index] !== y) face.style.transform = `translateY(${y}px)`;
+      if (old.height !== value.height || old.font !== font) face.style.lineHeight = `${value.height}px`;
+      if (old.height !== value.height) face.style.height = `${value.height}px`;
+      if (old.y !== y) face.style.transform = `translateY(${y}px)`;
+      old.font = font;
+      old.spacing = spacing;
+      old.height = value.height;
+      old.y = y;
       y += value.height;
     });
     for (let index = values.length; index < slot.faces.length; index++)
@@ -402,6 +409,7 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
       host,
       reel,
       faces: [],
+      faceStyles: [],
       values: [{ ...blankFace, height: glyph.height }],
       offsets: [0],
       glyph,
@@ -421,6 +429,17 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
     slot.position.set([glyph.x, glyph.y]);
     slots.set(glyph.key, slot);
     return slot;
+  };
+
+  const show = (slot: Slot, glyph: TitleGlyph) => {
+    // Reversing a selection during its exit reuses a still-visible slot.
+    if (slot.host.hidden) {
+      slot.host.hidden = false;
+      slot.host.style.visibility = "";
+    }
+    if (!slot.faces.length || slot.glyph.font !== glyph.font)
+      slot.host.style.fontSize = glyph.font.match(/([\d.]+)px/)?.[0] || "inherit";
+    slot.glyph = glyph;
   };
 
   const rollTo = (slot: Slot, face: Face, animated: boolean) => {
@@ -540,11 +559,8 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
       const currentText = continueScramble
         ? slot.faces[0]?.textContent ?? glyph.text
         : glyph.text;
-      slot.glyph = glyph;
+      show(slot, glyph);
       slot.active = true;
-      slot.host.hidden = false;
-      slot.host.style.visibility = "";
-      slot.host.style.fontSize = glyph.font.match(/([\d.]+)px/)?.[0] || "inherit";
       slot.position.set([glyph.x, glyph.y]);
       slot.viewport.set([glyph.height]);
       slot.roll.set([0]);
@@ -582,10 +598,7 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
       scramble = state;
       cleanup = setTimeout(settle, SCRAMBLE_DURATION + 40);
       applyScrambleFrame(state, startedAt);
-    } else {
-      entries.forEach(({ slot, glyph }) => writeFaces(slot, [glyph]));
-      settle();
-    }
+    } else settle();
   };
 
   const settle = () => {
@@ -602,8 +615,10 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
         writeFaces(slot, [face]);
       slot.roll.set([0]);
       if (!slot.active) {
-        slot.host.style.visibility = "hidden";
-        slot.host.hidden = true;
+        if (!slot.host.hidden) {
+          slot.host.style.visibility = "hidden";
+          slot.host.hidden = true;
+        }
         idle.push(key);
       }
     });
@@ -672,14 +687,8 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
           old.font !== glyph.font ||
           old.letterSpacing !== glyph.letterSpacing ||
           old.height !== glyph.height;
-        slot.glyph = glyph;
-        if (!slot.active) {
-          slot.host.hidden = false;
-          slot.host.style.visibility = "";
-        }
+        show(slot, glyph);
         if (!changed && old.width !== glyph.width) sizeSlot(slot);
-        if (!slot.active || old.font !== glyph.font)
-          slot.host.style.fontSize = glyph.font.match(/([\d.]+)px/)?.[0] || "inherit";
         if (old.x !== glyph.x || old.y !== glyph.y) {
           if (animated) slot.position.move([glyph.x, glyph.y]);
           else slot.position.set([glyph.x, glyph.y]);

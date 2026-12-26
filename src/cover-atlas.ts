@@ -7,12 +7,15 @@ import { MUSIC_COVER, createAlbumPrintMaterial } from "./music-model.ts";
 import { albumInsertGeometry, createAlbumInsert } from "./album-insert.ts";
 import { CoverContentCache } from "./cover-content-cache.ts";
 import { CoverDecodeQueue, type CoverDecodePriority, type CoverSource } from "./cover-decode-queue.ts";
+import { ShelfCoverPrints } from "./cover-print.ts";
+import { COVER_PAINT_SIZE, COVER_PAINT_MARGIN, coverRasterSize, drawCoverPrint } from "./cover-print-layout.ts";
+export { COVER_INSET, containCover } from "./cover-print-layout.ts";
 import { CoverSnapshotCache, type CoverSnapshotLease } from "./cover-snapshot-cache.ts";
 import { trackUnpackState } from "./render-unpack-state.ts";
 
 // Default print layout. Rhine/Punk shells retarget it to a card inside the glass.
 export const COVER_SIZE = MUSIC_COVER;
-type CoverImage = { source: HTMLCanvasElement; width: number; height: number };
+type CoverImage = { source: HTMLCanvasElement; width: number; height: number; printed?: true };
 type SnapshotCover = { canvas: HTMLCanvasElement; texture: THREE.CanvasTexture; imageReady: boolean;
   decodedImage?: CoverImage; interruptedUpload?: boolean };
 type CoverKeys = { url?: string; title: string; image?: string; pending: string; fallback: string };
@@ -29,7 +32,6 @@ type CoverPrediction = {
   version?: number;
   row: number;
 };
-const COVER_PAINT_SIZE = 1024;
 const STRIPES_PER_FRAME = 2;
 const STRIPE = COVER_PAINT_SIZE / (4 * STRIPES_PER_FRAME);
 const COVER_SNAPSHOT_CACHE_CAPACITY = 16;
@@ -40,10 +42,7 @@ const LOADING_TILE = '["loading"]';
 const COVER_IMAGE_RETRY_DELAY_MS = 2_000;
 const COVER_IMAGE_MAX_RETRY_DELAY_MS = 60_000;
 const COVER_IMAGE_FAILURE_CACHE_CAPACITY = 48;
-// Use the same UV margin at every texture resolution. A fixed two-pixel inset
-// made the 256px atlas artwork smaller than its 1024px lifted/returning copy.
-export const COVER_INSET = 1 / 128;
-const COVER_PAINT_MARGIN = COVER_PAINT_SIZE * COVER_INSET;
+const MAX_DECODED_COVERS = 48;
 
 const trackCovers = new WeakMap<MusicDisplayEntry, ArchiveRecord>();
 
@@ -60,32 +59,14 @@ export function coverRecordForEntry(entry: MusicDisplayEntry | undefined, fallba
   return record;
 }
 
-export function containCover(
-  width: number,
-  height: number,
-  boxWidth: number,
-  boxHeight: number,
-) {
-  const scale = Math.min(
-    boxWidth / Math.max(1, width),
-    boxHeight / Math.max(1, height),
-  );
-  const drawnWidth = width * scale,
-    drawnHeight = height * scale;
-  return {
-    x: (boxWidth - drawnWidth) / 2,
-    y: (boxHeight - drawnHeight) / 2,
-    width: drawnWidth,
-    height: drawnHeight,
-  };
-}
-
 function paintCover(
   canvas: HTMLCanvasElement,
   record: ArchiveRecord | undefined,
-  image?: CoverSource,
+  image?: CoverSource | CoverImage,
   loading = false,
 ) {
+  // A finished worker sheet is immutable and already has the correct inset.
+  if (image?.source === canvas) return;
   // These canvases feed WebGL uploads and crop/copy operations. Keeping their
   // pixels on the CPU avoids a GPU readback of the large atlas for every tile.
   const context = canvas.getContext("2d", { willReadFrequently: true })!;
@@ -97,14 +78,8 @@ function paintCover(
   context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
   context.clearRect(0, 0, width, height);
   if (image) {
-    const box = containCover(image.width, image.height, width - margin * 2, height - margin * 2);
-    context.drawImage(
-      image.source,
-      box.x + margin,
-      box.y + margin,
-      box.width,
-      box.height,
-    );
+    if ("printed" in image && image.printed) context.drawImage(image.source, 0, 0);
+    else drawCoverPrint(context, image.source, image.width, image.height);
     return;
   }
   // A missing cover is explicit and never substituted with another album's art.
@@ -169,7 +144,13 @@ export class CoverAtlas {
   private readonly atlas: THREE.CanvasTexture;
   private readonly selectedTexture: THREE.CanvasTexture;
   private loadingTexture?: THREE.CanvasTexture;
-  private readonly pendingImages = new CoverDecodeQueue<CoverImage>();
+  private readonly prints = new ShelfCoverPrints((url, source) => {
+    if (this.disposed || this.decodedImages.has(url)) return;
+    const image: CoverImage = { source, width: source.width, height: source.height, printed: true };
+    this.cacheImage(url, image);
+    this.upgradeSelectedCover(url, image);
+  });
+  private readonly pendingImages = new CoverDecodeQueue<CoverImage>(url => this.prints.original(url));
   private readonly waitingSlots = new Map<string, Set<number>>();
   private readonly waitingUrls: (string | undefined)[] = [];
   private readonly decodedImages = new Map<string, CoverImage>();
@@ -376,6 +357,12 @@ export class CoverAtlas {
     this.selectedInsert.visible = hasInsert && this.selected.visible;
   }
 
+  private cacheImage(url: string, image: CoverImage) {
+    this.decodedImages.set(url, image);
+    if (this.decodedImages.size > MAX_DECODED_COVERS)
+      this.decodedImages.delete(this.decodedImages.keys().next().value!);
+  }
+
   private cachedImage(url?: string) {
     if (!url || !this.decodedImages.has(url)) return undefined;
     const image = this.decodedImages.get(url);
@@ -415,20 +402,24 @@ export class CoverAtlas {
         return;
       }
       this.failedImages.delete(url);
+      if (image.encoded && cacheGeneration === this.cacheGeneration)
+        this.prints.remember(url, image.encoded, image.width, image.height);
       // Paint straight into an atlas-sized tile. Only navigation needs to
       // retain a separate high-resolution copy once the source is released.
       this.upgradeResidentTiles(url, image, generation);
       if (!full && this.selectedKeys.url !== url) return;
+      // A speculative print can win the race with an immediate pick. Keep
+      // that exact object in the live snapshot and LRU instead of drawing twice.
+      const prepared = this.cachedImage(url);
+      if (prepared) return prepared;
       const { width, height } = image;
-      const scale = Math.min(1, COVER_PAINT_SIZE / Math.max(width, height));
+      const size = coverRasterSize(width, height);
       const source = document.createElement("canvas");
-      source.width = Math.max(1, Math.round(width * scale));
-      source.height = Math.max(1, Math.round(height * scale));
+      source.width = size.width;
+      source.height = size.height;
       source.getContext("2d", { willReadFrequently: true })!.drawImage(image.source, 0, 0, source.width, source.height);
       const decoded = { source, width, height };
-      if (cacheGeneration === this.cacheGeneration) this.decodedImages.set(url, decoded);
-      if (this.decodedImages.size > COVER_IMAGE_FAILURE_CACHE_CAPACITY)
-        this.decodedImages.delete(this.decodedImages.keys().next().value!);
+      if (cacheGeneration === this.cacheGeneration) this.cacheImage(url, decoded);
       this.upgradeSelectedCover(url, decoded);
       return decoded;
     }, retained);
@@ -504,16 +495,23 @@ export class CoverAtlas {
 
   private createSnapshotCover(decodedImage: CoverImage | undefined, imageReady: boolean): SnapshotCover {
     const spare = this.spareSnapshot;
+    // Share a fully printed sheet with the decoded cache, never as a paint
+    // target. Recycle only unleased storage, and only writable 2D canvases.
+    const writable = spare && spare.canvas !== spare.decodedImage?.source ? spare.canvas : undefined;
+    let canvas = decodedImage?.printed ? decodedImage.source : writable;
+    if (!canvas) {
+      canvas = document.createElement("canvas");
+      canvas.width = this.selectedCanvas.width;
+      canvas.height = this.selectedCanvas.height;
+    }
     if (spare) {
       this.spareSnapshot = undefined;
+      spare.canvas = spare.texture.image = canvas;
       spare.decodedImage = decodedImage;
       spare.imageReady = imageReady;
       spare.interruptedUpload = false;
       return spare;
     }
-    const canvas = document.createElement("canvas");
-    canvas.width = this.selectedCanvas.width;
-    canvas.height = this.selectedCanvas.height;
     const texture = new THREE.CanvasTexture(canvas);
     this.syncSnapshotTexture(texture);
     return { canvas, texture, imageReady, decodedImage };
@@ -854,6 +852,15 @@ export class CoverAtlas {
     finally { lease.release(); }
   }
 
+  /** Additional ARRAY lookahead is CPU-only and strictly resident. The single
+   * immediate neighbour below retains sole ownership of speculative GPU work. */
+  prepareShelfPrint(record: ArchiveRecord | undefined) {
+    const keys = this.keysFor(record);
+    if (!keys.url || this.disposed || this.decodedImages.has(keys.url) || this.pendingImages.has(keys.url) ||
+        !this.contentTiles.has(keys.image!) || this.snapshotTextures.has(keys.image!)) return;
+    this.prints.prepare(keys.url);
+  }
+
   /** Predict one neighbour. A complete CPU print remains the source of truth
    * for early selection, context restoration and unsupported renderers. */
   predict(record: ArchiveRecord | undefined, valid: () => boolean) {
@@ -865,9 +872,17 @@ export class CoverAtlas {
     const job: CoverPrediction = { record, keys, valid, ready: !!resident || !keys.url, row: 0 };
     this.prediction = job;
     if (job.ready) return;
-    void this.loadImage(keys.url, "prediction").then(() => { job.ready = true; }, () => {
-      if (this.prediction === job) this.endPrediction();
-    });
+    const load = () => {
+      if (this.prediction !== job || !job.valid()) return;
+      void this.loadImage(keys.url, "prediction").then(() => { job.ready = true; }, () => {
+        if (this.prediction === job) this.endPrediction();
+      });
+    };
+    // A speculative decode may coalesce with the worker. A real click or
+    // scroll never waits here: select() can still load the original directly.
+    const pending = this.prints.preparing(keys.url!);
+    if (pending) void pending.then(load);
+    else load();
   }
 
   get hasPrediction() { return !!this.prediction?.ready; }
@@ -1004,6 +1019,7 @@ export class CoverAtlas {
   clearPreparedSelections(): void {
     this.selectedUpload = undefined;
     this.endPrediction();
+    this.prints.clear();
     this.clearTileSources();
     this.cacheGeneration++;
     this.decodedImages.clear();
@@ -1167,6 +1183,7 @@ export class CoverAtlas {
   reset() {
     this.selectedUpload = undefined;
     this.endPrediction();
+    this.prints.clear();
     this.generation++;
     this.setVisibility(false, false);
     this.syncSnapshotTexture(this.selectedTexture);
@@ -1195,6 +1212,7 @@ export class CoverAtlas {
     this.disposed = true;
     this.selectedUpload = undefined;
     this.endPrediction();
+    this.prints.clear();
     this.stripe?.dispose();
     this.selectedStripe.dispose();
     this.setVisibility(false, false);

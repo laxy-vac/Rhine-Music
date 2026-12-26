@@ -11,7 +11,7 @@ const { setupMusicTitleLayout } = await import('../src/music-title.ts');
 if (css) globalThis.CSS = css; else delete globalThis.CSS;
 
 function harness(t) {
-  const active = new Set(), log = { reads: 0, writes: 0, frames: 0, motions: 0 };
+  const active = new Set(), log = { reads: 0, writes: 0, frames: 0, motions: 0, typography: 0 };
   const cleanup = [];
   t.after(() => cleanup.forEach(dispose => dispose()));
   class Element {
@@ -19,6 +19,7 @@ function harness(t) {
     style = new Proxy({ setProperty(k, v) { this[k] = v; } }, {
       set(o, k, v) {
         log.writes++;
+        if (['font', 'fontSize', 'letterSpacing', 'lineHeight', 'height', 'visibility'].includes(k)) log.typography++;
         if (k === 'font') delete o.lineHeight;
         o[k] = v;
         return true;
@@ -174,6 +175,32 @@ test('reused title faces restore line height after font changes and shrink to th
   tick(460);
   assert.equal(host.style.width, '10.3px');
   assert.equal(wheel.firstChild.textContent, 'b');
+});
+
+test('reentering a partially retired row keeps the same type, clipped line height and live wheels', t => {
+  const { Element, tick, log, cleanup, active } = harness(t);
+  const ink = new Element(), controller = createTitleReels(ink, new Element());
+  cleanup.push(() => controller.destroy());
+  const long = Array.from('海图与星标 — Horizon 01', glyph), short = long.slice(0, 5);
+  controller.render(long, 60, false);
+  for (let i = 0; i < 106; i++) {
+    if (i === 6) log.typography = log.motions = 0;
+    tick(20);
+    controller.render(i % 2 ? long : short, 60, true);
+    const end = ink.children.at(-1);
+    assert.ok(!end.hidden && active.has(end.firstChild.animation));
+    assert.equal(end.firstChild.firstChild.style.lineHeight, '60px');
+    assert.equal(end.firstChild.firstChild.style.height, '60px');
+  }
+  t.diagnostic(JSON.stringify({ typography: log.typography, motions: log.motions }));
+  assert.equal(log.typography, 0);
+  assert.equal(log.motions, 100 * (long.length - short.length));
+  controller.finish();
+  assert.equal(ink.children.map(slot => slot.firstChild.firstChild.textContent).join(''), '海图与星标 — Horizon 01');
+  controller.render(short, 60, false);
+  assert.ok(ink.children.slice(short.length).every(slot => slot.hidden));
+  controller.render(long, 60, true);
+  assert.ok(ink.children.every(slot => !slot.hidden));
 });
 
 test('revisiting a shelf reuses exact layouts but a new width or font still remeasures', t => {

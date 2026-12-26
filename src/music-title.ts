@@ -26,6 +26,7 @@ type Candidate = {
   main: HTMLSpanElement;
   translation: HTMLSpanElement;
   size: number;
+  mainRect?: DOMRect;
 };
 type TitleLayout = { size: number; height: number; glyphs: TitleGlyph[] };
 
@@ -90,8 +91,10 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     bottomGap = -1,
     fontsVersion = 0;
   let parts = albumTitleParts(text);
-  let previousBase = 0, previousBudget = 0, probeWidth = -1;
-  let hiRes: string | undefined, dsd: string | undefined;
+  // Plain, Hi-Res and DSD titles alternate between a few stable widths. These
+  // are staging hints only; the live width still determines every cache key.
+  const hints: { width: number; base: number; budget: number; viewport: string }[] = [];
+  let badge = -1, probeWidth = -1, measuredWidth = -1, observedWidth = -1;
   let appliedKey = "";
   let appliedViewport = "";
   let appliedLayout: TitleLayout | undefined;
@@ -112,8 +115,14 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     return candidate;
   };
 
+  const stageWidth = (width: number) => {
+    if (probeWidth === width) return;
+    probeWidth = width;
+    probe.style.width = `${width}px`;
+  };
   const stageCandidate = (index: number, size: number) => {
     const candidate = ensureCandidate(index);
+    candidate.mainRect = undefined;
     writeReelText(candidate.main, parts.main);
     writeReelText(candidate.translation, parts.translation);
     if (candidate.translation.hidden !== !parts.translation) candidate.translation.hidden = !parts.translation;
@@ -125,10 +134,11 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     return candidate;
   };
 
-  const fits = (candidate: Candidate, budget: number, lineRatio: number) =>
-    candidate.root.getBoundingClientRect().height <= budget + 1 &&
-    candidate.main.getBoundingClientRect().height <=
-      candidate.size * lineRatio * 2 + 1;
+  const fits = (candidate: Candidate, budget: number, lineRatio: number) => {
+    if (candidate.root.getBoundingClientRect().height > budget + 1) return false;
+    candidate.mainRect = candidate.main.getBoundingClientRect();
+    return candidate.mainRect.height <= candidate.size * lineRatio * 2 + 1;
+  };
 
   const snapshot = (
     candidate: Candidate,
@@ -144,7 +154,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       const lineHeight = Number.parseFloat(style.lineHeight);
       const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
       const letterSpacing = style.letterSpacing;
-      const elementRect = element.getBoundingClientRect();
+      const elementRect = kind === "main" && candidate.mainRect || element.getBoundingClientRect();
       const node = element.firstChild;
       const source = node.textContent!;
       const range = document.createRange();
@@ -219,10 +229,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     base: number,
     lineRatio: number,
   ) => {
-    if (probeWidth !== width) {
-      probeWidth = width;
-      probe.style.width = `${width}px`;
-    }
+    stageWidth(width);
     const first = stageCandidate(0, base);
     if (fits(first, budget, lineRatio)) return snapshot(first, budget, false);
     const min = Math.min(base, innerWidth <= 700 ? 18 : 20);
@@ -265,7 +272,13 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       titlePadding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
     }
     const width = title.getBoundingClientRect().width - titlePadding;
-    if (!(width > 0)) return;
+    measuredWidth = panel && !archive ? width : -1;
+    if (!(width > 0)) {
+      // A hide/show cycle can end at the last observed width without ever
+      // reporting its intermediate zero. The newly selected text still needs layout.
+      observedWidth = 0;
+      return;
+    }
     if (!panel || root.dataset.layout === "portrait") {
       const nextBottomGap = root.getBoundingClientRect().bottom - navigation.getBoundingClientRect().top + 28;
       if (bottomGap !== nextBottomGap) {
@@ -293,8 +306,6 @@ export function setupMusicTitleLayout(root: HTMLElement) {
         Number.parseFloat(calloutStyle.paddingTop) - Number.parseFloat(calloutStyle.paddingBottom) -
         Number.parseFloat(titleStyle.marginTop) - Number.parseFloat(titleStyle.marginBottom));
     }
-    previousBase = base;
-    previousBudget = budget;
     const viewport = JSON.stringify([
       width,
       base,
@@ -309,6 +320,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       root.dataset.design,
       fontsVersion,
     ]);
+    hints[badge] = { width, base, budget, viewport };
     const key = JSON.stringify([text, budget, viewport]);
     if (key === appliedKey) return;
     let result = cache.get(key);
@@ -362,7 +374,6 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   const schedule = () => {
     if (!destroyed) frame.schedule(layout);
   };
-  let observedWidth = -1;
   const resize = new ResizeObserver((entries) => {
     let changed = false;
     for (const entry of entries) {
@@ -371,6 +382,9 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       if (entry.target === title) {
         if (entry.contentRect.width === observedWidth) continue;
         observedWidth = entry.contentRect.width;
+        // Badge changes were already measured synchronously with selection.
+        // A new scrollbar, on the other hand, changes the actual content width.
+        if (observedWidth === measuredWidth) continue;
       } else if (root.dataset.albumPanel === "true" && entry.target !== root && entry.target !== navigation) continue;
       changed = true;
     }
@@ -395,30 +409,29 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     flushPending: frame.flush,
     update(next: string, animated: boolean) {
       enabled = animated;
-      const badgeChanged = hiRes !== title.dataset.hiRes || dsd !== title.dataset.dsd;
-      hiRes = title.dataset.hiRes;
-      dsd = title.dataset.dsd;
+      const nextBadge = Number(title.dataset.hiRes === "true") + 2 * Number(title.dataset.dsd === "true");
       if (next === text) {
         if (!enabled) reels.finish();
-        if (badgeChanged) schedule();
-        return;
+        if (nextBadge === badge) return;
+      } else {
+        text = next;
+        parts = albumTitleParts(text);
+        const script = String(containsCjk(next));
+        if (title.dataset.cjk !== script) title.dataset.cjk = script;
+        if (probe.dataset.cjk !== script) probe.dataset.cjk = script;
+        animateNext = animated && !!displayed;
+        title.title = next;
+        title.setAttribute("aria-label", next);
       }
-      text = next;
-      parts = albumTitleParts(text);
-      const script = String(containsCjk(next));
-      if (title.dataset.cjk !== script) title.dataset.cjk = script;
-      if (probe.dataset.cjk !== script) probe.dataset.cjk = script;
-      // Stage at the previous base size before the shared read pass. The real
-      // width/font are checked again in layout; only a miss or a long title
-      // needs more probe writes. Never resize the live glyph pool to fit text.
+      badge = nextBadge;
       for (let i = 1; i < candidates.length; i++) {
         if (candidates[i].root.style.display !== "none") candidates[i].root.style.display = "none";
       }
-      if (text && previousBase && !cache.has(JSON.stringify([text, previousBudget, appliedViewport])))
-        stageCandidate(0, previousBase);
-      animateNext = animated && !!displayed;
-      title.title = next;
-      title.setAttribute("aria-label", next);
+      const hint = hints[badge];
+      if (text && hint && !cache.has(JSON.stringify([text, hint.budget, hint.viewport]))) {
+        stageWidth(hint.width);
+        stageCandidate(0, hint.base);
+      }
       schedule();
     },
     finish() {

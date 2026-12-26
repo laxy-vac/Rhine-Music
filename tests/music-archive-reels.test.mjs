@@ -143,6 +143,41 @@ test('one staged read pass, real 460 ms tracks, interrupted carries and no work 
   assert.equal(units.textContent, '9\n0\n1');
 });
 
+test('badge changes pre-stage probe widths, but a new scrollbar or hidden panel cannot reuse stale geometry', t => {
+  const { title, root, update, resize, log, titles } = fixture(t);
+  const probe = root.querySelector('.album-callout').firstChild;
+  const show = (i, width) => {
+    title.dataset.hiRes = String(i % 3 !== 0);
+    title.dataset.dsd = String(i % 3 === 2);
+    title.clientWidth = width;
+    update({ number: i + 1 }, `晨曲 No. ${i}`);
+    assert.equal(title['aria-label'], `晨曲 No. ${i}`);
+    assert.equal(probe.style.width, `${width}px`);
+  };
+  const widths = [520, 448, 362];
+  for (let i = 0; i < 3; i++) show(i, widths[i]);
+  const initial = log.barriers;
+  let echoedReads = 0;
+  for (let i = 3; i < 93; i++) {
+    const width = widths[i % 3];
+    show(i, width);
+    const before = log.reads;
+    resize(title, width);
+    echoedReads += log.reads - before;
+  }
+  t.diagnostic(JSON.stringify({ barriers: log.barriers - initial, echoedReads }));
+  assert.equal(log.barriers - initial, 90);
+  assert.equal(echoedReads, 0);
+  show(93, 513);
+  resize(title, 506);
+  assert.equal(probe.style.width, '506px');
+  title.clientWidth = 0;
+  titles.update('隐藏期间的新标题', true); titles.flushPending();
+  resize(title, 506);
+  titles.finish();
+  assert.equal(title.children[1].children.filter(c => !c.hidden).map(c => c.textContent).join(''), '隐藏期间的新标题');
+});
+
 test('mixed graphemes, line wrapping, font invalidation, hidden hosts and empty-filter restoration', t => {
   const { doc, node, labels, update, resize, media, animations } = fixture(t);
   const artist = node('selection-artist'), meta = node('selection-meta');

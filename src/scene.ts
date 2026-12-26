@@ -284,6 +284,7 @@ export class ArchiveScene {
   private recordedRenderCombination = -1;
   private resourcePreparationEpoch = 0;
   private resourcePreparationCancels: (() => void)[] = [];
+  private shelfStep?: { epoch: number; time: number; direction: number; group: string };
   private readonly frameSubmitQueue: MusicFrameSubmitQueue;
   private readonly framePacer = new MusicFramePacer();
   // Direct deterministic renders draw unconditionally. Display frames leave
@@ -1679,9 +1680,8 @@ export class ArchiveScene {
     this.resourcePreparationCancels = [];
     const valid = () => epoch === this.resourcePreparationEpoch && this.loaded;
     if (direction && this.covers && this.musicArchiveInteractive && !this.displayLayout.grid) {
-      // A row gesture predicts one successor in the logical group, even at a
-      // continuation shelf. Do not warm both neighbours of two unrelated racks
-      // on every key repeat or change the navigator's remembered positions.
+      // Predict in catalog order, including across continuation racks. These
+      // lookups must not change the navigator's remembered slot on any shelf.
       const key = this.selectedCell.foobarEntryKey;
       const position = key && getMusicGroupPosition(key);
       if (!position) return;
@@ -1689,6 +1689,21 @@ export class ArchiveScene {
       const candidate = keys[this.shelfView ? next : (next + keys.length) % keys.length];
       const entry = candidate && candidate !== key ? getMusicEntryByKey(candidate) : undefined;
       if (entry) this.covers.predict(coverRecordForEntry(entry, records[entry.recordIndex]), valid);
+      if (entry && this.shelfView) {
+        const previous = this.shelfStep, time = performance.now(), group = position.group.key;
+        this.shelfStep = { epoch, time, direction, group };
+        // Large cached JPEGs can take several 8 ms wheel steps to decode.
+        // Only a continuous run in one direction earns the extra CPU lookahead.
+        if (previous?.epoch === epoch - 1 && previous.direction === direction && previous.group === group &&
+            time - previous.time < 100) {
+          for (let distance = 2; distance <= 6; distance++) {
+            const ahead = keys[position.slot + direction * distance];
+            if (!ahead) break;
+            const item = getMusicEntryByKey(ahead);
+            if (item) this.covers.prepareShelfPrint(coverRecordForEntry(item, records[item.recordIndex]));
+          }
+        }
+      }
       return;
     }
     this.resourcePreparationCancels.push(scheduleRenderPreparation(`nearby-plan:${this.scene.uuid}`, () => {
