@@ -228,6 +228,25 @@ test('a failed speculative URL cannot start a new request during a resident-only
   decodes[1].next.resolve(bitmap(3));await pick;assert.equal(atlas.selected.material.map.image.art,3);
 });
 
+test('idle lateral work reuses only resident originals and loses ownership immediately on a real selection',async t=>{
+  const {atlas,workers,fetches}=environment(t,32);
+  for(let i=0;i<15;i++)atlas.prints.remember(url(i),encoded,1024,1024);
+  const edited=record(2);
+  atlas.parkNeighbor(record(88));atlas.parkNeighbor({album:{coverUrl:'https://remote.invalid/asset'}});
+  assert(!atlas.hasParkedNeighbors);
+  for(const r of [record(1),record(1),edited,...Array.from({length:12},(_,i)=>record(i+3))])atlas.parkNeighbor(r);
+  assert.equal(atlas.parked.length,10);
+  atlas.startParkedNeighbor();atlas.startParkedNeighbor();assert.equal(workers[0].messages.length,1);
+  workers[0].finish(0,1);atlas.startParkedNeighbor();assert(atlas.hasPrediction);
+  atlas.cancelParkedNeighbors();assert(!atlas.hasPrediction);assert(!atlas.hasParkedNeighbors);
+  atlas.parkNeighbor(edited);edited.album.coverUrl=url(9);atlas.startParkedNeighbor();
+  assert.equal(workers[0].messages.length,1);assert(!atlas.hasParkedNeighbors);
+  atlas.parkNeighbor(record(3));atlas.startParkedNeighbor();await atlas.select(record(1));
+  workers[0].finish(1,3);atlas.startParkedNeighbor();assert(!atlas.hasPrediction);
+  assert.equal(atlas.selected.material.map.image.art,1);assert.equal(fetches.length,0);
+  atlas.parkNeighbor(record(3));atlas.clearPreparedSelections();assert(!atlas.hasParkedNeighbors);
+});
+
 test('MATRIX and ARRAY only recycle worker surfaces evicted by the decoded LRU, never a live or restorable lease',async t=>{
   const {atlas,workers}=environment(t);
   const deliver=i=>{

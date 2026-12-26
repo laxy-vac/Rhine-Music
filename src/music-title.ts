@@ -29,6 +29,215 @@ type Candidate = {
   mainRect?: DOMRect;
 };
 type TitleLayout = { size: number; height: number; glyphs: TitleGlyph[] };
+type Neighbor = { title: string; hiRes: boolean; dsd: boolean };
+type Metrics = { base: number; lineRatio: number; budget: number; minimum: number; signature: string };
+type Fit = { size: number; overflow: boolean };
+type Trial = { offset: number; sizes: number[] };
+type Search = Generator<Trial, Fit, number | undefined>;
+
+// Both the immediate and speculative paths use this exact grid and order.
+// Native wrapping isn't monotone. Keep the first success, including a coarse
+// endpoint reused by the finer pass, rather than estimating from text length.
+function* titleSearch(base: number, minimum: number): Search {
+  const first = yield { offset: 0, sizes: [base] };
+  if (first !== undefined || base === minimum) return { size: base, overflow: first === undefined };
+  let high = base, low = minimum;
+  for (const offset of [1, 3]) {
+    const coarse = offset === 1, count = coarse ? 8 : 16, batch = coarse ? 2 : 4;
+    let previous = high, hit: number | undefined;
+    for (let start = 0; start < count; start += batch) {
+      const sizes = Array.from({ length: batch }, (_, i) => high - ((high - low) * (start + i + 1)) / count);
+      hit = yield { offset, sizes };
+      if (hit !== undefined) {
+        high = sizes[sizes.indexOf(hit) - 1] ?? previous;
+        low = hit;
+        break;
+      }
+      previous = sizes.at(-1)!;
+    }
+    if (hit === undefined) return { size: previous, overflow: coarse };
+  }
+  return { size: low, overflow: false };
+}
+
+const minimumSize = (base: number) => Math.min(base, innerWidth <= 700 ? 18 : 20);
+const withinBudget = (height: number, mainHeight: number, size: number, metrics: Metrics) =>
+  height <= metrics.budget + 1 && mainHeight <= size * metrics.lineRatio * 2 + 1;
+
+function titleProbe(callout: HTMLElement) {
+  const probe = document.createElement("h1");
+  probe.className = "music-title-probe";
+  probe.setAttribute("aria-hidden", "true");
+  probe.inert = true;
+  callout.append(probe);
+  const candidates: Candidate[] = [];
+  const stage = (index: number, size: number, parts: ReturnType<typeof albumTitleParts>) => {
+    let candidate = candidates[index];
+    if (!candidate) {
+      const root = document.createElement("span");
+      root.className = "music-title-candidate";
+      const main = document.createElement("span");
+      main.className = "music-title-main";
+      const translation = document.createElement("span");
+      translation.className = "music-title-translation";
+      root.append(main, translation);
+      probe.append(root);
+      candidate = candidates[index] = { root, main, translation, size: 0 };
+    }
+    candidate.mainRect = undefined;
+    writeReelText(candidate.main, parts.main);
+    writeReelText(candidate.translation, parts.translation);
+    if (candidate.translation.hidden !== !parts.translation) candidate.translation.hidden = !parts.translation;
+    if (candidate.size !== size) {
+      candidate.size = size;
+      candidate.root.style.fontSize = `${size}px`;
+    }
+    if (candidate.root.style.display === "none") candidate.root.style.display = "block";
+    return candidate;
+  };
+  return { probe, candidates, stage };
+}
+
+type FitHint = Fit & { width: number; signature: string };
+const badgeFor = (item: Neighbor) => Number(item.hiRes) + 2 * Number(item.dsd);
+const hintKey = (text: string, badge: number) => `${badge}:${text}`;
+
+/** Only predict a font size. Never touch the active probe, the layout LRU or
+ * the reels. Read exclusively from post-layout ResizeObserver deliveries; the
+ * next pair is staged in a later frame, never inside the observer loop. */
+function prepareTitleSizes(callout: HTMLElement, cached: (item: Neighbor, signature: string) => boolean) {
+  const ready = new Map<string, FitHint>();
+  let metrics: Metrics | undefined;
+  let targets: Neighbor[] = [];
+  let bank: ReturnType<typeof titleProbe> | undefined;
+  let frame = 0;
+  let selectedAt: CSSNumberish | null | undefined;
+  let current: { key: string; cancel(): void } | undefined;
+
+  const cancel = () => {
+    current?.cancel();
+    if (targets.length) targets.length = 0;
+  };
+
+  function pump() {
+    if (!targets.length || !metrics || current || document.hidden || document.fonts.status !== "loaded") return;
+    const profile = metrics;
+    const item = targets.find(target => !ready.has(hintKey(target.title, badgeFor(target))) && !cached(target, profile.signature));
+    if (!item) return;
+    const key = hintKey(item.title, badgeFor(item));
+    const parts = albumTitleParts(item.title);
+    const search = titleSearch(profile.base, profile.minimum);
+    let trial = search.next();
+    let width = 0, cursor = 0;
+    let batch: Candidate[] = [];
+    const stop = () => {
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      current = undefined;
+    };
+    const stage = () => {
+      if (current?.cancel !== stop) return;
+      frame = 0;
+      if (trial.done || document.hidden || document.fonts.status !== "loaded") return stop();
+      // An input in this frame has first claim on the layout budget.
+      if (typeof selectedAt === "number" && selectedAt === document.timeline.currentTime) {
+        frame = requestAnimationFrame(stage);
+        return;
+      }
+      bank ??= titleProbe(callout);
+      if (!width) {
+        bank.probe.dataset.cjk = String(containsCjk(item.title));
+        // The panel has zero inline padding. Use the source-badge variables
+        // from hi-res.css even for a badge not yet seen at this viewport.
+        bank.probe.style.width = !item.hiRes ? "100%" : item.dsd
+          ? "calc(100% - var(--hi-res-title-size) - var(--dsd-title-width) - 10px - var(--hi-res-title-gap))"
+          : "calc(100% - var(--hi-res-title-size) - var(--hi-res-title-gap))";
+      }
+      batch = trial.value.sizes.slice(cursor, cursor + 2).map((size, i) => bank!.stage(i, size, parts));
+      if (batch.length === 1 && bank.candidates[1]) bank.candidates[1].root.style.display = "none";
+      cursor += batch.length;
+      for (const candidate of batch) {
+        observer.observe(candidate.root);
+        observer.observe(candidate.main);
+      }
+    };
+    const observer = new ResizeObserver(entries => {
+      if (current?.cancel !== stop || trial.done) return;
+      observer.disconnect();
+      if (document.hidden || document.fonts.status !== "loaded") return stop();
+      let hit: number | undefined;
+      for (const { root, main, size } of batch) {
+        const box = entries.find(e => e.target === root)?.contentRect;
+        const line = entries.find(e => e.target === main)?.contentRect;
+        if (!box || !line || !(box.width > 0 && line.height > 0) || (width && box.width !== width)) return stop();
+        width = box.width;
+        if (withinBudget(box.height, line.height, size, profile)) { hit = size; break; }
+      }
+      if (hit !== undefined || cursor === trial.value.sizes.length) {
+        trial = search.next(hit);
+        cursor = 0;
+      }
+      if (!trial.done) {
+        frame = requestAnimationFrame(stage);
+        return;
+      }
+      if (ready.size === 8) ready.delete(ready.keys().next().value!);
+      ready.set(key, { ...trial.value, width, signature: profile.signature });
+      stop();
+      pump();
+    });
+    current = { key, cancel: stop };
+    // Register after the scene has requested its frame, so its label reads
+    // aren't forced to resolve speculative writes on a newly arriving input.
+    queueMicrotask(() => { if (current?.cancel === stop) frame = requestAnimationFrame(stage); });
+  }
+  return {
+    cancel,
+    prepare(neighbors: readonly Neighbor[]) {
+      if (!neighbors.length) return cancel();
+      targets = neighbors.slice(0, 4).filter(n => n.title.length <= 256 && n.title.trim());
+      // Preserve finished neighbors across overlapping requests. Evicting a
+      // still-requested size to admit the next one would restart its search.
+      for (const item of targets) {
+        const key = hintKey(item.title, badgeFor(item)), fit = ready.get(key);
+        if (fit) { ready.delete(key); ready.set(key, fit); }
+      }
+      const active = current;
+      if (active && !targets.some(n => hintKey(n.title, badgeFor(n)) === active.key)) active.cancel();
+      pump();
+    },
+    widthChanged() {
+      current?.cancel();
+      ready.clear();
+      if (targets.length) pump();
+    },
+    context(next?: Metrics) {
+      if (metrics?.signature !== next?.signature) {
+        current?.cancel();
+        ready.clear();
+        metrics = next;
+      }
+      pump();
+    },
+    take(text: string, badge: number) {
+      if (!targets.length && !ready.size) return;
+      selectedAt = document.timeline?.currentTime;
+      if (text.length > 256) return;
+      const key = hintKey(text, badge);
+      if (current?.key === key) current.cancel();
+      if (targets.length) targets = targets.filter(n => hintKey(n.title, badgeFor(n)) !== key);
+      const fit = ready.get(key);
+      ready.delete(key);
+      return fit;
+    },
+    destroy() {
+      cancel();
+      ready.clear();
+      bank?.probe.remove();
+    },
+  };
+}
 
 // Count retained glyphs, not albums: a long shelf of short labels shouldn't
 // churn the entire cache on each lap. Also bound empty and very long keys.
@@ -74,12 +283,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   const reels = createTitleReels(visual, spacer);
   // An h1 sibling shares every responsive title rule, but never inherits the
   // fitted --album-title-size of the visible title or contributes to flex flow.
-  const probe = document.createElement("h1");
-  probe.className = "music-title-probe";
-  probe.setAttribute("aria-hidden", "true");
-  probe.inert = true;
-  callout.append(probe);
-  const candidates: Candidate[] = [];
+  const { probe, candidates, stage } = titleProbe(callout);
   const cache = new Map<string, TitleLayout>();
   let cachedCost = 0;
   const canvas = document.createElement("canvas").getContext("2d")!;
@@ -94,51 +298,44 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   // Plain, Hi-Res and DSD titles alternate between a few stable widths. These
   // are staging hints only; the live width still determines every cache key.
   const hints: { width: number; base: number; budget: number; viewport: string }[] = [];
+  const preparation = prepareTitleSizes(callout, (item, signature) => {
+    if (item.title === text && badgeFor(item) === badge) return true;
+    const hint = hints[badgeFor(item)];
+    return !!hint && hint.viewport === `${hint.width}:${signature}` &&
+      cache.has(JSON.stringify([item.title, hint.budget, hint.viewport]));
+  });
+  let prepared: FitHint | undefined;
   let range: Range | undefined;
   let badge = -1, probeWidth = -1, measuredWidth = -1, observedWidth = -1;
+  let panelWidth = 0;
+  // A changed stage aspect or scrollbar can narrow every badge without a
+  // viewport event. Never use a different badge's old width as proof of a hit.
+  // The full layout LRU is still keyed by actual width and remains reusable.
+  const invalidateWidths = () => {
+    hints.length = 0;
+    preparation.widthChanged();
+  };
+  const observePanelWidth = (width: number) => {
+    if (!(width > 0) || width === panelWidth) return;
+    if (panelWidth) invalidateWidths();
+    panelWidth = width;
+  };
   let appliedKey = "";
   let appliedViewport = "";
   let appliedLayout: TitleLayout | undefined;
-
-  const ensureCandidate = (index: number) => {
-    let candidate = candidates[index];
-    if (candidate) return candidate;
-    const element = document.createElement("span");
-    element.className = "music-title-candidate";
-    const main = document.createElement("span");
-    main.className = "music-title-main";
-    const translation = document.createElement("span");
-    translation.className = "music-title-translation";
-    element.append(main, translation);
-    probe.append(element);
-    candidate = { root: element, main, translation, size: 0 };
-    candidates.push(candidate);
-    return candidate;
-  };
 
   const stageWidth = (width: number) => {
     if (probeWidth === width) return;
     probeWidth = width;
     probe.style.width = `${width}px`;
   };
-  const stageCandidate = (index: number, size: number) => {
-    const candidate = ensureCandidate(index);
-    candidate.mainRect = undefined;
-    writeReelText(candidate.main, parts.main);
-    writeReelText(candidate.translation, parts.translation);
-    if (candidate.translation.hidden !== !parts.translation) candidate.translation.hidden = !parts.translation;
-    if (candidate.size !== size) {
-      candidate.size = size;
-      candidate.root.style.fontSize = `${size}px`;
-    }
-    if (candidate.root.style.display === "none") candidate.root.style.display = "block";
-    return candidate;
-  };
+  const stageCandidate = (index: number, size: number) => stage(index, size, parts);
 
-  const fits = (candidate: Candidate, budget: number, lineRatio: number) => {
-    if (candidate.root.getBoundingClientRect().height > budget + 1) return false;
+  const fits = (candidate: Candidate, metrics: Metrics) => {
+    const height = candidate.root.getBoundingClientRect().height;
+    if (height > metrics.budget + 1) return false;
     candidate.mainRect = candidate.main.getBoundingClientRect();
-    return candidate.mainRect.height <= candidate.size * lineRatio * 2 + 1;
+    return withinBudget(height, candidate.mainRect.height, candidate.size, metrics);
   };
 
   const snapshot = (
@@ -224,45 +421,24 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     return { size: candidate.size, height: Math.min(y, budget), glyphs };
   };
 
-  const measure = (
-    width: number,
-    budget: number,
-    base: number,
-    lineRatio: number,
-  ) => {
+  const measure = (width: number, metrics: Metrics) => {
+    const { base, budget, minimum, signature } = metrics;
     stageWidth(width);
-    const first = stageCandidate(0, base);
-    if (fits(first, budget, lineRatio)) return snapshot(first, budget, false);
-    const min = Math.min(base, innerWidth <= 700 ? 18 : 20);
-    if (base === min) return snapshot(first, budget, true);
-
-    // Native wraps need not be monotone. Keep both original grids in order,
-    // writing a small batch before its first read. Fine probes use separate
-    // slots so the winning coarse layout survives as the exact last endpoint.
-    const coarseBatch = 2;
-    const scan = (high: number, low: number, steps: number, batchSize: number, endpoint?: Candidate) => {
-      const offset = endpoint ? 1 + coarseBatch : 1;
-      const batch: Candidate[] = [];
-      let previous = high, last = first;
-      for (let start = 0; start < steps; start += batchSize) {
-        batch.length = 0;
-        for (let i = 0; i < batchSize && start + i < steps; i++) {
-          const size = high - ((high - low) * (start + i + 1)) / steps;
-          batch.push(endpoint?.size === size ? endpoint : stageCandidate(offset + i, size));
-        }
-        for (const candidate of batch) {
-          if (candidate === endpoint || fits(candidate, budget, lineRatio))
-            return { candidate, previous, found: true };
-          previous = candidate.size;
-          last = candidate;
-        }
-      }
-      return { candidate: last, previous, found: false };
-    };
-    const coarse = scan(base, min, 8, coarseBatch);
-    if (!coarse.found) return snapshot(coarse.candidate, budget, true);
-    const fine = scan(coarse.previous, coarse.candidate.size, 16, 4, coarse.candidate);
-    return snapshot(fine.candidate, budget, false);
+    if (prepared?.width === width && prepared.signature === signature && document.fonts.status === "loaded") {
+      const candidate = stageCandidate(0, prepared.size);
+      if (fits(candidate, metrics) === !prepared.overflow) return snapshot(candidate, budget, prepared.overflow);
+    }
+    const search = titleSearch(base, minimum);
+    let trial = search.next(), endpoint: Candidate | undefined;
+    while (!trial.done) {
+      const { offset, sizes } = trial.value;
+      const batch = sizes.map((size, i) => endpoint?.size === size ? endpoint : stageCandidate(offset + i, size));
+      const hit = batch.find(candidate => candidate === endpoint || fits(candidate, metrics));
+      if (offset === 1) endpoint = hit;
+      trial = search.next(hit?.size);
+      if (trial.done) return snapshot(hit ?? batch.at(-1)!, budget, trial.value.overflow);
+    }
+    throw new Error("Missing initial title candidate");
   };
 
   const layout = () => {
@@ -289,7 +465,17 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       // A hide/show cycle can end at the last observed width without ever
       // reporting its intermediate zero. The newly selected text still needs layout.
       observedWidth = 0;
+      preparation.context();
       return;
+    }
+    if (panel && !archive) {
+      // A synchronous selection may beat the observer delivery. The unbadged
+      // title fills the panel; other badge widths only compare like with like.
+      if (!(badge & 1)) observePanelWidth(width);
+      else if (hints[badge] && hints[badge].width !== width) {
+        invalidateWidths();
+        panelWidth = 0; // rebase when the panel's own width arrives
+      }
     }
     if (!panel || root.dataset.layout === "portrait") {
       const nextBottomGap = root.getBoundingClientRect().bottom - navigation.getBoundingClientRect().top + 28;
@@ -308,7 +494,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       const titleStyle = getComputedStyle(title);
       const calloutStyle = getComputedStyle(callout);
       const outside = [...callout.children].reduce((sum, element) => {
-        if (element === title || element === probe) return sum;
+        if (element === title || element.className === "music-title-probe") return sum;
         const style = getComputedStyle(element);
         if (style.display === "none") return sum;
         return sum + element.getBoundingClientRect().height +
@@ -318,8 +504,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
         Number.parseFloat(calloutStyle.paddingTop) - Number.parseFloat(calloutStyle.paddingBottom) -
         Number.parseFloat(titleStyle.marginTop) - Number.parseFloat(titleStyle.marginBottom));
     }
-    const viewport = JSON.stringify([
-      width,
+    const signature = JSON.stringify([
       base,
       lineRatio,
       style.fontFamily,
@@ -330,9 +515,14 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       innerHeight,
       root.dataset.layout,
       root.dataset.design,
+      root.dataset.albumPanel,
+      root.dataset.styleTextScale,
       fontsVersion,
     ]);
+    const viewport = `${width}:${signature}`;
+    const metrics = { base, budget, lineRatio, minimum: minimumSize(base), signature };
     hints[badge] = { width, base, budget, viewport };
+    preparation.context(panel && root.dataset.design === "rhine" ? metrics : undefined);
     const key = JSON.stringify([text, budget, viewport]);
     if (key === appliedKey) return;
     let result = cache.get(key);
@@ -340,7 +530,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       cache.delete(key);
       cache.set(key, result);
     } else {
-      result = measure(width, budget, base, lineRatio);
+      result = measure(width, metrics);
       const cost = layoutCost(key, result);
       if (cost <= LAYOUT_BUDGET) {
         while (cachedCost + cost > LAYOUT_BUDGET) {
@@ -389,6 +579,11 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   const resize = new ResizeObserver((entries) => {
     let changed = false;
     for (const entry of entries) {
+      if (entry.target === callout) {
+        if (root.dataset.albumPanel === "true" && root.dataset.design === "rhine")
+          observePanelWidth(entry.contentRect.width);
+        continue;
+      }
       // The panel has an independent height budget. Animated spacer heights
       // and wrapping below it cannot change that budget or title typography.
       if (entry.target === title) {
@@ -405,11 +600,14 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   resize.observe(root);
   resize.observe(navigation);
   resize.observe(title);
+  resize.observe(callout);
   for (const id of ["selection-artist", "selection-meta"])
     resize.observe(root.querySelector<HTMLElement>(`#${id}`)!);
   const changes = new MutationObserver(schedule);
   changes.observe(root, { attributes: true, attributeFilter: ["data-layout", "data-design", "data-style-text-scale", "data-album-panel"] });
   const fontsChanged = () => {
+    if (destroyed) return;
+    preparation.context();
     fontsVersion++;
     cache.clear();
     cachedCost = 0;
@@ -419,6 +617,10 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   void document.fonts.ready.then(fontsChanged);
   return {
     flushPending: frame.flush,
+    cancelPreparation: preparation.cancel,
+    prepare(neighbors: readonly Neighbor[]) {
+      if (!destroyed) preparation.prepare(neighbors);
+    },
     update(next: string, animated: boolean) {
       enabled = animated;
       const nextBadge = Number(title.dataset.hiRes === "true") + 2 * Number(title.dataset.dsd === "true");
@@ -436,13 +638,14 @@ export function setupMusicTitleLayout(root: HTMLElement) {
         title.setAttribute("aria-label", next);
       }
       badge = nextBadge;
+      prepared = preparation.take(text, badge);
       for (let i = 1; i < candidates.length; i++) {
         if (candidates[i].root.style.display !== "none") candidates[i].root.style.display = "none";
       }
       const hint = hints[badge];
-      if (text && hint && !cache.has(JSON.stringify([text, hint.budget, hint.viewport]))) {
-        stageWidth(hint.width);
-        stageCandidate(0, hint.base);
+      if (text && (prepared || (hint && !cache.has(JSON.stringify([text, hint.budget, hint.viewport]))))) {
+        stageWidth(prepared?.width ?? hint.width);
+        stageCandidate(0, prepared?.size ?? hint.base);
       }
       schedule();
     },
@@ -453,6 +656,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     },
     destroy() {
       destroyed = true;
+      preparation.destroy();
       frame.remove(layout);
       resize.disconnect();
       changes.disconnect();

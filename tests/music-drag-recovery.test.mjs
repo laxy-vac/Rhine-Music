@@ -139,6 +139,31 @@ test('picking pool follows wraps, catalog changes, fixed shots and the actual fl
   assert.deepEqual(scene.cells, ordinary);
 });
 
+test('resting work waits for the settled camera and cannot survive gestures, flight or a changed catalog', t => {
+  const previousQuery=musicApplication.query;
+  t.after(()=>musicApplication.configureView({},previousQuery));
+  const {scene}=archive(t,'shelf');
+  const records=Array.from({length:42},(_,i)=>({id:`i${String(i).padStart(2,'0')}`,title:`N${String(i).padStart(2,'0')}`,
+    artist:'Fixture',genreId:'g',rawGenres:[],folder:'',tracks:[]}));
+  setMusicAlbums(records);
+  const pending=[];
+  Object.assign(scene,{displayCatalogVersion:getMusicCatalogVersion(),selectedCell:{lane:0,row:12,foobarEntryKey:records[0].id},
+    covers:{parkNeighbor(r){pending.push(r.id)},cancelParkedNeighbors(){pending.length=0}}});
+  const initial=musicApplication.catalogFocus;
+  scene.musicPresentation.selectionChanged();
+  assert(scene.musicArchiveInteractive);assert(!scene.archiveAtRest);
+  scene.prepareRestingCovers();assert.equal(pending.length,0);
+  scene.musicPresentation.update(.09,true,true,false);
+  assert(scene.archiveAtRest);scene.prepareRestingCovers();
+  assert.deepEqual(pending,['i20','i40']);assert.deepEqual(musicApplication.catalogFocus,initial);
+  scene.cancelRestingCovers();assert.equal(pending.length,0);
+  scene.approachingLayout=true;assert(!scene.archiveAtRest);scene.approachingLayout=false;
+  scene.layoutTransition.active=true;assert(!scene.archiveAtRest);scene.layoutTransition.active=false;
+  scene.matrixDrag={active:true};assert(!scene.archiveAtRest);scene.matrixDrag={active:false};
+  musicApplication.configureView({},'i00');assert(!scene.archiveAtRest);
+  scene.prepareRestingCovers();assert.equal(pending.length,0);
+});
+
 test('direct MATRIX picks warm the opposite seam without changing focus or wrapping finite ARRAY', t => {
   const {scene}=archive(t);
   setMusicAlbums(['a','b','c'].map(id=>({id,title:id,artist:'Fixture',genreId:'g',rawGenres:[],folder:'',tracks:[]})));

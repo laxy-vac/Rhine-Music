@@ -12,6 +12,7 @@ import { COVER_PAINT_SIZE, COVER_PAINT_MARGIN, coverRasterSize, drawCoverPrint }
 export { COVER_INSET, containCover } from "./cover-print-layout.ts";
 import { CoverSnapshotCache, type CoverSnapshotLease } from "./cover-snapshot-cache.ts";
 import { trackUnpackState } from "./render-unpack-state.ts";
+import { MUSIC_SHELF_VIEW } from "./music-display-layout.ts";
 
 // Default print layout. Rhine/Punk shells retarget it to a card inside the glass.
 export const COVER_SIZE = MUSIC_COVER;
@@ -26,6 +27,7 @@ type CoverPrediction = {
   record: ArchiveRecord;
   keys: CoverKeys;
   valid: () => boolean;
+  parked?: boolean;
   ready: boolean;
   lease?: CoverSnapshotLease<SnapshotCover>;
   storage?: WebGLTexture;
@@ -34,7 +36,10 @@ type CoverPrediction = {
 };
 const STRIPES_PER_FRAME = 2;
 const STRIPE = COVER_PAINT_SIZE / (4 * STRIPES_PER_FRAME);
-const COVER_SNAPSHOT_CACHE_CAPACITY = 16;
+// A complete shelf plus the two possible neighbours. The six extra RGBA8
+// mip chains cost at most 32 MiB. Keep the independent decode window intact:
+// a long reversal can revisit expensive originals well outside a single shelf.
+const COVER_SNAPSHOT_CACHE_CAPACITY = MUSIC_SHELF_VIEW.slots + 2;
 // Retain a burst of small CPU upload sources, not one canvas per pool slot.
 // At 256² RGBA this caps additional staging at 6 MiB, allocated on demand.
 const MAX_STAGED_TILES = 24;
@@ -133,6 +138,7 @@ export class CoverAtlas {
   private readonly snapshotTextures: CoverSnapshotCache<SnapshotCover>;
   private spareSnapshot?: SnapshotCover;
   private prediction?: CoverPrediction;
+  private readonly parked: { record: ArchiveRecord; keys: CoverKeys; started: boolean }[] = [];
   /** Diagnostic A/B switch: false retains Three's ordinary whole-image upload. */
   streamSelected = true;
   private selectedUpload?: SelectedUpload;
@@ -943,6 +949,43 @@ export class CoverAtlas {
 
   get hasPrediction() { return !!this.prediction?.ready; }
 
+  /** Spend unused slots only. This path cannot start a fetch or evict recent
+   * selections to guess where a lateral step might land. */
+  parkNeighbor(record: ArchiveRecord | undefined) {
+    if (!record || this.disposed || this.parked.length >= 10 || THREE.REVISION !== "183" ||
+        this.snapshotTextures.size + this.parked.length >= this.snapshotTextures.capacity) return;
+    const keys = this.keysFor(record), url = keys.url;
+    if (!url || !isIndexedArtwork(url) || this.selectedKeys.url === url || this.snapshotTextures.has(keys.image!) ||
+        !this.prints.hasOriginal(url) || this.imageFailureCoolingDown(url) || this.parked.some(p => p.keys.url === url)) return;
+    this.parked.push({ record, keys, started: false });
+  }
+
+  get hasParkedNeighbors() { return this.prediction ? !!this.prediction.parked : this.parked.length > 0; }
+
+  /** Called at the end of an admitted frame with no older fences. Feed just
+   * one resident sheet into the normal, interruptible stripe uploader. */
+  startParkedNeighbor() {
+    if (this.prediction) return;
+    if (this.snapshotTextures.size >= this.snapshotTextures.capacity) this.parked.length = 0;
+    const item = this.parked[0];
+    if (!item) return;
+    const { record, keys } = item, url = keys.url!;
+    if (keys === this.keysFor(record) && !this.snapshotTextures.has(keys.image!) && !this.imageFailureCoolingDown(url)) {
+      if (this.decodedImages.has(url)) {
+        this.prediction = { record, keys, ready: true, row: 0, valid: () => true, parked: true };
+      } else if (!this.pendingImages.has(url)) {
+        if (!item.started) { this.prints.prepare(url); item.started = true; }
+        if (this.prints.preparing(url)) return;
+      }
+    }
+    this.parked.shift();
+  }
+
+  cancelParkedNeighbors() {
+    this.parked.length = 0;
+    if (this.prediction?.parked) this.endPrediction();
+  }
+
   private endPrediction(complete = false) {
     const job = this.prediction;
     if (!job) return;
@@ -1051,6 +1094,7 @@ export class CoverAtlas {
     if (!job.valid() || job.keys !== this.keysFor(job.record) || renderer.getContext().isContextLost()) return this.endPrediction();
     try {
       if (!job.lease) {
+        if (job.parked && this.snapshotTextures.size >= this.snapshotTextures.capacity) return this.endPrediction();
         job.lease = this.reserveCover(job.record, job.keys);
         if (!job.lease) return this.endPrediction();
         const texture = job.lease.value.texture;
@@ -1073,6 +1117,7 @@ export class CoverAtlas {
   }
 
   clearPreparedSelections(): void {
+    this.parked.length = 0;
     this.selectedUpload = undefined;
     this.endPrediction();
     this.prepareRoutePrints();
@@ -1087,6 +1132,7 @@ export class CoverAtlas {
 
   async select(record: ArchiveRecord | undefined) {
     if (this.disposed) return;
+    this.parked.length = 0;
     const prediction = this.prediction;
     this.endPrediction();
     this.selectedRecord = record;
@@ -1239,6 +1285,7 @@ export class CoverAtlas {
   }
 
   reset() {
+    this.parked.length = 0;
     this.selectedUpload = undefined;
     this.matrixLookahead = undefined;
     this.endPrediction();
@@ -1268,6 +1315,7 @@ export class CoverAtlas {
     this.failedImages.clear();
   }
   dispose() {
+    this.parked.length = 0;
     this.disposed = true;
     this.matrixLookahead = undefined;
     this.selectedUpload = undefined;

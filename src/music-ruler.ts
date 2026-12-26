@@ -30,6 +30,7 @@ const OVERSCAN = 2;
 const POOL_SIZE = CAPACITY + OVERSCAN * 2;
 const ANCHOR = 5;
 const RIPPLE_DURATION = 560;
+const FREQUENCY = 18;
 
 /** Keep the first and last real entries visible at the ends of a finite shelf.
  * In MATRIX the cursor instead stays anchored over unbounded occurrences. */
@@ -43,18 +44,16 @@ function spring(value: number): Spring {
 }
 
 /** Exact critically damped integration keeps reversals continuous. */
-function approach(state: Spring, target: number, seconds: number, instant: boolean) {
+function approach(state: Spring, target: number, seconds: number, instant: boolean, decay: number) {
   if (instant || (Math.abs(state.value - target) < 0.001 && Math.abs(state.velocity) < 0.01)) {
     state.value = target;
     state.velocity = 0;
     return false;
   }
-  const frequency = 18;
   const delta = state.value - target;
-  const decay = Math.exp(-frequency * seconds);
-  const advance = (state.velocity + frequency * delta) * seconds;
+  const advance = (state.velocity + FREQUENCY * delta) * seconds;
   state.value = target + (delta + advance) * decay;
-  state.velocity = (state.velocity - frequency * advance) * decay;
+  state.velocity = (state.velocity - FREQUENCY * advance) * decay;
   return true;
 }
 
@@ -183,27 +182,35 @@ export function setupMusicRuler(host: HTMLElement) {
     }
   }
 
+  const present = new Uint8Array(POOL_SIZE);
+  const free: RulerSlot[] = [];
+
   // Only offscreen slots are recycled. Crossing an album/category boundary
   // never replaces the visible window or resets its fractional scroll position.
-  function recycle() {
+  function recycle(relabelAll: boolean) {
     if (!overflowing()) return;
     const start = Math.floor(scroll.value) - OVERSCAN;
     if (start === coveredStart) return;
     const end = start + POOL_SIZE;
-    const free = slots.filter((slot) => {
-      if (slot.ordinal >= start && slot.ordinal < end) return false;
+    present.fill(0);
+    let count = 0, next = 0;
+    for (const slot of slots) {
+      if (slot.ordinal >= start && slot.ordinal < end) {
+        present[slot.ordinal - start] = 1;
+        continue;
+      }
       const x = (slot.ordinal - scroll.value) * step + slot.offset.value;
       // A category transition may still carry a displayed position offset.
       // Retain that physical tick until it has really left the viewport.
-      return slot.presence.value <= 0.025 || x + tickWidth <= 0.5 || x >= width.value - 0.5;
-    });
-    const present = new Set(slots.filter((slot) => slot.ordinal >= start && slot.ordinal < end).map((slot) => slot.ordinal));
+      if (slot.presence.value <= 0.025 || x + tickWidth <= 0.5 || x >= width.value - 0.5) free[count++] = slot;
+    }
+    const prefix = relabelAll ? null : host.getAttribute("aria-label");
     for (let ordinal = start; ordinal < end; ordinal++) {
-      if (present.has(ordinal)) continue;
-      const slot = free.shift();
+      if (present[ordinal - start]) continue;
       // A visible outgoing tick may temporarily block a replacement. Retry
       // until the whole interval is covered, including after a reversal.
-      if (!slot) { coveredStart = undefined; return; }
+      if (next === count) { coveredStart = undefined; return; }
+      const slot = free[next++];
       slot.ordinal = ordinal;
       slot.offset.value = slot.offset.velocity = 0;
       slot.presence.value = 1;
@@ -215,17 +222,24 @@ export function setupMusicRuler(host: HTMLElement) {
       slot.revealAt = 0;
       slot.rippleAt = -Infinity;
       slot.pointer = false;
-      labelSlot(slot, host.getAttribute("aria-label"));
+      if (!relabelAll) labelSlot(slot, prefix);
     }
     coveredStart = start;
   }
 
-  function render(now: number, seconds: number, forceInstant = false) {
-    const instant = forceInstant || instantMotion();
-    let moving = approach(scroll, scrollTarget, seconds, instant);
-    moving = approach(width, targetWidth(), seconds, instant) || moving;
-    recycle();
-    const overflow = String(looping && overflowing()), reducedState = String(instantMotion());
+  function render(now: number, seconds: number, forceInstant = false, relabelAll = false) {
+    const reducedMotion = instantMotion(), instant = forceInstant || reducedMotion;
+    const decay = instant || seconds === 0 ? 1 : Math.exp(-FREQUENCY * seconds);
+    let moving = approach(scroll, scrollTarget, seconds, instant, decay);
+    moving = approach(width, targetWidth(), seconds, instant, decay) || moving;
+    recycle(relabelAll);
+    // A jump may replace all 16 ordinals synchronously. Publish only the
+    // final identities and displacements, before any focus handoff.
+    if (relabelAll) {
+      const prefix = host.getAttribute("aria-label");
+      for (const slot of slots) labelSlot(slot, prefix);
+    }
+    const overflow = String(looping && overflowing()), reducedState = String(reducedMotion);
     if (host.dataset.overflow !== overflow) host.dataset.overflow = overflow;
     if (host.dataset.reduced !== reducedState) host.dataset.reduced = reducedState;
     if (width.value !== renderedWidth) {
@@ -243,8 +257,8 @@ export function setupMusicRuler(host: HTMLElement) {
       }
       const revealed = now >= slot.revealAt;
       const presenceTarget = valid ? Number(revealed) : Number(!revealed);
-      moving = approach(slot.presence, presenceTarget, seconds, instant) || moving;
-      moving = approach(slot.offset, 0, seconds, instant) || moving;
+      moving = approach(slot.presence, presenceTarget, seconds, instant, decay) || moving;
+      moving = approach(slot.offset, 0, seconds, instant, decay) || moving;
       slot.x = (slot.ordinal - scroll.value) * step + slot.offset.value;
       // Hidden overscan and departing ticks are never focusable or clickable.
       const visible = valid && (instant || revealed) && slot.presence.value > 0.025 &&
@@ -264,8 +278,8 @@ export function setupMusicRuler(host: HTMLElement) {
       const contraction = rippling ? 0.4 * Math.sin(Math.PI * rippleProgress) : 0;
       const heightTarget = active ? fullHeight : hovering ? hoverHeight : restHeight * (1 - contraction);
       const opacityTarget = active || hovering ? 1 : 0.28 - contraction * 0.2;
-      moving = approach(slot.height, heightTarget, seconds, instant) || moving;
-      moving = approach(slot.opacity, opacityTarget, seconds, instant) || moving;
+      moving = approach(slot.height, heightTarget, seconds, instant, decay) || moving;
+      moving = approach(slot.opacity, opacityTarget, seconds, instant, decay) || moving;
       moving = moving || (!instant && (!revealed || (valid && now < slot.rippleAt + RIPPLE_DURATION)));
       if (slot.position !== slot.x) {
         slot.position = slot.x;
@@ -308,25 +322,29 @@ export function setupMusicRuler(host: HTMLElement) {
     frame = requestAnimationFrame(animate);
   }
 
+  const assigned = new Uint8Array(POOL_SIZE);
   function regroup(now: number, instant: boolean) {
     scrollTarget = rulerWindowStart(selectedOrdinal, items.length, looping);
     scroll.value = scrollTarget;
     scroll.velocity = 0;
     const start = overflowing() ? Math.floor(scroll.value) - OVERSCAN : 0;
-    const ordinals = Array.from({ length: POOL_SIZE }, (_, i) => start + i);
-    // Assign visible destinations first, matching their currently displayed x.
-    // This preserves existing bars while extra bars unfold or collapse.
-    ordinals.sort((a, b) => {
-      const aVisible = validOrdinal(a) && a - scroll.value >= 0 && a - scroll.value < CAPACITY;
-      const bVisible = validOrdinal(b) && b - scroll.value >= 0 && b - scroll.value < CAPACITY;
-      return Number(bVisible) - Number(aVisible) || a - b;
-    });
-    const available = new Set(slots);
-    for (const ordinal of ordinals) {
-      const x = (ordinal - scroll.value) * step;
-      const slot = [...available].sort((a, b) => Math.abs(a.x - x) - Math.abs(b.x - x))[0];
-      available.delete(slot);
+    // Visible destinations first, then overscan, each in ordinal order. A
+    // strict comparison keeps DOM order on ties just like the old stable sort.
+    assigned.fill(0);
+    for (let pass = 0; pass < 2; pass++) for (let i = 0; i < POOL_SIZE; i++) {
+      const ordinal = start + i;
       const valid = validOrdinal(ordinal);
+      const visible = valid && ordinal - scroll.value >= 0 && ordinal - scroll.value < CAPACITY;
+      if (visible !== (pass === 0)) continue;
+      const x = (ordinal - scroll.value) * step;
+      let nearest = -1, distance = Infinity;
+      for (let j = 0; j < slots.length; j++) {
+        if (assigned[j]) continue;
+        const delta = Math.abs(slots[j].x - x);
+        if (nearest < 0 || delta < distance) { nearest = j; distance = delta; }
+      }
+      assigned[nearest] = 1;
+      const slot = slots[nearest];
       const wasVisible = slot.presence.value > 0.025 && slot.x + tickWidth > 0.5 && slot.x < width.value - 0.5;
       slot.ordinal = ordinal;
       slot.offset.value = instant || !wasVisible ? 0 : slot.x - x;
@@ -352,7 +370,7 @@ export function setupMusicRuler(host: HTMLElement) {
 
   const onResize = () => { measure(); schedule(); };
   const onReduced = () => {
-    render(performance.now(), 0, instantMotion());
+    render(performance.now(), 0);
     schedule();
   };
   // The host width is animated by this controller, so observing it would cause
@@ -394,10 +412,8 @@ export function setupMusicRuler(host: HTMLElement) {
         scrollTarget = rulerWindowStart(selectedOrdinal, items.length, looping);
       }
       // Metadata refreshes and repeated selection updates do not restart motion.
-      const prefix = host.getAttribute("aria-label");
-      for (const slot of slots) labelSlot(slot, prefix);
       populated = populated || items.length > 0;
-      render(now, 0, first || instantMotion());
+      render(now, 0, first, true);
       schedule();
     },
     destroy() {

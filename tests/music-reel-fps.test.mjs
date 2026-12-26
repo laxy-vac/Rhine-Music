@@ -321,6 +321,267 @@ test('revisiting a shelf reuses exact layouts but a new width or font still reme
   assert.equal(ink.children.map(slot => slot.firstChild.firstChild.textContent).join(''), label(0));
 });
 
+// Supply synthetic post-layout boxes separately from synchronous geometry
+// reads. No DOM measurement is allowed while preparing an adjacent title.
+function neighborFixture(t) {
+  const { Element, doc, tick, cleanup } = harness(t);
+  const frames = new Set(), observers = new Set(), fits = new Map();
+  const stats = { reads: 0, checks: [], batches: [], width: 1048 };
+  const long = { title: '月影かな '.repeat(9) + '空へ', hiRes: true, dsd: false };
+  const short = { title: 'In the distance', hiRes: false, dsd: false };
+  fits.set(long.title, 38.1875);
+  class Observer {
+    nodes = new Set();
+    constructor(fn) { this.fn = fn; }
+    observe(node) { this.nodes.add(node); observers.add(this); }
+    disconnect() { this.nodes.clear(); observers.delete(this); }
+  }
+  const sizeOf = n => parseFloat(n.style.fontSize || n.parent?.style.fontSize) || 44;
+  const box = n => {
+    const trial = n.className === 'music-title-candidate' ? n : n.parent;
+    const width = trial.parent.style.width;
+    const size = sizeOf(trial);
+    const limit = fits.get(trial.firstChild.textContent) ?? 44;
+    return { top: 0, left: 0, width: width.endsWith('px') ? parseFloat(width) :
+      stats.width - (width.includes('dsd') ? 158 : width.includes('hi-res') ? 72 : 0),
+      height: (n === trial ? 3 : size <= limit ? 2 : 3) * size * 1.4 };
+  };
+  class Span extends Element {
+    getBoundingClientRect() {
+      stats.reads++;
+      if (this.className === 'music-title-candidate') stats.checks.push(sizeOf(this));
+      if (!this.parent) return { width: stats.width - (this.dataset.dsd === 'true' ? 158 : this.dataset.hiRes === 'true' ? 72 : 0) };
+      return box(this);
+    }
+    getContext() { return { measureText: () => ({ width: 10 }) }; }
+  }
+  doc.createElement = () => new Span();
+  doc.fonts = Object.assign(new EventTarget(), { status: 'loaded', ready: new Promise(() => {}) });
+  doc.createRange = () => ({ setStart(node, i) { this.node = node; this.i = i; }, setEnd() {}, getBoundingClientRect() {
+    stats.reads++;
+    return { left: this.i % 24 * 35, top: Math.floor(this.i / 24) * sizeOf(this.node) * 1.4, width: 35 };
+  } });
+  globalThis.getComputedStyle = n => {
+    stats.reads++;
+    return { fontSize: `${sizeOf(n)}px`, lineHeight: `${sizeOf(n) * 1.4}px`, fontFamily: 'Test', fontWeight: '700',
+      fontStyle: 'normal', letterSpacing: '-0.6px', marginTop: '2px' };
+  };
+  const globals = { ResizeObserver: Observer, MutationObserver: Observer, innerWidth: 3840, innerHeight: 2160,
+    requestAnimationFrame(fn) { frames.add(fn); return fn; }, cancelAnimationFrame(fn) { frames.delete(fn); } };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    globalThis[key] = value;
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  function mount() {
+    const nodes = {}, root = new Span();
+    root.dataset = { design: 'rhine', albumPanel: 'true' };
+    root.querySelector = key => nodes[key] ??= new Span();
+    const layout = setupMusicTitleLayout(root);
+    const title = nodes['#selection-title'], callout = nodes['.album-callout'];
+    cleanup.push(() => { if (callout.children.length) layout.destroy(); });
+    function show(item, animate = false) {
+      stats.checks = [];
+      title.dataset.hiRes = String(item.hiRes);
+      title.dataset.dsd = String(item.dsd);
+      layout.update(item.title, animate);
+      layout.flushPending();
+      assert.equal(title['aria-label'], item.title);
+      return stats.checks;
+    }
+    return { layout, title, callout, show };
+  }
+  async function advance(ms = 8) {
+    await Promise.resolve();
+    tick(ms);
+    for (const fn of [...frames]) { frames.delete(fn); fn(doc.timeline.currentTime); }
+    for (const observer of [...observers]) {
+      const candidates = [...observer.nodes].filter(n => n.className === 'music-title-candidate');
+      if (!candidates.length) continue;
+      stats.batches.push(candidates.map(sizeOf));
+      observer.fn([...observer.nodes].map(target => ({ target, contentRect: box(target) })));
+    }
+  }
+  async function drain() {
+    const before = stats.reads;
+    for (let i = 0; i < 60; i++) {
+      await Promise.resolve();
+      if (!frames.size) break;
+      await advance();
+    }
+    assert.equal(frames.size, 0);
+    assert.equal(stats.reads, before);
+    assert.ok(stats.batches.every(batch => batch.length <= 2));
+  }
+  return { mount, doc, advance, drain, long, short, stats, frames, observers, fits };
+}
+
+test('adjacent Hi-Res title 44 → 38.1875 needs one live fit; original glyphs and springs match through reversal', async t => {
+  const { mount, advance, drain, long, short, stats } = neighborFixture(t);
+  const cold = mount(), warm = mount();
+  const pose = node => [node.textContent, node.hidden, node.className,
+    Object.entries(node.style).filter(([, v]) => typeof v !== 'function'), node.children.map(pose)];
+  assert.equal(long.title.length, 47);
+  warm.layout.prepare([long]); // startup, before a width or a badge has ever been seen
+  for (const side of [warm, cold]) side.show(short);
+  const before = pose(warm.title);
+  await advance();
+  warm.layout.prepare([long]);
+  await drain();
+  assert.equal(stats.batches.length, 10);
+  assert.deepEqual(before, pose(warm.title));
+  const probe = warm.callout.children[1];
+  assert.ok(probe.inert && probe['aria-hidden'] === 'true' && probe.children.length === 2);
+  warm.layout.prepare([]);
+  const a = cold.show(long, true), b = warm.show(long, true);
+  assert.equal(a.length, 18);
+  assert.deepEqual(b, [38.1875]);
+  assert.equal(warm.title.style['--album-title-size'], '38.1875px');
+  t.diagnostic(JSON.stringify({ coldFits: a.length, warmFits: b.length, background: stats.batches }));
+  for (const item of [short, long]) {
+    assert.deepEqual(pose(warm.title), pose(cold.title));
+    await advance(14);
+    assert.deepEqual(pose(warm.title), pose(cold.title));
+    for (const side of [cold, warm]) assert.equal(side.show(item, true).length, 0);
+  }
+  await advance(460);
+  assert.deepEqual(pose(warm.title), pose(cold.title));
+  assert.equal(warm.title.children[1].children.map(slot => slot.firstChild.firstChild.textContent).join(''), long.title);
+});
+
+test('incomplete, resized, re-fonted or canceled neighbors cannot affect fitting; bounded queue and disposal', async t => {
+  const { mount, doc, advance, drain, long, short, stats, frames, observers, fits } = neighborFixture(t);
+  const { layout, title, callout, show } = mount();
+  show(short);
+  const variant = (id, dsd = false) => ({ ...long, title: `${long.title}${id}`, dsd });
+  const [partial, resized, changed, dsd, fifth] = [1, 2, 3, 4, 5].map(i => variant(i, i === 4));
+  for (const item of [partial, resized, changed, dsd, fifth]) fits.set(item.title, 38.1875);
+  layout.prepare([partial]);
+  await advance();
+  assert.equal(show(partial).length, 18);
+  layout.prepare([resized, changed, dsd, partial, fifth]);
+  await drain();
+  assert.equal(stats.batches.length, 31); // only three new jobs; partial already lives in the layout LRU
+  assert.deepEqual(show(dsd), [38.1875]);
+  assert.equal(show(fifth).length, 18);
+  stats.width += 80;
+  fits.set(resized.title, 44);
+  assert.deepEqual(show(resized), [44]);
+  stats.width -= 80;
+  layout.prepare([]);
+  fits.set(changed.title, 44);
+  doc.fonts.dispatchEvent(new Event('loadingdone'));
+  assert.deepEqual(show(changed), [44]);
+  assert.equal(title.style['--album-title-size'], '44px');
+  layout.prepare([long]);
+  await advance();
+  layout.prepare([]);
+  assert.equal(frames.size, 0);
+  layout.prepare([long]);
+  await advance();
+  layout.destroy();
+  await drain();
+  assert.equal(observers.size + callout.children.length, 0);
+});
+
+test('old viewport badge cache does not suppress preparation, and overlapping orders retain completed titles', async t => {
+  const { mount, drain, long, short, stats } = neighborFixture(t);
+  const { show, layout, callout } = mount();
+  assert.equal(show(long).length, 18);
+  globalThis.innerWidth -= 80;
+  stats.width -= 80;
+  show(short);
+  layout.prepare([long]);
+  await drain();
+  assert.equal(stats.batches.length, 10);
+  const others = Array.from({ length: 8 }, (_, i) => ({ ...short, title: `Near ${i}` }));
+  for (const batch of [others.slice(0, 4), others.slice(4, 7), [long, others[7]]]) {
+    layout.prepare(batch);
+    await drain();
+  }
+  assert.equal(stats.batches.length, 18);
+  assert.deepEqual(show(long), [38.1875]);
+  assert.equal(callout.children.length, 2);
+});
+
+test('a narrower panel in the same 1920×1080 window invalidates other badge widths without a live read', async t => {
+  const { mount, drain, long, short, stats, observers, fits } = neighborFixture(t);
+  globalThis.innerWidth = 1920;
+  globalThis.innerHeight = 1080;
+  const { show, layout, callout } = mount();
+  const observer = [...observers].find(o => o.nodes.has(callout));
+  const resize = height => observer.fn([{ target: callout, contentRect: { width: stats.width, height } }]);
+  assert.equal(show(long).length, 18);
+  show(short);
+  resize(200);
+  layout.prepare([long]);
+  await drain();
+  assert.equal(stats.batches.length, 0); // already in the LRU at the old width
+
+  stats.width -= 80;
+  fits.set(long.title, 35.1875);
+  const before = stats.reads;
+  resize(200);
+  await drain();
+  assert.equal(stats.batches.length, 11);
+  resize(280); // rolling spacer height must not discard the completed fit
+  layout.prepare([long]);
+  await drain();
+  assert.equal(stats.batches.length, 11);
+  assert.equal(stats.reads, before);
+  assert.deepEqual(show(long), [35.1875]);
+
+  // A selection can measure the new unbadged width before observer delivery.
+  // This time there is a completed size (not a full layout) for a DSD target.
+  const dsd = { ...long, dsd: true, title: long.title + ' DSD' };
+  fits.set(dsd.title, 38.1875);
+  layout.prepare([dsd]);
+  await drain();
+  layout.cancelPreparation();
+  stats.width -= 40;
+  fits.set(dsd.title, 35.1875);
+  show(short);
+  layout.prepare([dsd]);
+  await drain();
+  assert.deepEqual(show(dsd), [35.1875]);
+  stats.width += 120;
+  fits.set(long.title, 38.1875);
+  assert.deepEqual(show(long), []); // full layouts survive width invalidation
+});
+
+test('cancelPreparation drops active work and queued targets but retains completed and just-taken fits', async t => {
+  const { mount, advance, drain, long, short, frames, stats, fits, doc } = neighborFixture(t);
+  const { layout, title, show } = mount();
+  show(short);
+  const active = { ...long, title: long.title + ' next' };
+  fits.set(active.title, 38.1875);
+  const order = [long, active, { ...short, title: 'unstarted' }];
+  layout.prepare(order);
+  layout.cancelPreparation(); // before the microtask registers a frame
+  await drain();
+  assert.equal(stats.batches.length, 0);
+  layout.prepare(order);
+  for (let i = 0; i < 11; i++) await advance();
+  assert.equal(stats.batches.length, 11);
+  assert.equal(frames.size, 1);
+  const [stale] = frames;
+  show({ ...short, title: 'other' });
+  layout.cancelPreparation();
+  assert.equal(frames.size, 0);
+  stale(doc.timeline.currentTime);
+  show(short); // context() must not restart the canceled order
+  for (let i = 0; i < 20; i++) layout.cancelPreparation();
+  await drain();
+  assert.equal(stats.batches.length, 11);
+  title.dataset.hiRes = 'true';
+  stats.checks = [];
+  layout.update(long.title, true);
+  layout.cancelPreparation();
+  layout.flushPending();
+  assert.deepEqual(stats.checks, [38.1875]);
+  assert.equal(show(active).length, 18);
+});
+
 test('cold title probes keep the original first fit, including non-monotone wraps and the exact minimum', t => {
   const { Element, doc } = harness(t);
   class Observer { observe() {} disconnect() {} }

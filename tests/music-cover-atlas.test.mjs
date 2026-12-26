@@ -125,6 +125,40 @@ test('four frames each upload two 128-row stripes, with one final mip rebuild, a
   }
 });
 
+test('a complete shelf and both neighbours stay resident across turns with bounded print storage',async t=>{
+  const {atlas,renderer,commands}=fixture(t,432);
+  assert.equal(atlas.snapshotTextures.capacity,22);
+  for(let i=0;i<64;i++)atlas.cacheImage(`sheet${i}`,{source:{},width:1024,height:1024});
+  assert.equal(atlas.decodedImages.size,48);
+  assert.equal(atlas.decodedImages.keys().next().value,'sheet16');
+  atlas.setVisibility(true,true);atlas.flushUploads(renderer);
+  const items=Array.from({length:22},(_,i)=>({title:`Item ${i}`}));
+  for(const item of items){await atlas.select(item);atlas.flushUploads(renderer)}
+  const entries=[...atlas.snapshotTextures.entries.values()];commands.length=0;
+  for(const item of [...items].reverse().concat(items)){
+    await atlas.select(item);atlas.flushUploads(renderer);renderer.initTexture(atlas.selected.material.map);
+  }
+  assert.equal(commands.length,0);assert.equal(entries.length,22);
+  for(const e of entries)assert.equal(atlas.snapshotTextures.peek(e.key),e);
+});
+
+test('an interrupted idle copy is completed by its real pick and cannot evict an existing entry',async t=>{
+  const {atlas,renderer,commands}=fixture(t,2);atlas.setVisibility(true,true);atlas.flushUploads(renderer);
+  const item={album:{coverUrl:'/api/artwork/test?v=000000000000000000000000'}};
+  const url=item.album.coverUrl;
+  atlas.prints.remember(url,new Blob(['fixture'],{type:'image/jpeg'}),1024,1024);
+  atlas.cacheImage(url,{source:{},width:1024,height:1024});
+  await atlas.select({title:'Previous'});atlas.flushUploads(renderer);commands.length=0;
+  atlas.parkNeighbor(item);atlas.startParkedNeighbor();assert.equal(commands.length,0);
+  atlas.advancePrediction(renderer);atlas.advancePrediction(renderer);
+  assert.equal(commands.filter(c=>c[0]==='upload').length,2);
+  await atlas.select(item);assert(!atlas.hasParkedNeighbors);atlas.flushUploads(renderer);
+  assert.deepEqual(commands.filter(c=>c[0]==='upload').map(c=>c[2]),[896,768,640,512,384,256,128,0]);
+  const key='/api/artwork/other?v=000000000000000000000001';
+  atlas.prints.remember(key,new Blob(['other'],{type:'image/jpeg'}),1024,1024);
+  atlas.parkNeighbor({album:{coverUrl:key}});assert(!atlas.hasParkedNeighbors);
+});
+
 test('an interrupted stripe restores sampling and forces a complete upload before first use', async t => {
   const { atlas, renderer, commands } = fixture(t);
   const record = { title: 'Early' };

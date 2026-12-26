@@ -800,6 +800,7 @@ export class ArchiveScene {
   private syncDisplayCatalog() {
     this.displayCatalogVersion = getMusicCatalogVersion();
     this.boundShelves = undefined;
+    this.covers?.cancelParkedNeighbors();
     this.covers?.prepareRoutePrints();
     if (this.caseHitProxy) this.caseHitProxy.count = 0;
     this.resourcePreparationEpoch++;
@@ -1295,6 +1296,7 @@ export class ArchiveScene {
   }
   setMode(mode: "hidden" | "archive" | "detail") {
     this.cancelPointer();
+    if (mode !== "archive") this.covers?.cancelParkedNeighbors();
     if (mode !== "archive") { this.clearLayoutTransition(); this.matrixHoverCell = undefined; }
     if (musicLibrary) this.musicPresentation.request(mode);
     if (musicLibrary && mode === "hidden") {
@@ -1671,6 +1673,30 @@ export class ArchiveScene {
     if (musicLibrary) setHiResGold(this.model, this.hiResAlbums[index] ?? false);
     this.rhineInfo?.select(records[index], index);
     this.prepareNearbyResources(index, navigation);
+  }
+
+  get archiveAtRest() {
+    return this.musicArchiveReady && !this.layoutTransition.active && !this.approachingLayout &&
+      !this.displayLayout.grid && !this.matrixDrag.active && this.displayCatalogVersion === getMusicCatalogVersion();
+  }
+
+  cancelRestingCovers() { this.covers?.cancelParkedNeighbors(); }
+
+  /** Only after the user pauses. Use the real remembered destinations, not
+   * the currently visible physical slots or a second traversal of the library. */
+  prepareRestingCovers() {
+    if (!this.covers || !this.archiveAtRest) return;
+    const item = this.selectedCell.foobarEntryKey;
+    const here = item && peekMusicEntryLocation(item);
+    if (!here) return;
+    const count = Math.min(LOOP_COLUMNS, getMusicCatalogShelves().length - 1);
+    for (let i = 1; i <= count; i++) {
+      for (const direction of [i, -i]) {
+        const key = peekMusicLaneKey(here.shelf, direction);
+        const entry = key && getMusicEntryByKey(key);
+        if (entry) this.covers.parkNeighbor(coverRecordForEntry(entry, records[entry.recordIndex]));
+      }
+    }
   }
 
   private prepareNearbyResources(index: number, navigation?: ArchiveNavigation) {
@@ -3152,7 +3178,15 @@ export class ArchiveScene {
         return casters;
       }, render);
     else render();
-    if (this.covers?.hasPrediction && !this.layoutTransition.active) this.covers.advancePrediction(this.renderer);
+    if (this.covers?.hasParkedNeighbors) {
+      // Never advance cold work ahead of a real selection, gesture, or an
+      // older in-flight frame. This draw will include any stripes in its fence.
+      if (!this.archiveAtRest) this.covers.cancelParkedNeighbors();
+      else if (this.frameSubmitQueue.isIdle()) {
+        this.covers.startParkedNeighbor();
+        if (this.covers.hasPrediction) this.covers.advancePrediction(this.renderer);
+      }
+    } else if (this.covers?.hasPrediction && !this.layoutTransition.active) this.covers.advancePrediction(this.renderer);
     if (this.caseHitProxy) {
       if (!this.model.visible || this.layoutTransition.active || this.detail > .2 || !this.instances[0]) this.caseHitProxy.count = 0;
       else this.caseHitProxy.capture(this.camera, this.instances[0], this.cells, slots, this.model.matrixWorld,

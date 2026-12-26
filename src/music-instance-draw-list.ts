@@ -32,12 +32,13 @@ type MeshBuffers = {
   packedColor?: InstanceAttribute | null;
   packedPreviousMatrix?: InstanceAttribute | null;
   geometryAttributes: GeometryInstanceAttribute[];
+  slotSnapshot?: number[];
 };
 
 type MeshRestoreState = {
   mesh: InstancedMesh;
-  geometry: BufferGeometry;
-  instanceMatrix: InstanceAttribute;
+  geometry: BufferGeometry | null;
+  instanceMatrix: InstanceAttribute | null;
   instanceColor: InstanceAttribute | null;
   previousInstanceMatrix: InstanceAttribute | null;
   count: number;
@@ -209,6 +210,13 @@ function classify(slots: readonly number[], count: number, capacity: number) {
   return prefix ? "prefix" : "pack";
 }
 
+function sameOrder<T>(a: readonly T[], b: readonly T[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 /**
  * Temporarily packs nonzero logical instances into the draw prefix. The source
  * meshes remain the authoritative logical pool after every render callback.
@@ -217,6 +225,8 @@ export class MusicInstanceDrawList {
   enabled = true;
 
   private readonly buffers = new Map<InstancedMesh, MeshBuffers>();
+  private sequence: InstancedMesh[] = [];
+  private states: MeshRestoreState[] = [];
   private rendering = false;
 
   render(
@@ -231,20 +241,26 @@ export class MusicInstanceDrawList {
       return;
     }
 
-    const uniqueMeshes = new Set(meshes);
-    this.prune(uniqueMeshes);
+    // The caller rebuilds the array each frame. Keep its ordered identities,
+    // not the array reference: a mutable input can also change in place.
+    if (!sameOrder(this.sequence, meshes)) {
+      const sequence = Array.from(meshes), unique = new Set(sequence);
+      this.prune(unique);
+      this.sequence = sequence;
+      this.states = Array.from(unique, mesh => ({ mesh, geometry: null, instanceMatrix: null,
+        instanceColor: null, previousInstanceMatrix: null, count: 0 }));
+    }
     if (!this.enabled) {
       render();
       return;
     }
-    const restore: MeshRestoreState[] = [];
     // Match by source identity AND ordered slot sequence, never by count alone.
-    // Only borrow another mesh's packed attribute during this synchronous draw;
-    // each geometry retains its own disposal sentinels and fallback buffers.
-    const shared = new Map<InstanceAttribute, { slots: readonly number[]; buffers: MeshBuffers }>();
+    // Normal camera and shadow pools each have a single logical matrix source.
+    let first: MeshBuffers | undefined, others: Map<InstanceAttribute, MeshBuffers> | undefined;
     this.rendering = true;
     try {
-      for (const mesh of uniqueMeshes) {
+      for (const state of this.states) {
+        const mesh = state.mesh;
         if (!mesh.visible) continue;
         // A single proven subset does not require a callback or copying the
         // common list for every other shell, cover and label on the rack.
@@ -253,14 +269,12 @@ export class MusicInstanceDrawList {
         const kind = classify(meshSlots, logicalCount, mesh.instanceMatrix.count);
         if (kind === "invalid" || (kind === "prefix" && meshSlots.length === logicalCount)) continue;
 
-        restore.push({
-          mesh,
-          geometry: mesh.geometry,
-          instanceMatrix: mesh.instanceMatrix as InstanceAttribute,
-          instanceColor: mesh.instanceColor as InstanceAttribute | null,
-          previousInstanceMatrix: asInstanceAttribute((mesh as MeshWithPreviousMatrix).previousInstanceMatrix),
-          count: mesh.count,
-        });
+        const geometry = mesh.geometry;
+        state.instanceMatrix = mesh.instanceMatrix as InstanceAttribute;
+        state.instanceColor = mesh.instanceColor as InstanceAttribute | null;
+        state.previousInstanceMatrix = asInstanceAttribute((mesh as MeshWithPreviousMatrix).previousInstanceMatrix);
+        state.count = mesh.count;
+        state.geometry = geometry; // only fully captured entries need restoring
 
         if (kind === "prefix") {
           mesh.count = meshSlots.length;
@@ -274,18 +288,23 @@ export class MusicInstanceDrawList {
         // their buffers private and leave unknown per-instance data alone.
         const extend = returns?.has(mesh) && buffers.packedColor && !buffers.packedPreviousMatrix &&
           !buffers.geometryAttributes.length ? returns : undefined;
-        const common = extend ? undefined : shared.get(buffers.sourceMatrix);
+        const common = extend ? undefined : first?.sourceMatrix === buffers.sourceMatrix ? first : others?.get(buffers.sourceMatrix);
         let matrix = buffers.packedMatrix, color = buffers.packedColor;
-        if (common && (meshSlots === common.slots || (meshSlots.length === common.slots.length &&
-            meshSlots.every((slot, index) => slot === common.slots[index])))) {
-          matrix = common.buffers.packedMatrix!;
-          if (buffers.sourceColor === common.buffers.sourceColor) color = common.buffers.packedColor;
+        if (common && sameOrder(meshSlots, typeof slots === "function" ? common.slotSnapshot! : slots)) {
+          matrix = common.packedMatrix!;
+          if (buffers.sourceColor === common.sourceColor) color = common.packedColor;
         } else {
           copyPackedAttribute(buffers.sourceMatrix, matrix, meshSlots);
-          // A callback may return a mutable scratch list for the next mesh.
-          if (!common && !extend && mesh !== override?.mesh) shared.set(buffers.sourceMatrix, {
-            slots: typeof slots === "function" ? meshSlots.slice() : meshSlots, buffers,
-          });
+          if (!common && !extend && mesh !== override?.mesh) {
+            // A callback may overwrite its scratch list on the very next mesh.
+            if (typeof slots === "function") {
+              const snapshot = buffers.slotSnapshot ??= [];
+              snapshot.length = meshSlots.length;
+              for (let i = 0; i < meshSlots.length; i++) snapshot[i] = meshSlots[i];
+            }
+            if (!first) first = buffers;
+            else (others ??= new Map()).set(buffers.sourceMatrix, buffers);
+          }
         }
         if (buffers.sourceColor && color && color === buffers.packedColor)
           copyPackedAttribute(buffers.sourceColor, color, meshSlots);
@@ -303,8 +322,8 @@ export class MusicInstanceDrawList {
         if (extend && color) {
           const count = extend.append(mesh, mesh.count, matrix, color);
           if (count) {
-            for (const attr of [matrix, color])
-              markRange(attr, mesh.count * attr.itemSize, (mesh.count + count) * attr.itemSize);
+            markRange(matrix, mesh.count * matrix.itemSize, (mesh.count + count) * matrix.itemSize);
+            markRange(color, mesh.count * color.itemSize, (mesh.count + count) * color.itemSize);
             mesh.count += count;
           }
         }
@@ -312,15 +331,17 @@ export class MusicInstanceDrawList {
 
       render();
     } finally {
-      for (let index = restore.length - 1; index >= 0; index -= 1) {
-        const state = restore[index];
+      for (let index = this.states.length - 1; index >= 0; index -= 1) {
+        const state = this.states[index];
+        if (!state.geometry) continue;
         state.mesh.geometry = state.geometry;
-        state.mesh.instanceMatrix = state.instanceMatrix;
+        state.mesh.instanceMatrix = state.instanceMatrix!;
         state.mesh.instanceColor = state.instanceColor;
         const meshWithPrevious = state.mesh as MeshWithPreviousMatrix;
         if (meshWithPrevious.previousInstanceMatrix !== undefined)
           meshWithPrevious.previousInstanceMatrix = state.previousInstanceMatrix;
         state.mesh.count = state.count;
+        state.geometry = state.instanceMatrix = state.instanceColor = state.previousInstanceMatrix = null;
       }
       this.rendering = false;
     }
@@ -330,6 +351,7 @@ export class MusicInstanceDrawList {
     if (this.rendering) throw new Error("Cannot dispose the instance draw list during rendering.");
     for (const buffers of this.buffers.values()) this.disposeBuffers(buffers);
     this.buffers.clear();
+    this.sequence.length = this.states.length = 0;
   }
 
   private prune(active: ReadonlySet<InstancedMesh>): void {

@@ -5,6 +5,12 @@ import type { MusicArrayAppearance } from "./music-array-appearance";
 
 const identity = new Matrix4();
 
+function twoDefines(defines: object) {
+  let count = 0;
+  for (const key in defines) if (Object.hasOwn(defines, key) && ++count > 2) return false;
+  return count === 2;
+}
+
 function solidPart(object: Mesh): object is Mesh<Mesh["geometry"], MeshPhysicalMaterial> {
   const m = object.material;
   return object.visible && object.userData.caseRhineOptics && object.children.length === 0 &&
@@ -14,7 +20,7 @@ function solidPart(object: Mesh): object is Mesh<Mesh["geometry"], MeshPhysicalM
     !m.alphaTest && !m.alphaHash && !m.alphaToCoverage && !m.stencilWrite && !m.wireframe &&
     !m.polygonOffset && !m.displacementMap && !m.clippingPlanes?.length && !object.morphTargetInfluences &&
     m.onBeforeRender === Material.prototype.onBeforeRender && m.constructor === MeshPhysicalMaterial &&
-    m.defines?.STANDARD === "" && m.defines.PHYSICAL === "" && Object.keys(m.defines).length === 2;
+    m.defines?.STANDARD === "" && m.defines.PHYSICAL === "" && twoDefines(m.defines);
 }
 
 // The native finish comes from the same source mesh. A separate material can
@@ -59,7 +65,8 @@ export class MusicReturnDraws {
 
   constructor(shells: readonly InstancedMesh[], returns: readonly { group: Group }[], frustum: Frustum,
     appearance: MusicArrayAppearance) {
-    const byGeometry = new Map(shells.map(mesh => [mesh.geometry, mesh]));
+    const byGeometry = new Map<InstancedMesh["geometry"], InstancedMesh>();
+    for (const mesh of shells) byGeometry.set(mesh.geometry, mesh);
     for (const { group } of returns) {
       if (!group.visible || group.renderOrder !== 0) continue;
       for (const part of group.children) {

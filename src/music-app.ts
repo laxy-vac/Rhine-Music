@@ -24,7 +24,7 @@ import "./music-style-page.css";
 import { defaultMusicStyle, normalizeMusicStyle, normalizeDesignProfiles, applyStylePalette, accessPalette, musicStyleMarkup, musicAppearanceControlsMarkup, syncMusicStyleAppearance, isMusicDesign, type MusicStyle, type DesignProfiles } from "./music-style";
 import { appearanceModeLabel, dayPaletteLabel, handleFutureAppearanceKey, syncFutureAppearancePicker } from "./future-appearance-picker";
 import "./header-appearance.css";
-import { getMusicCatalogShelves, getMusicRecordLocation, getMusicGroupPosition, getMusicRulerItems, navigateMusicEntry } from "./music-catalog-shelves";
+import { getMusicCatalogShelves, getMusicRecordLocation, getMusicGroupPosition, getMusicRulerItems, navigateMusicEntry, peekMusicEntryLocation, peekMusicLaneKey } from "./music-catalog-shelves";
 import { AlbumDetails, pollLocalLibrary, PrivateLibraryIndex } from "./music-library-sync";
 import { canRequestPlayback, isEditableAlbum, rootSourceKind } from "./music-source.mjs";
 import { networkFolderForm, readOnlyTrackRow, scanResult, setupNetworkFolder, sourceLabel, sourceNote } from "./private-library-view";
@@ -120,6 +120,7 @@ import type {
 import { createDemoCaseProfiles, demoAlbums, demoGenres, demoView } from "./demo-library";
 import { escapeHtml as esc, containsCjk } from "./html";
 import { setupMusicTitleLayout } from "./music-title";
+import { titleNeighbors } from "./music-title-neighbors";
 import { setupMusicTextMotion } from "./music-text-motion";
 import { writeReelText } from "./music-title-reels";
 import { setupMusicTicks } from "./music-ticks";
@@ -840,6 +841,30 @@ const tickMotion = new URLSearchParams(location.search).get("nav") === "previous
   : setupMusicRuler(tickHost);
 setupTouchRuler(tickHost, (steps) => stepAlbum(steps));
 let selectionInitialized = false;
+const ARCHIVE_PAUSE_MS = 150;
+let prepareArchiveAfter = 0;
+function deferArchivePreparation() {
+  if (page === "music" && musicApplication.mode === "archive" && musicApplication.view.layout !== "grid" && !panel)
+    prepareArchiveAfter = performance.now() + ARCHIVE_PAUSE_MS;
+}
+function cancelArchivePreparation() {
+  prepareArchiveAfter = 0;
+  titleMotion.cancelPreparation();
+  scene?.cancelRestingCovers();
+}
+function prepareNearbyTitles() {
+  const item = getMusicFocusedEntry(musicApplication.selectedIndex);
+  const location = item && peekMusicEntryLocation(item.key);
+  const position = item && getMusicGroupPosition(item.key);
+  if (!location || !position) return;
+  const entries = titleNeighbors(position.group.entryKeys, position.slot, musicApplication.view.layout === "array",
+    delta => peekMusicLaneKey(location.shelf, delta), getMusicEntryByKey);
+  titleMotion.prepare(entries.map(({ record, album, track }) => ({
+    title: track ? record.title : album?.title ?? record.title,
+    hiRes: track ? isHiResTrack(track) : isHiResAlbum(album),
+    dsd: track ? isDsdTrack(track) : isDsdAlbum(album),
+  })));
+}
 const selectionMotionEnabled = () =>
   ready &&
   page === "music" &&
@@ -851,10 +876,16 @@ function syncSelectionMotion() {
   const enabled = page === "music" && (selectionMotionEnabled() ||
     (musicApplication.mode === "archive" && !!albums.length && !preferences.reduced));
   textMotion.setEnabled(enabled);
-  if (!enabled) titleMotion.finish();
+  if (!enabled) {
+    cancelArchivePreparation();
+    titleMotion.finish();
+  }
   else {
     const album = currentAlbum();
-    if (album) titleMotion.update(getMusicFocusedEntry(musicApplication.selectedIndex)?.record.title ?? album.title, true);
+    if (album) {
+      titleMotion.update(getMusicFocusedEntry(musicApplication.selectedIndex)?.record.title ?? album.title, true);
+      deferArchivePreparation();
+    }
   }
 }
 
@@ -961,6 +992,7 @@ const presentation = new MusicPresentation({
   archiveReady: () => { flushArchiveVisual(); return scene?.musicArchiveReady ?? false; },
   archiveInteractive: () => scene?.musicArchiveInteractive ?? false,
   enterCamera: () => {
+    cancelArchivePreparation();
     scene?.setMode("detail");
     effects.setScene("detail");
     effects.play("open");
@@ -1042,6 +1074,7 @@ function syncEntrySettings() {
 
 function startFutureEntry(collectionOnly = false) {
   if (futureEntry?.active || entryPlaybackUnavailable()) return false;
+  cancelArchivePreparation();
   const entryLayout = musicApplication.view.layout === "shelf" ? "shelf" : "array";
   const entryMode = !albums.length ? "setup" : collectionOnly ? "collection" : "full";
   if (entryLayout === "shelf") scene?.showMusicArchiveImmediately(performance.now() / 1000);
@@ -1363,6 +1396,7 @@ async function applyLibrary() {
   if (focusedEntry) focusMusicEntry(focusedEntry.key);
   if (scene && ready && rebuild) {
     const reopen = presentation.openingOrDetail;
+    cancelArchivePreparation();
     cancelLayoutApproach();
     cancelTrackReveal();
     libraryRebuilding = true;
@@ -1488,6 +1522,7 @@ function updateSelection(navigation?: ArchiveNavigation) {
   if (!a || !entry) {
     albumPanel.setVisible(false);
     selectionInitialized = false;
+    cancelArchivePreparation();
     textMotion.finish();
     titleMotion.finish();
     selectionCounter.dataset.digits = "2";
@@ -1548,6 +1583,9 @@ function updateSelection(navigation?: ArchiveNavigation) {
   if (title.dataset.hiRes !== String(high)) { title.dataset.hiRes = String(high); $("#selection-hi-res").hidden = !high; }
   if (title.dataset.dsd !== String(dsd)) { title.dataset.dsd = String(dsd); $("#selection-dsd").hidden = !dsd; }
   titleMotion.update(name, animated);
+  // Take the matching fit before cancelling the old search. A real cover
+  // selection has already claimed any in-progress texture it needs.
+  titleMotion.cancelPreparation();
   if (title.title !== name) title.title = name;
   syncSelectionProfile(sourceAlbum);
   tickMotion.update(
@@ -1567,6 +1605,7 @@ function updateSelection(navigation?: ArchiveNavigation) {
   albumPanel.setVisible(page === "music" && ready, !!panel);
   // Hidden archive content can prepare its static reels before the reveal.
   if (!animated) syncSelectionMotion();
+  if (animated || preferences.reduced) deferArchivePreparation();
 }
 function commitSelection({ index, navigation, entryKey, route }: AlbumSelection, keepDetail = false) {
   const deferVisual = !keepDetail && !!navigation && "axis" in navigation && ready && page === "music" &&
@@ -2518,6 +2557,7 @@ function closePanel(after?: () => void) {
   panelSelectControls?.close();
   panelTransition?.hide(preferences.reduced, () => {
     panel = null;
+    deferArchivePreparation();
     panelClosing = false;
     panelTransition?.dispose();
     panelTransition = undefined;
@@ -2558,6 +2598,7 @@ function openPanel(next: Panel, catalogTab: CatalogBrowserTab = next === "catalo
   panelClosing = false;
   if (!panel) panelFocus = document.activeElement as HTMLElement;
   panel = next;
+  cancelArchivePreparation();
   const titles = {
     search: ["FIND MUSIC", trUi("搜索专辑与歌曲")],
     online: ["ONLINE LIBRARY", trUi("在线曲库")],
@@ -4703,6 +4744,7 @@ function cancelLayoutApproach() {
 }
 function applyMusicView(next: Partial<MusicViewSettings>, query?: string) {
   flushArchiveVisual();
+  cancelArchivePreparation();
   const previous = musicApplication.view;
   cancelLayoutApproach();
   const layoutOnly = next.layout !== undefined && next.show === undefined && next.group === undefined && next.sort === undefined && query === undefined;
@@ -5505,6 +5547,13 @@ function frame(ms: number) {
     viewer?.update(ms / 1000);
     if (!viewer?.isOpen && !futureEntry?.active) presentation.update();
     const phase = presentation.phase;
+    if (prepareArchiveAfter && ms >= prepareArchiveAfter && frameRendered && !navigation && phase === "archive" &&
+        !viewer?.isOpen && !panel && !pendingLayout && !libraryRebuilding && !futureEntry?.active && scene.archiveAtRest &&
+        musicApplication.view.layout !== "grid" && stage.dataset.design === "rhine" && stage.dataset.albumPanel === "true") {
+      prepareArchiveAfter = 0;
+      prepareNearbyTitles();
+      scene.prepareRestingCovers();
+    }
     if (stage.dataset.presentation !== phase) stage.dataset.presentation = phase;
     const cameraPhase = scene.musicPresentationPhase;
     if (stage.dataset.cameraPhase !== cameraPhase) stage.dataset.cameraPhase = cameraPhase;
