@@ -5,7 +5,7 @@ import { caseGeometry, flightFixture } from './music-layout-fixture.mjs';
 import { MusicArrayAppearance } from '../src/music-array-appearance.ts';
 import { arrayLaneAppearance } from '../src/music-array-motion.ts';
 import { MUSIC_SHELF_VIEW } from '../src/music-display-layout.ts';
-import { renderAuxiliaryGeometry } from '../src/music-auxiliary-geometry.ts';
+import { AuxiliaryTriangleSets, renderAuxiliaryGeometry } from '../src/music-auxiliary-geometry.ts';
 import { MusicInstanceDrawList } from '../src/music-instance-draw-list.ts';
 import { MusicInstanceShadows } from '../src/music-instance-shadows.ts';
 import { MusicInstanceTransforms } from '../src/music-instance-transforms.ts';
@@ -636,4 +636,448 @@ test('ARRAY lettering override leaves the shadow slots and logical pools intact 
   assert.equal(text.geometry, original);
   assert.ok(shells.every(m => m.visible && m.instanceMatrix === matrix && m.instanceColor === color &&
     m.count === 9 * MUSIC_SHELF_VIEW.slots));
+});
+
+// Independent screen-space SAT over projected box edge normals. Splitting a
+// mesh may only move a retained tail past prefixes it cannot touch on screen.
+function projectedBox(mesh, i, bounds, camera) {
+  const matrix = new T.Matrix4(); mesh.getMatrixAt(i, matrix);
+  const { min, max } = bounds;
+  const corners = Array.from({ length: 8 }, (_, n) => new T.Vector3(n&1 ? max.x : min.x, n&2 ? max.y : min.y,
+    n&4 ? max.z : min.z).applyMatrix4(matrix));
+  const points = corners.map(p => {
+    const q = p.clone().project(camera);
+    return new T.Vector2(q.x*1920, q.y*1080);
+  });
+  return { corners, points };
+}
+
+function separatePixels(a, b) {
+  const axis = new T.Vector2();
+  for (const points of [a,b]) for (let i = 0; i < 8; ++i) for (const bit of [1,2,4]) if (!(i & bit)) {
+    const p = points[i], q = points[i|bit];
+    axis.set(q.y-p.y,p.x-q.x).normalize();
+    let minA = Infinity, minB = Infinity, maxA = -Infinity, maxB = -Infinity;
+    for (let j = 0; j < 8; ++j) {
+      const x = axis.dot(a[j]), y = axis.dot(b[j]);
+      minA = Math.min(minA,x); maxA = Math.max(maxA,x);
+      minB = Math.min(minB,y); maxB = Math.max(maxB,y);
+    }
+    if (minB > maxA + .3 || minA > maxB + .3) return true;
+  }
+  return false;
+}
+
+async function detailFixture(t) {
+  const k = await shelfFixture(t);
+  const { shells, back, text, rows, camera, scene, parts, list } = k;
+  const names = ['Case_Engraving','Case_Engraving_Highlight','Titanium_Fasteners'];
+  const pieces = names.map(s => shells.find(m => m.userData.surface === s));
+  const main = new T.WebGLRenderTarget(3840,2160,{ samples:4, type:T.HalfFloatType });
+  const other = main.clone(), normal = new T.MeshNormalMaterial(), sets = new AuxiliaryTriangleSets();
+  t.after(() => { main.dispose(); other.dispose(); normal.dispose(); sets.dispose(); });
+  let target, record;
+  const direct = (...args) => record?.(...args);
+  const renderer = { capabilities:{precision:'highp'}, xr:{enabled:false}, shadowMap:{type:T.PCFShadowMap},
+    getRenderTarget:()=>target, getCurrentViewport:v=>v.copy(target.viewport), renderBufferDirect:direct };
+  const draw = (m, cam = camera, material = m.material, group = null) =>
+    renderer.renderBufferDirect(cam, scene, m.geometry, material, m, group);
+  function run(slots, { prime = true, override = true, production = false, packed, onDraw, body } = {}) {
+    const only = k.plan(slots);
+    assert.equal(only?.mesh, text);
+    const calls = [];
+    target = main;
+    record = (cam, sc, g, m, obj, group) => {
+      if (group) calls.push({ m, obj, group:{...group}, count:obj.count, matrix:obj.instanceMatrix, color:obj.instanceColor });
+      onDraw?.(cam, sc, g, m, obj, group);
+    };
+    list.render(shells,slots,()=>{
+      const original = shells.map(m => [m.instanceMatrix,m.instanceColor,m.count,m.geometry,m.geometry.drawRange.start,m.geometry.drawRange.count]);
+      const undo = packed?.(only);
+      const issue = () => {
+        if (body) body(draw, only, value => {target=value;});
+        else { draw(back); for (const m of pieces) draw(m); }
+      };
+      try {
+        if (production) rows.renderMixedRows(renderer,shells,()=>parts.renderShelfDetails(renderer,issue),camera);
+        else parts.renderShelfDetails(renderer, () => prime ? rows.renderMixedRows(renderer,shells,issue) : issue());
+      }
+      finally {
+        undo?.();
+        assert.equal(renderer.renderBufferDirect,direct);
+        for (const [i,m] of shells.entries()) {
+          const [matrix,color,count,g,start,len] = original[i];
+          assert.equal(m.instanceMatrix,matrix); assert.equal(m.instanceColor,color); assert.equal(m.count,count);
+          assert.equal(m.geometry,g); assert.deepEqual(g.drawRange,{start,count:len});
+        }
+      }
+    },undefined,override ? only : undefined);
+    return {calls,keep:only.slots.slice()};
+  }
+  return { ...k, run, pieces, renderer, main, other, normal, sets };
+}
+
+test('ARRAY production order: mixed depth ends, solid middle and borrowed detail rows coexist and unwind', async t=>{
+  const { frame,run,rows,parts,back,text,pieces,shells,renderer,matrix,color,camera,scene }=await detailFixture(t);
+  const slots=frame(.5,20), direct=renderer.renderBufferDirect;
+  const middle=slots.filter(i=>color.getX(i)===2), first=slots.indexOf(middle[0]);
+  const head=slots.slice(0,first), tail=slots.slice(first+middle.length);
+  assert.deepEqual([head.length,middle.length,tail.length],[19,60,20]);
+  const body=draw=>{draw(back);draw(text);for (const piece of pieces)draw(piece);};
+  const restored=()=>{
+    assert.equal(renderer.renderBufferDirect,direct);
+    assert.equal(back.material.depthFunc,T.LessEqualDepth);assert.equal(back.material.depthWrite,true);
+    assert.equal(rows.shelfWrapper(back.material)?.fullCoverage,false);
+    assert.ok(shells.every(m=>m.instanceMatrix===matrix&&m.instanceColor===color&&m.count===180));
+  };
+  const phases=[];
+  const {keep,calls}=run(slots,{production:true,body,onDraw(cam,sc,g,m,obj,group){
+    assert.equal(cam,camera);assert.equal(sc,scene);assert.equal(g,obj.geometry);
+    assert.ok(m.depthTest);
+    if (obj===back) {
+      assert.equal(group,null);
+      const solid=rows.shelfWrapper(m)?.fullCoverage;
+      const phase=!m.colorWrite?'depth':solid?'solid':'equal';
+      assert.equal(m===back.material,phase!=='depth');
+      assert.equal(m.depthWrite,phase!=='equal');
+      assert.equal(m.depthFunc,phase==='equal'?T.EqualDepth:T.LessEqualDepth);
+      const expected=[head,head,middle,tail,tail][phases.length];
+      assert.equal(obj.count,expected.length);
+      for(const [i,id] of expected.entries()) {
+        assert.deepEqual(obj.instanceMatrix.array.slice(i*16,i*16+16),matrix.array.slice(id*16,id*16+16));
+        assert.deepEqual(obj.instanceColor.array.slice(i*3,i*3+3),color.array.slice(id*3,id*3+3));
+      }
+      phases.push(phase);
+    } else {
+      assert.equal(m,obj.material);assert.ok(m.colorWrite&&m.depthWrite);assert.equal(m.depthFunc,T.LessEqualDepth);
+      const donor=obj===text||group.start>0?text:back;
+      assert.equal(obj.instanceMatrix,donor.instanceMatrix);assert.equal(obj.instanceColor,donor.instanceColor);
+      assert.equal(obj.count,donor.count);
+      phases.push(obj===text?'text':group.start?'suffix':'prefix');
+    }
+  }});
+  assert.deepEqual(phases,['depth','equal','solid','depth','equal','text','prefix','suffix','prefix','suffix','prefix','suffix']);
+  assert.equal(rows.solidDraws,1);assert.equal(calls.length,6);assert.equal(parts.stats.shelfDetailDraws,3);
+  assert.ok(keep.length<slots.length);
+  assert.equal(parts.stats.shelfLetteringTriangles,5652*(slots.length-keep.length));
+  assert.equal(parts.stats.shelfDetailTriangles,5932*(slots.length-keep.length));
+  restored();
+  for(const point of ['equal','solid','suffix']) {
+    const failure=Error(`abort ${point}`);
+    assert.throws(()=>run(slots,{production:true,body,onDraw(cam,sc,g,m,obj,group){
+      if (point==='suffix'?group?.start:obj===back&&m===back.material&&
+          (point==='solid'?rows.shelfWrapper(m).fullCoverage:m.depthFunc===T.EqualDepth)) throw failure;
+    }}),error=>error===failure);
+    restored();
+  }
+  assert.equal(run(slots,{production:true,body}).calls.length,6);assert.equal(rows.solidDraws,1);restored();
+});
+
+test('ARRAY detail: only independently covered suffixes borrow lettering; other passes and projected order stay intact', async t => {
+  const { frame, run, parts, camera, scene, shells, text, back, pieces, normal, sets } = await detailFixture(t);
+  let saved = 0, fractional = 0, swaps = 0;
+  for (const [offset,prime] of [[.125,true],[.5,true],[.875,false]]) {
+    const slots = frame(offset,20);
+    let originalAO, activeAO;
+    const ao = () => {
+      let n = 0;
+      renderAuxiliaryGeometry(scene,camera,shells,()=>{
+        for (const o of shells) if (o.visible) n += o.count*Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3;
+      },sets);
+      return n;
+    };
+    parts.shelfDetailsEnabled = false;
+    assert.equal(run(slots,{body(draw){draw(back); for (const m of pieces) draw(m); originalAO=ao();}}).calls.length,0);
+    parts.shelfDetailsEnabled = true;
+    const {calls,keep}=run(slots,{prime,body(draw,only){
+      draw(back);
+      for (const m of shells) if (m!==back) draw(m);
+      activeAO=ao();
+      scene.overrideMaterial=normal;
+      try { for (const m of pieces) draw(m,camera,normal); }
+      finally { scene.overrideMaterial=null; }
+      const witness=rayOracle(back,camera);
+      for (const [j,m] of pieces.entries()) {
+        const n=[2048,2816,1068][j]*3, g=m.geometry, first=g.index.count-n;
+        const suffix=new T.Box3(), prefix=new T.Box3(), p=new T.Vector3();
+        for(let id=0;id<g.index.count;id++) (id<first ? prefix : suffix).expandByPoint(p.fromBufferAttribute(g.attributes.position,g.index.getX(id)));
+        const heads=slots.map((_,i)=>projectedBox(m,i,prefix,camera).points);
+        for (const [i,slot] of slots.entries()) {
+          const tail=projectedBox(m,i,suffix,camera);
+          if (!only.slots.includes(slot)) {
+            assert.equal(slots[i-1],slot-1); assert.notEqual(slot%20,0);
+            assert.ok(witness(tail.corners,i-1));
+            if (m.instanceColor.getX(i)<2) fractional++;
+          } else for (let l=i+1;l<slots.length;l++) {
+            assert.ok(separatePixels(tail.points,heads[l]),`${m.userData.surface} reordered ${i} / ${l}`); ++swaps;
+          }
+        }
+      }
+    },onDraw(cam,sc,g,m,o,group){
+      if (!group) return;
+      assert.equal(cam,camera); assert.equal(sc,scene); assert.equal(sc.overrideMaterial,null);
+      assert.equal(o.material,m); assert.equal(g,o.geometry); assert.ok(pieces.includes(o));
+      const source=group.start===0 ? back : text;
+      assert.equal(o.instanceMatrix,source.instanceMatrix); assert.equal(o.instanceColor,source.instanceColor); assert.equal(o.count,source.count);
+    }});
+    assert.equal(calls.length,6); assert.equal(parts.stats.shelfDetailDraws,3); assert.equal(activeAO,originalAO);
+    for (const [i,m] of pieces.entries()) {
+      const a=calls[i*2],b=calls[i*2+1];
+      assert.equal(a.obj,m); assert.equal(b.obj,m); assert.equal(a.count,slots.length); assert.equal(b.count,keep.length);
+      assert.equal(a.group.start,0); assert.equal(a.group.count,b.group.start);
+      assert.equal(b.group.start+b.group.count,m.geometry.index.count); assert.equal(b.group.count,[2048,2816,1068][i]*3);
+    }
+    assert.equal(parts.stats.shelfDetailTriangles,5932*(slots.length-keep.length));
+    saved+=parts.stats.shelfDetailTriangles;
+  }
+  assert.ok(fractional>0 && swaps>0 && saved>900_000);
+  t.diagnostic(`${saved} fewer colour triangles; ${fractional} mixed suffixes; ${swaps} disjoint projected pairs`);
+});
+
+test('ARRAY detail: unknown materials, absent depth writes, other cameras, mismatched rows and lifts keep the full draw', async t => {
+  const { frame,run,back,text,parts,camera,renderer,main,other,pieces }=await detailFixture(t);
+  const slots=frame(.5,20);
+  assert.equal(run(slots).calls.length,6);
+  const full=(options,reason)=>{
+    assert.equal(run(slots,options).calls.length,0,reason);
+    assert.equal(parts.stats.shelfDetailTriangles,0); assert.equal(parts.stats.shelfDetailDraws,0);
+  };
+  full({override:false},'unpacked donor');
+  full({body(draw){draw(pieces[0]); draw(back);}},'panel not yet drawn');
+  full({body(draw,only,setTarget){draw(back);setTarget(other);draw(pieces[0]);}},'other framebuffer');
+  full({body(draw){draw(back);draw(pieces[0],camera.clone());}},'other camera');
+  full({prime:false,body(draw){
+    back.material.depthWrite=false;back.material.depthFunc=T.EqualDepth;
+    try { draw(back); draw(pieces[0]); }
+    finally { back.material.depthWrite=true;back.material.depthFunc=T.LessEqualDepth; }
+  }},'EqualDepth without prime');
+  for (const [object,key,value] of [[renderer.xr,'enabled',true],[main,'samples',0],[main.viewport,'w',100],
+    [pieces[0].material,'transmission',.001],[pieces[1].material,'opacity',.99],[pieces[1].material,'onBeforeCompile',()=>{}],
+    [pieces[1].material,'alphaTest',.01],[pieces[2],'castShadow',true],[pieces[0].geometry.drawRange,'count',6]]) {
+    const old=object[key]; object[key]=value;
+    try { full({},key); } finally { object[key]=old; }
+  }
+  const mismatch=(get,component,value)=>({packed(){
+    const arr=get().array,original=arr[component];arr[component]=value;return ()=>{arr[component]=original;};
+  }});
+  full(mismatch(()=>text.instanceColor,1,1.333),'different packed tint');
+  full(mismatch(()=>text.instanceMatrix,0,.9),'different donor transform');
+  full(mismatch(()=>back.instanceMatrix,16*3+5,.97),'tilted panel');
+  const row=slots.find(id=>id%20===1 && back.instanceColor.getX(id)===2);
+  const pose=new T.Matrix4(); back.getMatrixAt(row,pose);pose.elements[13]-=.85;back.setMatrixAt(row,pose);
+  const result=run(slots);
+  assert.ok(!result.keep.includes(row),'lettering is still covered');
+  assert.equal(result.calls.length,0,'the lower screw is not');
+  frame(.5,20);
+  back.getMatrixAt(40,pose);back.setMatrixAt(60,pose);
+  full({},'exception tail overlaps a later prefix');
+});
+
+test('ARRAY detail: abort inside the borrowed suffix restores the compact and logical row buffers',async t=>{
+  const { frame,run,parts,shells,matrix,color,back,text }=await detailFixture(t),slots=frame(.5,20);
+  assert.throws(()=>run(slots,{onDraw(cam,sc,g,m,obj,group){
+    if (!group?.start) return;
+    assert.equal(obj.instanceMatrix,text.instanceMatrix); assert.equal(obj.instanceColor,text.instanceColor);
+    assert.ok(obj.count<back.count);throw Error('abort shortened draw');
+  }}),/abort shortened draw/);
+  assert.ok(shells.every(m=>m.instanceMatrix===matrix && m.instanceColor===color && m.count===180));
+  assert.equal(run(slots).calls.length,6); assert.equal(parts.stats.shelfDetailDraws,3);
+});
+
+// Capture r183's instance-major streams, not just their aggregate count. A
+// rising copy in the middle of the pool prevents the old all-or-nothing cut.
+async function matrixDetailFixture(t) {
+  const k = await fixture(t, 'rhine');
+  const { f, scene, rows, parts, shells, back } = k, camera = f.matrix.camera;
+  const sets = new AuxiliaryTriangleSets(), normal = new T.MeshNormalMaterial({ blending: T.NoBlending });
+  rows.patchAuxiliary(normal, true, false);
+  const main = new T.WebGLRenderTarget(3840,2160,{ type:T.HalfFloatType, samples:4 }), ao = main.clone();
+  ao.samples = 0;
+  t.after(() => { sets.dispose(); normal.dispose(); main.dispose(); ao.dispose(); });
+  const [ring,highlight,screw,rim] = ['Case_Engraving','Case_Engraving_Highlight','Titanium_Fasteners','Optical_Edges']
+    .map(s => shells.find(m => m.userData.surface === s));
+  function lift(row, amount) {
+    for (const s of f.samples) {
+      s.matrix.copy(s.restMatrix);
+      if (s.cell.lane === f.matrix.selected.lane && s.cell.row === f.matrix.selected.row + row) s.matrix.elements[13] += amount;
+    }
+    k.place();
+  }
+  lift(-1,2.1);
+  let target, record;
+  const direct = (...args) => record(...args);
+  const renderer = { capabilities:{ precision:'highp' }, shadowMap:{ type:T.PCFShadowMap }, xr:{ enabled:false },
+    toneMapping:T.ACESFilmicToneMapping,
+    getRenderTarget:()=>target, renderBufferDirect:direct };
+  function run({ enabled = true, noBack = false, anotherTarget = false, cameraForDraw = camera, edit, duringAO, onDraw } = {}) {
+    const commands = [];
+    parts.matrixDetailsEnabled = enabled;
+    let oracle;
+    record = (cam,sc,g,m,obj,group) => {
+      onDraw?.(cam,sc,g,m,obj,group);
+      const start = Math.max(g.drawRange.start,group?.start??0);
+      const end = Math.min(g.index.count,g.drawRange.start+g.drawRange.count,group?group.start+group.count:Infinity);
+      const phase = m === normal ? 'normal' : m.side === T.BackSide ? 'transmission' : 'main';
+      commands.push({ obj, phase, start, grouped: !!group, geometry:g, count:obj.count,
+        ids:g.index.array.slice(start,end), matrices:obj.instanceMatrix.array.slice(0,obj.count*16),
+        colors:obj.instanceColor.array.slice(0,obj.count*3) });
+    };
+    const send = m => renderer.renderBufferDirect(cameraForDraw,scene,m.geometry,scene.overrideMaterial??m.material,m,null);
+    k.render(true,()=>{
+      const initial = shells.map(m=>[m.geometry,m.instanceMatrix,m.instanceColor,m.count]);
+      const undo = edit?.();
+      try {
+        parts.renderPacked(()=>{
+          oracle = rayOracle(back,camera);
+          target = main;
+          // Like WebGLRenderer r183 renderTransmissionPass: neither borrowed
+          // state is restored by Three if a direct draw propagates an error.
+          const tone=renderer.toneMapping;
+          renderer.toneMapping=T.NoToneMapping;
+          if (!noBack) send(back);
+          if (anotherTarget) target = ao;
+          send(ring); send(highlight); send(screw);
+          assert.equal(rim.material.side,T.DoubleSide);
+          rim.material.side=T.BackSide;rim.material.needsUpdate=true;
+          send(rim);
+          rim.material.side=T.DoubleSide;rim.material.needsUpdate=true;
+          renderer.toneMapping=tone;
+          send(rim);
+          target = ao;
+          renderAuxiliaryGeometry(scene,camera,shells,()=>{
+            scene.overrideMaterial=normal;
+            const restore = duringAO?.();
+            try {
+              if (!noBack) send(back);
+              if (anotherTarget) target = main;
+              for (const m of [ring,highlight,screw,rim]) send(m);
+            } finally { restore?.(); scene.overrideMaterial=null; }
+          },sets);
+        },renderer);
+      } finally {
+        undo?.(); assert.equal(renderer.renderBufferDirect,direct);
+        for (const [i,m] of shells.entries()) {
+          const [g,matrix,color,count] = initial[i];
+          assert.equal(m.geometry,g); assert.equal(m.instanceMatrix,matrix); assert.equal(m.instanceColor,color); assert.equal(m.count,count);
+        }
+      }
+    });
+    return { commands, oracle, ...parts.stats };
+  }
+  return { ...k, ring, highlight, screw, rim, normal, main, ao, camera, renderer, lift, run };
+}
+
+test('MATRIX ordered detail: exact instance and index prefixes in colour, both glass passes and mapped normal proxies', async t=>{
+  const { run, camera, lift, rim, shells } = await matrixDetailFixture(t);
+  let total=0,aux=0,pairs=0;
+  for (const [r,h] of [[-1,2.1],[2,2.6],[-2,1.45]]) {
+    lift(r,h);
+    const base=run({enabled:false}), actual=run();
+    let next=0,primary=0,ambient=0;
+    for (const ref of base.commands) {
+      const head=actual.commands[next++];
+      assert.equal(head.obj,ref.obj); assert.equal(head.phase,ref.phase); assert.equal(head.geometry,ref.geometry);
+      assert.equal(head.grouped,false); assert.equal(head.start,ref.start); assert.deepEqual(head.ids,ref.ids);
+      assert.deepEqual(head.matrices,ref.matrices.slice(0,head.count*16));
+      assert.deepEqual(head.colors,ref.colors.slice(0,head.count*3));
+      if (head.count===ref.count) continue;
+      const rest=actual.commands[next++];
+      assert.equal(rest.obj,ref.obj);assert.equal(rest.phase,ref.phase);assert.equal(rest.geometry,ref.geometry);
+      assert.ok(rest.grouped && rest.count>=24 && rest.ids.length<ref.ids.length);
+      assert.equal(rest.start,ref.start);assert.deepEqual(rest.ids,ref.ids.slice(0,rest.ids.length));
+      assert.deepEqual(rest.matrices,ref.matrices.slice(head.count*16));
+      assert.deepEqual(rest.colors,ref.colors.slice(head.count*3));
+      const saved=(ref.ids.length-rest.ids.length)*rest.count/3;
+      if (ref.phase==='normal') { ambient+=saved; continue; }
+      primary+=saved;
+      if (ref.phase==='transmission') assert.equal(ref.obj,rim);
+      const omitted = new T.Box3(), v = new T.Vector3();
+      for (const id of ref.ids.slice(rest.ids.length)) omitted.expandByPoint(v.fromBufferAttribute(ref.geometry.attributes.position,id));
+      const { min,max }=omitted;
+      for (let i=0;i<rest.count;i++) {
+        const pose = new T.Matrix4().fromArray(rest.matrices,i*16);
+        const corners = (a,b)=>Array.from({length:8},(_,j)=>new T.Vector3(j&1?max.x:min.x,j&2?b:a,j&4?max.z:min.z).applyMatrix4(pose));
+        const all=corners(min.y,max.y), ndc=all.map(x=>x.clone().project(camera));
+        if (['x','y','z'].some(axis=>ndc.every(p=>p[axis]>1)||ndc.every(p=>p[axis]<-1))) continue;
+        pairs++;
+        if (actual.oracle(all)) continue;
+        assert.equal(ref.obj,rim,'only the optical print may use more than one panel');
+        const y1=(min.y*2+max.y)/3,y2=(min.y+max.y*2)/3;
+        for(const [a,b] of [[min.y,y1],[y1,y2],[y2,max.y]])assert.ok(actual.oracle(corners(a,b)));
+      }
+    }
+    assert.equal(next,actual.commands.length);
+    assert.equal(primary,actual.matrixDetailTriangles);assert.equal(ambient,actual.matrixAuxiliaryTriangles);
+    assert.equal(actual.commands.length-base.commands.length,actual.matrixDetailDraws);
+    assert.ok(actual.commands.some(c=>c.grouped && c.phase==='normal' && c.start>0),'non-zero AO cone offset');
+    assert.equal(actual.commands.filter(c=>c.obj===rim && c.grouped).length,h>2?3:0);
+    total+=primary;aux+=ambient;
+  }
+  assert.ok(total>2_000_000 && aux>1_300_000 && pairs>100);
+  assert.ok(shells.every(m=>!m.geometry.hasAttribute('__musicMatrixDetailRows')),'only the private clone owns the offset VBO');
+  t.diagnostic(`${pairs} in-view groups verified by world-space rays; ${total} fewer colour and ${aux} fewer normal triangles`);
+});
+
+test('MATRIX ordered detail: missing or mismatched depth, untrusted clips, non-neutral data and stale AO mappings fall back',async t=>{
+  const { run,parts,camera,renderer,back,ring,rim,normal }=await matrixDetailFixture(t);
+  const full=options=>assert.ok(run(options).commands.every(c=>!c.grouped));
+  assert.equal(run().matrixDetailDraws,9);
+  full({noBack:true}); full({anotherTarget:true}); full({cameraForDraw:camera.clone()});
+  for (const [obj,key,value] of [[renderer.xr,'enabled',true],[renderer.shadowMap,'type',T.VSMShadowMap],
+    [renderer,'clippingPlanes',[new T.Plane()]],[back.material,'alphaTest',.3],[back.material,'depthWrite',false]]) {
+    const prior=obj[key];obj[key]=value;try { full(); } finally { obj[key]=prior; }
+  }
+  const excluded=(obj,options)=>assert.ok(run(options).commands.every(c=>c.obj!==obj||!c.grouped));
+  parts.matrixOpticalDetailsEnabled=false;excluded(rim);parts.matrixOpticalDetailsEnabled=true;
+  for(const [obj,key,value] of [[ring,'castShadow',true],[ring.material,'onBeforeCompile',()=>{}],[ring.material,'transparent',true]]) {
+    const prior=obj[key];obj[key]=value;try { excluded(ring); } finally {obj[key]=prior;}
+  }
+  excluded(ring,{edit(){const old=ring.instanceColor, c=ring.instanceColor=old.clone();c.setX(0,1.5);return ()=>{ring.instanceColor=old;};}});
+  parts.matrixAuxiliaryDetailsEnabled=false;assert.equal(run().matrixAuxiliaryTriangles,0);parts.matrixAuxiliaryDetailsEnabled=true;
+  normal.wireframe=true;assert.equal(run().matrixAuxiliaryTriangles,0);normal.wireframe=false;
+  const changed=run({duringAO(){
+    const g=ring.geometry, ix=g.index, first=g.drawRange.start;
+    const original=ix.getX(first);ix.setX(first,65530);ix.needsUpdate=true;
+    return ()=>{ix.setX(first,original);ix.needsUpdate=true;};
+  }});
+  assert.ok(changed.commands.every(c=>c.phase!=='normal'||c.obj!==ring||!c.grouped));
+  assert.equal(run().matrixDetailDraws,9,'versioned recovery');
+});
+
+test('MATRIX ordered detail: an interrupted second group restores both passes and logical buffers',async t=>{
+  const {run,rim,normal,shells,matrix,color,renderer}=await matrixDetailFixture(t);
+  // The two filtered GLB surfaces start with explicit finite ranges.
+  const initial=shells.map(m=>({geometry:m.geometry,range:{...m.geometry.drawRange},count:m.count}));
+  for(const where of ['main','back','final','normal']) {
+    const version=rim.material.version, failure=Error(`interrupt ${where}`);
+    assert.throws(()=>run({onDraw(cam,sc,g,m,o,group){
+      if (!group) return;
+      const stage=m===normal?'normal':m.side===T.BackSide?'back':o===rim?'final':'main';
+      if (where!==stage) return;
+      assert.equal(renderer.toneMapping,stage==='main'||stage==='back'?T.NoToneMapping:T.ACESFilmicToneMapping);
+      throw failure;
+    }}),error=>error===failure);
+    assert.equal(rim.material.side,T.DoubleSide);
+    assert.equal(rim.material.version,version+(where==='main'?0:2),'one invalidation per real side change');
+    assert.equal(renderer.toneMapping,T.ACESFilmicToneMapping);
+    for(const [i,m] of shells.entries()) {
+      assert.equal(m.instanceColor,color);assert.equal(m.instanceMatrix,matrix);
+      assert.equal(m.geometry,initial[i].geometry);assert.equal(m.count,initial[i].count);
+      assert.deepEqual(m.geometry.drawRange,initial[i].range);
+    }
+  }
+  const version=rim.material.version;
+  assert.equal(run().matrixDetailDraws,9);
+  assert.equal(rim.material.version,version+2,'successful transmission owns its own restoration');
+  assert.equal(renderer.toneMapping,T.ACESFilmicToneMapping);
+});
+
+test('MATRIX ordered detail: an unrelated renderer failure is not a borrowed group',async t=>{
+  const {run,renderer,back,rim}=await matrixDetailFixture(t);
+  const version=rim.material.version;
+  assert.throws(()=>run({onDraw(cam,scene,g,m,obj){
+    if(obj===back)throw Error('independent draw failed');
+  }}),/independent draw failed/);
+  assert.equal(renderer.toneMapping,T.NoToneMapping);
+  assert.equal(rim.material.version,version);
 });

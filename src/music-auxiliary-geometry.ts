@@ -87,24 +87,52 @@ function frontCoverage(pane: Shape) {
   // full topology check as whole pieces. A hole across the middle rejects it.
   const outer = new Box3(), point = new Vector3();
   for (const b of edges.values()) outer.expandByPoint(point.fromBufferAttribute(p, b));
-  const center = outer.getCenter(point);
+  const center = outer.getCenter(new Vector3());
   const horizontal = outer.clone(), vertical = outer.clone();
+  const corners = Array.from({ length: 4 }, () => new Box3());
   for (const [key, b] of edges) {
     const a = (key - b) / p.count;
     const ax = p.getX(a), bx = p.getX(b), ay = p.getY(a), by = p.getY(b);
     if ((ax === bx && (ax === outer.min.x || ax === outer.max.x)) ||
         (ay === by && (ay === outer.min.y || ay === outer.max.y))) continue;
+    const obstacle = corners[Number(ax + bx > 2 * center.x) + 2 * Number(ay + by > 2 * center.y)];
+    obstacle.expandByPoint(point.set(ax, ay, z)).expandByPoint(point.set(bx, by, z));
     if (Math.max(ax, bx) < center.x) vertical.min.x = Math.max(vertical.min.x, ax, bx);
     else vertical.max.x = Math.min(vertical.max.x, ax, bx);
     if (Math.max(ay, by) < center.y) horizontal.min.y = Math.max(horizontal.min.y, ay, by);
     else horizontal.max.y = Math.min(horizontal.max.y, ay, by);
   }
-  const bands = [horizontal, vertical].filter(box => {
+  const certify = (box: Box3) => {
     box.min.x += .004; box.min.y += .004;
     box.max.x -= .004; box.max.y -= .004;
     return !box.isEmpty() && covers(box);
-  });
-  return { covers, bands };
+  };
+  const bands = [horizontal, vertical].filter(certify);
+
+  // The two broad strips miss much of the engraving around the fasteners.
+  // Split around each candidate notch, but trust only rectangles that pass
+  // the original complete boundary test. This runs once per pane, never per row.
+  let rectangles = [outer];
+  for (const hole of corners) {
+    if (hole.isEmpty()) continue;
+    const next: Box3[] = [];
+    for (const box of rectangles) {
+      if (!box.intersectsBox(hole)) { next.push(box); continue; }
+      for (const axis of ["x", "y"] as const) {
+        if (box.min[axis] < hole.min[axis]) {
+          const lower = box.clone(); lower.max[axis] = hole.min[axis]; next.push(lower);
+        }
+        if (box.max[axis] > hole.max[axis]) {
+          const upper = box.clone(); upper.min[axis] = hole.max[axis]; next.push(upper);
+        }
+      }
+    }
+    rectangles = next;
+  }
+  const shelfBands = bands.slice();
+  for (const box of rectangles) if (shelfBands.length < 32 && certify(box) &&
+      !shelfBands.some(b => b.containsBox(box))) shelfBands.push(box);
+  return { covers, bands, shelfBands };
 }
 
 function nativePool(mesh: InstancedMesh, scene: Scene, camera: Camera) {
@@ -141,9 +169,11 @@ const cones = [
   { left: -maxSlope, right: maxSlope, bottom: -maxSlope, top: maxSlope },
   { left: -maxSlope, right: -1, bottom: .15, top: 1.65 },
   { left: .2, right: 1.5, bottom: .15, top: 1.65 },
+  { left: .55, right: 1.25, bottom: .7, top: 1.25 },
 ];
+const shelfCone = 3;
 
-function supportedView(pane: InstancedMesh, camera: PerspectiveCamera) {
+function supportedView(pane: InstancedMesh, camera: PerspectiveCamera, shelf: boolean) {
   const m = pane.instanceMatrix.array, eye = camera.matrixWorld.elements, view = camera.matrixWorldInverse.elements;
   let left = true, right = true;
   for (let i = 0; i < pane.count; i++) {
@@ -167,19 +197,28 @@ function supportedView(pane: InstancedMesh, camera: PerspectiveCamera) {
     const raised = localY - 5.01 > cones[1].bottom * far && localY + 5.01 < cones[1].top * near;
     left &&= raised && localX + 5.01 < cones[1].right * far;
     right &&= raised && localX - 5.01 > cones[2].left * far && localX + 5.01 < cones[2].right * near;
+    if (shelf) {
+      const q = cones[shelfCone];
+      // Retessellating a plate must not change the result of a Bayer tie.
+      const alpha = pane.instanceColor ? pane.instanceColor.getX(i) - 1 : 1;
+      shelf = right && localX - 5.01 > q.left * far && localX + 5.01 < q.right * near &&
+        localY - 5.01 > q.bottom * far && localY + 5.01 < q.top * near &&
+        Math.abs(alpha * 16 - Math.floor(alpha * 16) - .5) > .001;
+    }
   }
-  return left ? 1 : right ? 2 : 0;
+  return shelf ? shelfCone : left ? 1 : right ? 2 : 0;
 }
 
 function detailRanges(part: Shape, glass: Shape, normal: BufferAttribute) {
   const { position: p, indices } = part;
-  const bands = glass.front!.bands, z = glass.bounds!.max.z;
-  if (!bands.length || p.count >= 65535 || indices.length !== part.index.count ||
+  const front = glass.front!, z = glass.bounds!.max.z;
+  if (!front.bands.length || p.count >= 65535 || indices.length !== part.index.count ||
       !(indices instanceof Uint16Array || indices instanceof Uint32Array || indices instanceof Uint8Array)) return;
-  const masks = new Uint8Array(p.count), kept = new Uint16Array(indices.length * cones.length);
+  const masks = new Uint32Array(p.count), kept = new Uint16Array(indices.length * cones.length);
   const ranges: Uint32Array[] = [];
   let end = 0;
   for (const cone of cones) {
+    const bands = cone === cones[shelfCone] ? front.shelfBands : front.bands;
     // For a triangle, the extrema of x + slope * (paneZ - z) occur at a
     // vertex and a slope endpoint. All three vertices must share one band.
     for (let id = 0; id < p.count; id++) {
@@ -215,38 +254,109 @@ function detailRanges(part: Shape, glass: Shape, normal: BufferAttribute) {
   return { geometry, ranges };
 }
 
+// Rhine's back and frame each contain a large planar quad. For the normal
+// override (not the transmitting colour draw), its centre is completely behind
+// the pane. Retain the exact four outer edges and the rest of the original mesh.
+function openPlate(part: Shape, glass: Shape, normal: BufferAttribute) {
+  const { position: p, indices } = part;
+  if (!(p.array instanceof Float32Array) || !(normal.array instanceof Float32Array) || normal.normalized ||
+      p.count + 4 >= 65535 || normal.count !== p.count || indices.length !== part.index.count ||
+      !(indices instanceof Uint16Array || indices instanceof Uint32Array) || indices.some(id => id >= p.count)) return;
+  for (let i = 0; i + 5 < indices.length; i += 3) {
+    const a = indices[i], b = indices[i+1], c = indices[i+2], d = indices[i+5];
+    if (a !== indices[i+3] || c !== indices[i+4]) continue;
+    const z = p.getZ(a), x0 = p.getX(c), x1 = p.getX(a), y0 = p.getY(a), y1 = p.getY(c);
+    if (p.getZ(b) !== z || p.getZ(c) !== z || p.getZ(d) !== z || p.getX(b) !== x1 || p.getX(d) !== x0 ||
+        p.getY(b) !== y1 || p.getY(d) !== y0 || x1 - x0 < 3 || y1 - y0 < 2) continue;
+    // Require the native constant or shallow, symmetric affine normal field.
+    // At this slope, renormalizing a new interpolant changes its direction
+    // after interpolation by less than 1e-9 in exact arithmetic.
+    const nx = normal.getX(a), ny = normal.getY(b), nz = normal.getZ(a);
+    if (!(Math.abs(nx) <= .0005 && Math.abs(ny) <= .0005 && nz > .99999 &&
+        normal.getX(b) === nx && normal.getX(c) === -nx && normal.getX(d) === -nx &&
+        normal.getY(a) === -ny && normal.getY(c) === ny && normal.getY(d) === -ny &&
+        normal.getZ(b) === nz && normal.getZ(c) === nz && normal.getZ(d) === nz)) continue;
+    const gap = glass.bounds!.max.z - z, q = cones[shelfCone], pad = .025;
+    if (gap <= .005) continue;
+    let left = 0, right = 0, bottom = 0, top = 0, area = 0;
+    // Erode a certified rectangle by the whole eye cone, not the centre ray.
+    for (const band of glass.front!.bands) {
+      const l = Math.max(x0, band.min.x - q.left * gap) + pad;
+      const r = Math.min(x1, band.max.x - q.right * gap) - pad;
+      const lo = Math.max(y0, band.min.y - q.bottom * gap) + pad;
+      const hi = Math.min(y1, band.max.y - q.top * gap) - pad;
+      if (r > l && hi > lo && (r - l) * (hi - lo) > area) {
+        left = l; right = r; bottom = lo; top = hi; area = (r - l) * (hi - lo);
+      }
+    }
+    if (area < .5 * (x1 - x0) * (y1 - y0)) continue;
+    const vertices = new Float32Array(p.array.length + 12), normals = new Float32Array(normal.array.length + 12);
+    vertices.set(p.array); normals.set(normal.array);
+    const kept = new Uint16Array(indices.length + 18), outer = [a, b, c, d];
+    kept.set(indices.subarray(0, i));
+    for (let j = 0; j < 4; j++) {
+      const x = j < 2 ? right : left, y = j === 0 || j === 3 ? bottom : top;
+      vertices.set([x, y, z], (p.count + j) * 3);
+      normals.set([nx * (2 * (x - x0) / (x1 - x0) - 1), ny * (2 * (y - y0) / (y1 - y0) - 1), nz], (p.count + j) * 3);
+      const k = (j + 1) & 3;
+      kept.set([outer[j], outer[k], p.count + k, outer[j], p.count + k, p.count + j], i + j * 6);
+    }
+    kept.set(indices.subarray(i + 6), i + 24);
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new BufferAttribute(vertices, 3));
+    geometry.setAttribute("normal", new BufferAttribute(normals, 3));
+    geometry.setIndex(new BufferAttribute(kept, 1));
+    return { geometry, area };
+  }
+}
+
 type CachedDetail = {
   part: Shape; glass: Shape; normal: BufferAttribute; normalVersion: number;
   normals: BufferAttribute["array"];
-  detail: ReturnType<typeof detailRanges>; release: () => void;
+  detail: ReturnType<typeof detailRanges>; plate: ReturnType<typeof openPlate>; release: () => void;
 };
 
-/** Additional occlusion subset for native rim pieces that span both sides of
- * the glass boundary. Only the AO normal override sees the temporary geometry. */
+/** Cache native rim subsets and plate cutouts. Only the AO normal override
+ * sees the temporary geometry, and only for one synchronous render. */
 export class AuxiliaryTriangleSets {
   private readonly entries = new Map<BufferGeometry, CachedDetail>();
   private readonly changed: { mesh: InstancedMesh; source: BufferGeometry }[] = [];
+  arrayFaceClipping = false;
+  arrayRimCulling = false;
+  faceAreaSaved = 0;
+  rimTrianglesSaved = 0;
   saved = 0;
 
-  apply(mesh: InstancedMesh, part: Shape, glass: Shape, cone: number) {
+  apply(mesh: InstancedMesh, part: Shape, glass: Shape, cone: number, panel = false) {
     const source = mesh.geometry, normal = source.attributes.normal;
     if (!(normal instanceof BufferAttribute) || normal.count !== part.position.count || normal.itemSize !== 3) return;
     let entry = this.entries.get(source);
     if (!entry || entry.part !== part || entry.glass !== glass || entry.normal !== normal ||
         entry.normalVersion !== normal.version || entry.normals !== normal.array) {
       entry?.release();
-      const detail = detailRanges(part, glass, normal);
+      const detail = panel ? undefined : detailRanges(part, glass, normal);
+      const plate = panel ? openPlate(part, glass, normal) : undefined;
       const release = () => {
         this.entries.delete(source);
         source.removeEventListener("dispose", release);
         detail?.geometry.dispose();
+        plate?.geometry.dispose();
       };
-      entry = { part, glass, normal, normalVersion: normal.version, normals: normal.array, detail, release };
+      entry = { part, glass, normal, normalVersion: normal.version, normals: normal.array, detail, plate, release };
       source.addEventListener("dispose", release);
       this.entries.set(source, entry);
     }
+    if (panel) {
+      if (!entry.plate) return;
+      this.changed.push({ mesh, source });
+      mesh.geometry = entry.plate.geometry;
+      this.saved -= 6 * mesh.count; // Eight ring triangles replace two solid ones.
+      this.faceAreaSaved += entry.plate.area * mesh.count;
+      return;
+    }
     if (!entry.detail) return;
-    const { geometry, ranges } = entry.detail, offsets = ranges[cone];
+    const { geometry, ranges } = entry.detail;
+    const offsets = ranges[cone === shelfCone && !this.arrayRimCulling ? 2 : cone];
     const { start, count } = source.drawRange, end = Math.min(start + count, part.index.count);
     const first = offsets[start / 3], kept = offsets[end / 3] - first;
     if (kept === end - start) return;
@@ -254,6 +364,7 @@ export class AuxiliaryTriangleSets {
     this.changed.push({ mesh, source });
     mesh.geometry = geometry;
     this.saved += (end - start - kept) * mesh.count / 3;
+    if (cone === shelfCone) this.rimTrianglesSaved += (ranges[2][end / 3] - ranges[2][start / 3] - kept) * mesh.count / 3;
   }
 
   restore() {
@@ -271,7 +382,7 @@ export class AuxiliaryTriangleSets {
 export function renderAuxiliaryGeometry(scene: Scene, camera: Camera, shells: readonly InstancedMesh[], draw: () => void,
   details?: AuxiliaryTriangleSets) {
   const hidden: InstancedMesh[] = [];
-  if (details) details.saved = 0;
+  if (details) details.saved = details.faceAreaSaved = details.rimTrianglesSaved = 0;
   let saved = 0;
   try {
     const pane = shells.find(mesh => mesh.userData.casePart === "cover");
@@ -279,17 +390,19 @@ export function renderAuxiliaryGeometry(scene: Scene, camera: Camera, shells: re
     if (REVISION === "183" && pane && (camera as PerspectiveCamera).isPerspectiveCamera &&
         projection[2] === 0 && projection[6] === 0 && projection[11] === -1 &&
         nativePool(pane, scene, camera)) {
-      const cone = supportedView(pane, camera as PerspectiveCamera);
+      const cone = supportedView(pane, camera as PerspectiveCamera, !!(details?.arrayFaceClipping || details?.arrayRimCulling));
       const glass = cone >= 0 && shape(pane.geometry);
       if (glass) for (const mesh of shells) {
         const rim = !!details && mesh.userData.caseRhineOptics === true &&
           (mesh.userData.casePart === "trimHighlight" || mesh.userData.casePart === "trim");
-        if (mesh.castShadow || (!relief.has(mesh.userData.casePart) && !rim) || !nativePool(mesh, scene, camera)) continue;
+        const panel = cone === shelfCone && details?.arrayFaceClipping && mesh.userData.caseRhineOptics === true &&
+          (mesh.userData.casePart === "frame" || mesh.userData.casePart === "back");
+        if ((!panel && (mesh.castShadow || (!relief.has(mesh.userData.casePart) && !rim))) || !nativePool(mesh, scene, camera)) continue;
         const part = shape(mesh.geometry, rim);
         if (!part) continue;
         glass.front ??= frontCoverage(glass);
-        if (rim && details) {
-          if (sameRows(mesh, pane)) details.apply(mesh, part, glass, cone);
+        if ((rim || panel) && details) {
+          if (sameRows(mesh, pane)) details.apply(mesh, part, glass, cone, panel);
           continue;
         }
         if (part.backing !== glass) {

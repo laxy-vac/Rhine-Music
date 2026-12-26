@@ -102,7 +102,7 @@ function turn(slot: Slot, next: string, direction: number, animated: boolean, do
     done?.();
     return;
   }
-  const sample = slot.roll.sample();
+  const sample = slot.roll.retargetSample();
   const position = Math.max(0, Math.min(slot.faces.length - 1, sample.value[0]));
   const first = Math.floor(position);
   const faces = slot.faces.slice(first, Math.ceil(position) + 1);
@@ -127,8 +127,9 @@ function turn(slot: Slot, next: string, direction: number, animated: boolean, do
   // A reversal keeps the currently visible pair, not the old destination.
   // Bound the initial velocity so the spring cannot run past the strip.
   const sign = Math.sign(to - from);
-  const velocity = sign * Math.max(0, Math.min(sign * sample.velocity[0], Math.abs(to - from) * 10000 / REEL_DURATION));
-  slot.roll.move([to], { value: [from], velocity: [velocity] }, () => {
+  sample.value[0] = from;
+  sample.velocity[0] = sign * Math.max(0, Math.min(sign * sample.velocity[0], Math.abs(to - from) * 10000 / REEL_DURATION));
+  slot.roll.move([to], sample, () => {
     rest(slot);
     done?.();
   });
@@ -138,7 +139,7 @@ type Glyph = { text: string; x: number; width: number };
 
 /** One selectable native value doubles as the sizing layer. Reuse Rolling
  * Number's bezel, fade and semantic CSS and the title's interruptible spring. */
-export function createArchiveReels(host: HTMLElement, numeric: boolean) {
+export function createArchiveReels(host: HTMLElement, numeric: boolean, capacity = numeric ? 256 : 64) {
   const value = document.createElement("span");
   value.className = "rn-value";
   value.style.cssText = "display:block;width:max-content;font-kerning:none;font-variant-ligatures:none";
@@ -149,13 +150,13 @@ export function createArchiveReels(host: HTMLElement, numeric: boolean) {
   const mount = () => host.replaceChildren(value, visual);
   mount();
   const slots = new Map<number, Slot>();
-  // The same artist / metadata often recurs on the next shelf. Reuse only
-  // exact, short, single-line measurements; always read the current origin,
-  // available size and direction. In particular, never assume tabular digits.
+  // Revisit entire measured runs, never isolated advances (digits can be
+  // proportional). Permit more short runs within the original 64 × 96 budget.
   const measured = new Map<string, { width: number; height: number; font: string; glyphs: Glyph[] }>();
-  const invalidate = () => measured.clear();
+  let units = 0, range: Range | undefined;
+  const invalidate = () => { measured.clear(); units = 0; };
   const measure = (text: string, box: DOMRect, style: CSSStyleDeclaration) => {
-    const cacheable = !numeric && text.length <= 96 && document.fonts.status !== "loading";
+    const cacheable = text.length <= 96 && document.fonts.status !== "loading";
     const cached = cacheable && measured.get(text);
     // Equal total widths need not mean equal individual advances.
     const font = cacheable ? [style.fontFamily, style.fontWeight, style.fontSize, style.fontStyle,
@@ -163,17 +164,27 @@ export function createArchiveReels(host: HTMLElement, numeric: boolean) {
       style.letterSpacing, style.wordSpacing, style.textTransform].join("\u001f") : "";
     if (cached && cached.width === box.width && cached.height === box.height && cached.font === font)
       return cached.glyphs;
-    const range = document.createRange();
+    // A DOM Range stays live across edits. Retarget one per host rather than
+    // leaving a succession of live ranges for the document to update until GC.
+    range ??= document.createRange();
+    const node = value.firstChild!;
     const glyphs: Glyph[] = [];
     for (const { segment, index } of archiveGraphemes(text)) {
-      range.setStart(value.firstChild!, index);
-      range.setEnd(value.firstChild!, index + segment.length);
+      range.setStart(node, index);
+      range.setEnd(node, index + segment.length);
       const rect = range.getBoundingClientRect();
       glyphs.push({ text: segment, x: rect.left - box.left, width: rect.width });
     }
     if (numeric) glyphs.reverse();
     if (cacheable) {
-      if (measured.size === 64 && !cached) measured.delete(measured.keys().next().value!);
+      if (!cached) {
+        while (measured.size && (measured.size >= capacity || units + text.length > 64 * 96)) {
+          const oldest = measured.keys().next().value!;
+          measured.delete(oldest);
+          units -= oldest.length;
+        }
+        units += text.length;
+      }
       measured.set(text, { width: box.width, height: box.height, font, glyphs });
     }
     return glyphs;
@@ -215,8 +226,8 @@ export function createArchiveReels(host: HTMLElement, numeric: boolean) {
             slots.set(key, slot);
           } else if (slot.left !== glyph.x || dx) {
             if (animated) {
-              const from = slot.x.sample();
-              if (dx) from.value = [from.value[0] + dx];
+              const from = slot.x.retargetSample();
+              if (dx) from.value[0] += dx;
               slot.x.move([glyph.x], from);
             } else slot.x.set([glyph.x]);
             slot.left = glyph.x;

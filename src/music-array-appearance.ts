@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { isShadingOnly, sameBackFaceCoverage } from "./music-transmission-reuse.ts";
+import { MusicShelfBatches } from "./music-shelf-batches.ts";
 
 type AppearanceShader = Parameters<THREE.Material["onBeforeCompile"]>[0];
 
@@ -52,6 +53,9 @@ export class MusicArrayAppearance {
   private readonly submersionGroundYUniform = { value: 0 };
   private readonly packRowTint = { value: false };
   private readonly coverageMaterials = new Map<THREE.Side, THREE.MeshBasicMaterial>();
+  private readonly shelfBatches = new MusicShelfBatches();
+  splitCoverage = true;
+  solidDraws = 0;
   private readonly wrappers = new WeakMap<THREE.Material, MaterialWrapper>();
   private readonly instanceAttributes = new WeakMap<THREE.InstancedMesh, THREE.InstancedBufferAttribute>();
   private readonly dirtyInstanceAttributes = new WeakSet<THREE.InstancedMesh>();
@@ -193,7 +197,9 @@ export class MusicArrayAppearance {
   /** Prime depth per draw, not for the whole scene: Three needs the actual
    * intermediate colours for refraction. Repeating the same row test in the
    * colour draw also preserves holes where another surface ties at this depth. */
-  renderMixedRows(renderer: THREE.WebGLRenderer, meshes: readonly THREE.InstancedMesh[], render: () => void): void {
+  renderMixedRows(renderer: THREE.WebGLRenderer, meshes: readonly THREE.InstancedMesh[], render: () => void,
+    shelfCamera?: THREE.Camera): void {
+    this.solidDraws = 0;
     if (renderer.capabilities.logarithmicDepthBuffer || renderer.capabilities.reversedDepthBuffer) return render();
     const primed = new Map<THREE.Object3D, THREE.MeshPhysicalMaterial>();
     for (const mesh of meshes) {
@@ -215,27 +221,49 @@ export class MusicArrayAppearance {
     }
     if (!primed.size) return render();
 
+    const owner = meshes[0];
+    const split = this.splitCoverage && shelfCamera && owner && primed.has(owner) && owner.layers.test(shelfCamera.layers) &&
+      owner.parent?.visible && owner.userData.caseRhineOptics && !renderer.xr.enabled && !renderer.clippingPlanes?.length &&
+      renderer.capabilities.precision === "highp" && this.shelfBatches.prepare(owner, 1 + FULL_ROW_ALPHA);
     const direct = renderer.renderBufferDirect;
     renderer.renderBufferDirect = (camera, scene, geometry, material, object, group) => {
       // Never prime shadow copies, override passes or a non-MSAA destination.
       const target = renderer.getRenderTarget();
       if (primed.get(object) !== material || !target?.depthBuffer || target.samples !== 4)
         return direct.call(renderer, camera, scene, geometry, material, object, group);
-      // Double-sided glass is first drawn back-only. Match the side at the
-      // actual call site, rather than the one we saw while collecting the pool.
-      direct.call(renderer, camera, scene, geometry, this.coverageMaterial(material.side), object, group);
-      const write = material.depthWrite, func = material.depthFunc;
-      try {
-        material.depthWrite = false;
-        material.depthFunc = THREE.EqualDepth;
-        direct.call(renderer, camera, scene, geometry, material, object, group);
-      } finally {
-        material.depthWrite = write;
-        material.depthFunc = func;
-      }
+      const shade = (solid: boolean) => {
+        if (solid) {
+          // The solid variant still packs row tint. Only the redundant Bayer
+          // test and its depth prime disappear. Reuse the warmed program.
+          this.patchAuxiliary(material, true, true);
+          try {
+            direct.call(renderer, camera, scene, geometry, material, object, group);
+            this.solidDraws++;
+          } finally { this.patchAuxiliary(material, false, true); }
+          return;
+        }
+        // Double-sided glass is first drawn back-only. Match the actual side.
+        direct.call(renderer, camera, scene, geometry, this.coverageMaterial(material.side), object, group);
+        const write = material.depthWrite, func = material.depthFunc;
+        try {
+          material.depthWrite = false;
+          material.depthFunc = THREE.EqualDepth;
+          direct.call(renderer, camera, scene, geometry, material, object, group);
+        } finally {
+          material.depthWrite = write;
+          material.depthFunc = func;
+        }
+      };
+      if (split && camera === shelfCamera && !scene.overrideMaterial && object instanceof THREE.InstancedMesh &&
+          object.geometry === geometry && object.material === material && object.userData.caseRhineOptics &&
+          this.shelfWrapper(material) && this.shelfBatches.render(object, shade)) return;
+      shade(false);
     };
     try { render(); }
-    finally { renderer.renderBufferDirect = direct; }
+    finally {
+      renderer.renderBufferDirect = direct;
+      if (split) this.shelfBatches.clear();
+    }
   }
 
   release(mesh: THREE.InstancedMesh): void {

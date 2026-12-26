@@ -1,4 +1,5 @@
 import { damp, type Spring } from "./motion.ts";
+import type { ArchiveCell } from "./archive-loop";
 import type { WaveQuality } from "./quality-motion";
 import { MUSIC_SHELF_VIEW } from "./music-display-layout.ts";
 
@@ -32,41 +33,73 @@ export function arrayHoverLift(distance: number) {
 }
 
 export type ArrayMotionCell = { key: string; lane: number; row: number };
+type CaseSpring = Spring & ArrayMotionCell & { frame: number };
+type ReturningCases = readonly { cell: ArchiveCell }[];
 
 /** Independent selection and hover rises, followed by per-case damped springs. */
 export class MusicArrayCaseMotion {
-  private readonly heights = new Map<string, Spring & { frame: number }>();
-  private readonly cells = new Map<number, Map<number, Spring>>();
+  private readonly heights = new Map<string, CaseSpring>();
+  private readonly cells = new Map<number, Map<number, CaseSpring>>();
   private frame = 0;
 
-  step(cells: readonly ArrayMotionCell[], selectedKey: string, selectedLane: number, selectedRow: number,
+  /** Read the already resolved display pool, followed by the selected and
+   * returning cases. No projection of every live cell into a new object. */
+  stepScene(cells: readonly ArchiveCell[], selected: ArchiveCell, returning: ReturningCases,
     level: WaveQuality, hoveredKey: string | undefined, dt: number, reduced: boolean) {
+    this.step(cells, selected.foobarEntryKey ?? "", selected.lane, selected.row, level, hoveredKey, dt, reduced, selected, returning);
+  }
+
+  private unbind(state: CaseSpring) {
+    const rows = this.cells.get(state.lane);
+    if (rows?.get(state.row) !== state) return; // another key already owns this address
+    rows.delete(state.row);
+    if (!rows.size) this.cells.delete(state.lane);
+  }
+
+  step(cells: readonly (ArrayMotionCell | ArchiveCell)[], selectedKey: string, selectedLane: number, selectedRow: number,
+    level: WaveQuality, hoveredKey: string | undefined, dt: number, reduced: boolean,
+    selected?: ArchiveCell, returning?: ReturningCases) {
     if (!Number.isFinite(dt) || dt < 0) return;
-    const hovered = hoveredKey ? cells.find(cell => cell.key === hoveredKey && cell.lane === selectedLane) : undefined;
+    const n = cells.length, count = n + (selected ? 1 + (returning?.length ?? 0) : 0);
+    let hovered: ArchiveCell | undefined;
+    if (hoveredKey) for (let i = 0; i < count; i++) {
+      const cell = i < n ? cells[i] : i === n ? selected! : returning![i - n - 1].cell;
+      if (cell.lane === selectedLane && ("key" in cell ? cell.key : cell.foobarEntryKey) === hoveredKey) {
+        hovered = cell; break;
+      }
+    }
     const frame = ++this.frame;
-    // Pose lookups are numeric. Keyed springs survive shelf rebindings, but
-    // never resolve an old address or step twice for a returning occurrence.
-    for (const lane of this.cells.values()) lane.clear();
+    // The same physical rows usually survive many frames. Rebind only when
+    // the key or address changes; a returning duplicate still steps just once.
     let present = 0;
-    for (const cell of cells) {
-      let state = this.heights.get(cell.key);
+    for (let i = 0; i < count; i++) {
+      const cell = i < n ? cells[i] : i === n ? selected! : returning![i - n - 1].cell;
+      const key = "key" in cell ? cell.key : cell.foobarEntryKey || undefined;
+      if (key === undefined) continue;
+      const { lane, row } = cell, bound = this.cells.get(lane)?.get(row);
+      let state = bound?.key === key ? bound : this.heights.get(key);
       if (state?.frame === frame) continue;
       present++;
-      const active = cell.lane === selectedLane;
-      const target = active ? (cell.key === selectedKey ? ARRAY_SELECTED_BELL_LIFT : arrayNeighborLift(cell.row - selectedRow, level)) +
-        (hovered ? arrayHoverLift(cell.row - hovered.row) : 0) : 0;
-      if (!state) { state = { value: target, velocity: 0, frame }; this.heights.set(cell.key, state); }
-      else state.frame = frame;
+      const active = lane === selectedLane;
+      const target = active ? (key === selectedKey ? ARRAY_SELECTED_BELL_LIFT : arrayNeighborLift(row - selectedRow, level)) +
+        (hovered ? arrayHoverLift(row - hovered.row) : 0) : 0;
+      if (!state) {
+        state = { key, lane, row, value: target, velocity: 0, frame };
+        this.heights.set(key, state);
+      } else if (state !== bound) this.unbind(state);
+      if (state !== bound) {
+        let rows = this.cells.get(lane);
+        if (!rows) this.cells.set(lane, rows = new Map());
+        rows.set(row, state); state.lane = lane; state.row = row;
+      }
+      state.frame = frame;
       if (reduced) { state.value = target; state.velocity = 0; }
-      else damp(state, target, active ? 13 : 7, dt);
-      let lane = this.cells.get(cell.lane);
-      if (!lane) this.cells.set(cell.lane, lane = new Map());
-      lane.set(cell.row, state);
+      else if (state.value !== target || state.velocity !== 0) damp(state, target, active ? 13 : 7, dt);
     }
-    if (present < this.heights.size) {
-      for (const [key, state] of this.heights) if (state.frame !== frame) this.heights.delete(key);
+    if (present < this.heights.size) for (const state of this.heights.values()) if (state.frame !== frame) {
+      this.unbind(state);
+      this.heights.delete(state.key);
     }
-    for (const [key, lane] of this.cells) if (!lane.size) this.cells.delete(key);
   }
 
   sample(lane: number, row: number) {

@@ -1,4 +1,4 @@
-import { ClampToEdgeWrapping, CustomBlending, FrontSide, HalfFloatType, LessEqualDepth, LinearFilter, RedFormat, REVISION, RGBAFormat, Vector4, VSMShadowMap,
+import { ClampToEdgeWrapping, CustomBlending, FrontSide, HalfFloatType, LessEqualDepth, LinearFilter, RedFormat, REVISION, RGBAFormat, Scene, Vector4, VSMShadowMap,
   type Camera, type InstancedMesh, type Material, type Matrix4, type PerspectiveCamera, type ShaderMaterial,
   type WebGLRenderer, type WebGLRenderTarget } from "three";
 import { SSAOPass } from "three/addons/postprocessing/SSAOPass.js";
@@ -124,6 +124,10 @@ export class MusicSSAOPass extends SSAOPass {
   auxiliaryTrianglesSaved = 0;
   auxiliaryTriangleCulling = true;
   auxiliaryDetailTrianglesSaved = 0;
+  arrayRimCulling = true;
+  arrayFaceClipping = true;
+  arrayRimTrianglesSaved = 0;
+  arrayFaceAreaSaved = 0;
   private readonly detailSets = new AuxiliaryTriangleSets();
   private readonly sparseShader: boolean;
   private readonly interleavedShader: boolean;
@@ -164,6 +168,8 @@ ${matched}
     this.selectSampling();
     this.auxiliaryTrianglesSaved = 0;
     this.auxiliaryDetailTrianglesSaved = 0;
+    this.arrayRimTrianglesSaved = 0;
+    this.arrayFaceAreaSaved = 0;
     const camera = this.camera as PerspectiveCamera;
     if (this.auxiliaryGeometryEnabled && this.auxiliaryShells && this.output === SSAOPass.OUTPUT.Default &&
         this.kernelRadius + auxiliaryDepthGap < this.minDistance * (camera.far - camera.near) &&
@@ -175,9 +181,26 @@ ${matched}
         !normal.wireframe && !normal.displacementMap && !normal.bumpMap && !normal.normalMap &&
         normal.depthFunc === LessEqualDepth && !normal.polygonOffset && !args[0].capabilities?.logarithmicDepthBuffer
         ? this.detailSets : undefined;
+      if (details) {
+        const { capabilities, shadowMap } = args[0], p = camera.projectionMatrix.elements;
+        const shelf = capabilities?.precision === "highp" && !capabilities.reversedDepthBuffer &&
+          this.scene.onBeforeRender === Scene.prototype.onBeforeRender && this.scene.onAfterRender === Scene.prototype.onAfterRender &&
+          supportsSparseSSAOProjection(camera) && !("isArrayCamera" in camera && camera.isArrayCamera) &&
+          camera.near >= 5 && camera.far <= 300 && !this.scene.overrideMaterial &&
+          p[0] * this.width >= 10000 && p[5] * this.height >= 10000 &&
+          fullTarget(this.normalRenderTarget, this.width, this.height);
+        details.arrayRimCulling = this.arrayRimCulling && shelf;
+        // Back and frame are also shadow casters. Only substitute them when
+        // the renderer cannot render another shadow map inside this override.
+        details.arrayFaceClipping = this.arrayFaceClipping && shelf && !normal.flatShading &&
+          !normal.transparent && !normal.alphaHash && !normal.alphaTest && !normal.stencilWrite &&
+          (shadowMap?.enabled === false || (shadowMap?.autoUpdate === false && shadowMap.needsUpdate === false));
+      }
       this.auxiliaryTrianglesSaved = renderAuxiliaryGeometry(this.scene, this.camera, this.auxiliaryShells(),
         () => this.renderStages(...args), details);
       this.auxiliaryDetailTrianglesSaved = details?.saved ?? 0;
+      this.arrayRimTrianglesSaved = details?.rimTrianglesSaved ?? 0;
+      this.arrayFaceAreaSaved = details?.faceAreaSaved ?? 0;
     } else this.renderStages(...args);
   }
 

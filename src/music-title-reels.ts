@@ -102,10 +102,10 @@ export class TitleTrack {
   private animation?: Animation;
   private started?: number;
   private completed?: () => void;
-  private readonly output: number[] = [];
+  private readonly scratch: Sample = { value: [], velocity: [] };
   private written?: string;
-  private start: number[] = [];
-  private velocity: number[] = [];
+  private readonly start: number[] = [];
+  private readonly velocity: number[] = [];
   private target: number[] = [];
   private readonly element: HTMLElement;
   private readonly property: "transform" | "height" | "clip-path";
@@ -128,35 +128,44 @@ export class TitleTrack {
     this.format = format;
   }
 
-  sample(): Sample {
-    // A newly retargeted viewport may be sampled again while constructing its
-    // strip in this same batch. As with WAAPI its local time is still zero.
-    if (TitleTrack.batch?.pending.has(this)) return this.at(0);
-    if (this.started !== undefined) {
-      const now = TitleTrack.batch?.now ?? this.element.ownerDocument.timeline.currentTime;
-      return this.at(typeof now === "number" ? (now - this.started) / DURATION : 0);
-    }
-    if (!this.animation)
-      return { value: this.target, velocity: this.target.map(() => 0) };
-    const time = this.animation.currentTime;
-    return this.at(typeof time === "number" ? time / DURATION : 0);
+  /** Borrow only until the next evaluation on this track. move() copies the
+   * interrupted position and velocity before the next paint can reuse them. */
+  retargetSample() {
+    return this.sample(this.scratch);
   }
 
-  private at(progress: number): Sample {
-    if (progress >= 1)
-      return { value: this.target, velocity: this.target.map(() => 0) };
+  sample(out: Sample = { value: [], velocity: [] }): Sample {
+    // A newly retargeted viewport may be sampled again while constructing its
+    // strip in this same batch. As with WAAPI its local time is still zero.
+    if (TitleTrack.batch?.pending.has(this)) return this.at(0, out);
+    if (this.started !== undefined) {
+      const now = TitleTrack.batch?.now ?? this.element.ownerDocument.timeline.currentTime;
+      return this.at(typeof now === "number" ? (now - this.started) / DURATION : 0, out);
+    }
+    if (!this.animation) return this.at(1, out);
+    const time = this.animation.currentTime;
+    return this.at(typeof time === "number" ? time / DURATION : 0, out);
+  }
+
+  private at(progress: number, out = this.scratch): Sample {
+    const { value, velocity } = out;
+    const axes = this.target.length;
+    if (value.length !== axes) value.length = velocity.length = axes;
+    if (progress >= 1) {
+      for (let i = 0; i < axes; i++) { value[i] = this.target[i]; velocity[i] = 0; }
+      return out;
+    }
     const t = Math.max(0, progress);
     const decay = Math.exp(-10 * t);
     const seconds = DURATION / 1000;
-    const value: number[] = [],
-      velocity: number[] = [];
-    this.target.forEach((target, index) => {
+    for (let index = 0; index < axes; index++) {
+      const target = this.target[index];
       const delta = this.start[index] - target;
       const advance = this.velocity[index] * seconds + 10 * delta;
-      value.push(target + (delta + advance * t) * decay);
-      velocity.push(((advance - 10 * (delta + advance * t)) * decay) / seconds);
-    });
-    return { value, velocity };
+      value[index] = target + (delta + advance * t) * decay;
+      velocity[index] = ((advance - 10 * (delta + advance * t)) * decay) / seconds;
+    }
+    return out;
   }
 
   private write(value: number[]) {
@@ -184,9 +193,9 @@ export class TitleTrack {
     const carry = (a.carry + (b.carry - a.carry) * fraction) * (DURATION / 1000);
     for (let axis = 0; axis < this.target.length; axis++) {
       const start = this.start[axis];
-      this.output[axis] = start + (this.target[axis] - start) * rest + this.velocity[axis] * carry;
+      this.scratch.value[axis] = start + (this.target[axis] - start) * rest + this.velocity[axis] * carry;
     }
-    this.write(this.output);
+    this.write(this.scratch.value);
   }
 
   set(value: number[]) {
@@ -195,23 +204,20 @@ export class TitleTrack {
     if (value.length) this.write(value);
   }
 
-  move(target: number[], from = this.sample(), completed?: () => void) {
+  move(target: number[], from = this.retargetSample(), completed?: () => void) {
     this.stop();
-    this.start = from.value.length ? from.value : target;
-    this.velocity = target.map((value, index) => {
-      const limit =
-        (Math.max(Math.abs(this.start[index] - value), 1) * 12) /
-        (DURATION / 1000);
-      return Math.max(-limit, Math.min(limit, from.velocity[index] || 0));
-    });
+    const origin = from.value.length ? from.value : target;
+    if (this.start.length !== target.length) this.start.length = this.velocity.length = target.length;
+    let settled = true;
+    for (let i = 0; i < target.length; i++) {
+      this.start[i] = origin[i];
+      const distance = Math.abs(origin[i] - target[i]);
+      const limit = (Math.max(distance, 1) * 12) / (DURATION / 1000);
+      this.velocity[i] = Math.max(-limit, Math.min(limit, from.velocity[i] || 0));
+      settled &&= distance < 0.001 && Math.abs(this.velocity[i]) < 0.001;
+    }
     this.target = target;
-    if (
-      target.every(
-        (value, index) =>
-          Math.abs(value - this.start[index]) < 0.001 &&
-          Math.abs(this.velocity[index]) < 0.001,
-      )
-    ) {
+    if (settled) {
       this.write(target);
       completed?.();
       return;
@@ -448,7 +454,7 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
       slot.roll.set([0]);
       return;
     }
-    const sample = slot.roll.sample();
+    const sample = slot.roll.retargetSample();
     const position = Math.max(0, sample.value[0] || 0);
     let first = 0;
     while (
@@ -460,7 +466,7 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
     // Keep only faces intersecting the current viewport, then the newest target.
     // DOM depends on the viewport/face-height ratio, never on input history.
     const values = [slot.values[first] || blankFace];
-    const viewport = slot.viewport.sample().value[0] || slot.glyph.height;
+    const viewport = slot.viewport.retargetSample().value[0] || slot.glyph.height;
     for (let index = first + 1; index < slot.values.length; index++) {
       if (slot.offsets[index] >= position + viewport - 0.001) break;
       values.push(slot.values[index]);
@@ -475,20 +481,10 @@ export function createTitleReels(visual: HTMLElement, spacer: HTMLElement) {
     writeFaces(slot, values);
     const target = slot.offsets.at(-1)!;
     const from = Math.min(offset, target);
+    sample.value[0] = from;
+    sample.velocity[0] = Math.max(0, Math.min(sample.velocity[0] || 0, ((target - from) * 10000) / DURATION));
     slot.roll.move(
-      [target],
-      {
-        value: [from],
-        velocity: [
-          Math.max(
-            0,
-            Math.min(
-              sample.velocity[0] || 0,
-              ((target - from) * 10000) / DURATION,
-            ),
-          ),
-        ],
-      },
+      [target], sample,
       () => {
         // Remove this reel's retired ink as soon as it finishes. Other reels
         // may still be moving, or later input may postpone the pool cleanup.

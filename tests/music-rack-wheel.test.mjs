@@ -97,6 +97,51 @@ test('ARRAY wheel, reversal and stop retain complete Three matrices, color bits 
   } finally { live.dispose(); full.dispose(); }
 });
 
+test('working slots never overwrite a retained frame, skipped submission or flight snapshot', () => {
+  const live = rack(), rail = new MusicArrayMotion(M.firstRow);
+  rail.bind(keys, 0, M.firstRow, true, 6);
+  const spacing = { column, row: -S.rowSpacing }, center = { x: .021, z: -.037 };
+  const banks = new Set(), positions = new Set();
+  let snapshot, expectedSnapshot;
+  try {
+    for (let i = 0; i < 90; i++) {
+      const focus = i < 30 ? i / 6 : i < 60 ? 5 : (89 - i) / 6;
+      const track = (focus - M.centerLane) * column, entry = i < 10 ? -.07 : 0;
+      const cells = Array.from({ length: LOOP_COLUMNS * S.slots }, (_, id) => musicShelfPoolCell(id, Math.round(focus), S.slots));
+      const appearance = lane => arrayLaneAppearance(lane, focus);
+      const railAt = lane => rail.rail(lane, spacing.row, M.centerRow, M.inspectionZ);
+      const before = live.captureShelfFrame();
+      const slots = live.browseSlots(cells, spacing, track, center, entry, floorY, keys.length, appearance, railAt);
+      assert.deepEqual(live.captureShelfFrame(), before, 'next frame must not write through to the previous one');
+      banks.add(slots);
+      for (let j = 0; j < cells.length; j++) {
+        positions.add(slots[j]);
+        const cell = cells[j], lane = cell.lane, row = cell.row - M.firstRow, { alpha, tint } = appearance(lane);
+        const x = (lane - M.centerLane) * column - track + center.x;
+        const z = (cell.row - M.centerRow) * spacing.row + entry + railAt(lane) + center.z;
+        assert.deepEqual(slots[j], { lane, row, x, y: floorY, z, alpha, tint,
+          visible: lane >= 0 && lane < keys.length && alpha >= .0001,
+          assembly: lane < 0 ? undefined : { laneX: x, floorY, frontZ: z + (row + 1.5) * S.rowSpacing,
+            rowRatio: (row + 1.5) / (S.slots + 2) } });
+      }
+      live.update({ ...frame(focus), slots });
+      if (i === 15) { snapshot = live.captureShelfFrame(); expectedSnapshot = structuredClone(snapshot); }
+    }
+    assert.equal(banks.size, 2);
+    assert.equal(positions.size, 2 * LOOP_COLUMNS * S.slots);
+    assert.deepEqual(snapshot, expectedSnapshot);
+    // A handoff can share a whole slot or only its assembly. Neither may be
+    // mutated if the working bank is reused after the handoff is released.
+    const entries = [...banks][0].slice();
+    entries[25] = { ...entries[25], x: 12 };
+    live.update({ ...frame(0), slots: entries });
+    const retained = live.captureShelfFrame();
+    const cells = entries.map(c => ({ lane: c.lane, row: c.row + M.firstRow }));
+    live.browseSlots(cells, spacing, -20, center, -1, floorY, keys.length, l => arrayLaneAppearance(l, 3), () => 0);
+    assert.deepEqual(live.captureShelfFrame(), retained);
+  } finally { live.dispose(); }
+});
+
 test('permuted row plates reuse only valid text, preserving draw order, typography and font refresh', () => {
   const fonts = Object.assign(new EventTarget(), { size: 1, status: 'loaded' });
   let paints = 0;

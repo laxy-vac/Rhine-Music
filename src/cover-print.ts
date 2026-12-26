@@ -9,6 +9,7 @@ const MAX_PENDING_PIXELS = 16 * 1024 * 1024;
 // Same-origin indexed covers carry a content version. Never cache arbitrary
 // paths, the online proxy, unversioned artwork or private signed URLs here.
 const indexed = /^\/api\/(?:artwork|track-info\/cover)\/[\w-]+\?v=[a-f0-9]{24}$/;
+export function isIndexedArtwork(url: string) { return indexed.test(url); }
 
 type Ticket = { id: number; pixels: number; resolve: () => void; done: Promise<void> };
 
@@ -22,13 +23,16 @@ export class ShelfCoverPrints {
   private disabled = false;
   private idle?: ReturnType<typeof setTimeout>;
   private readonly deliver: (url: string, canvas: HTMLCanvasElement) => void;
+  private readonly retire?: (url: string) => HTMLCanvasElement | undefined;
 
-  constructor(deliver: (url: string, canvas: HTMLCanvasElement) => void) {
+  constructor(deliver: (url: string, canvas: HTMLCanvasElement) => void,
+    retire?: (url: string) => HTMLCanvasElement | undefined) {
     this.deliver = deliver;
+    this.retire = retire;
   }
 
   remember(url: string, blob: Blob, width: number, height: number) {
-    if (!indexed.test(url) || this.originals.has(url) || !blob.size || blob.size > 8 * 1024 * 1024 ||
+    if (!isIndexedArtwork(url) || this.originals.has(url) || !blob.size || blob.size > 8 * 1024 * 1024 ||
         !/^image\/(?:jpeg|png|webp)$/.test(blob.type)) return;
     this.originals.set(url, { blob, pixels: width * height });
     this.bytes += blob.size;
@@ -46,6 +50,12 @@ export class ShelfCoverPrints {
   }
 
   preparing(url: string) { return this.pending.get(url)?.done; }
+
+  hasOriginal(url: string) { return this.originals.has(url); }
+
+  /** A small JPEG can be substantially more expensive than a larger encoded
+   * file. Read observed dimensions without refreshing the compressed LRU. */
+  originalPixels(url: string) { return this.originals.get(url)?.pixels ?? 0; }
 
   prepare(url: string) {
     if (this.disabled || this.pending.size >= MAX_PENDING || this.pending.has(url)) return;
@@ -68,8 +78,11 @@ export class ShelfCoverPrints {
           this.pending.delete(key);
           try {
             if (!image || image.width !== COVER_PAINT_SIZE || image.height !== COVER_PAINT_SIZE) return;
-            const canvas = document.createElement("canvas");
-            canvas.width = canvas.height = COVER_PAINT_SIZE;
+            // Transfer replaces the complete bitmap. Keep the bitmaprenderer
+            // and canvas alive only when their old owner has retired them.
+            const canvas = this.retire?.(key) ?? document.createElement("canvas");
+            if (canvas.width !== COVER_PAINT_SIZE || canvas.height !== COVER_PAINT_SIZE)
+              canvas.width = canvas.height = COVER_PAINT_SIZE;
             const context = canvas.getContext("bitmaprenderer");
             if (!context) { this.stop(true); return; }
             context.transferFromImageBitmap(image);

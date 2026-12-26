@@ -41,7 +41,7 @@ function environment(t,capacity=16) {
   Object.assign(globalThis,env);
   const atlas=new CoverAtlas(capacity,8192,8);
   const sync=()=>new Promise(resolve=>setImmediate(resolve));
-  const tile=async i=>{atlas.setSlot(i,record(i));await sync();decodes.at(-1).next.resolve(bitmap(i,1800,1000));await sync()};
+  const tile=async (i,slot=i)=>{atlas.setSlot(slot,record(i));await sync();decodes.at(-1).next.resolve(bitmap(i,1800,1000));await sync()};
   t.after(()=>{atlas.dispose();for(const key of Object.keys(env)){
     if(saved[key])Object.defineProperty(globalThis,key,saved[key]);else delete globalThis[key];
   }});
@@ -146,4 +146,128 @@ test('the print keeps the full 1024 grid, original aspect and transparent inset 
   assert.deepEqual(coverRasterSize(600,800),{width:600,height:800});
   drawCoverPrint(ctx,{},1600,800);drawCoverPrint(ctx,{},800,1600);
   assert.deepEqual(rects,[[8,260,1008,504],[260,8,504,1008]]);
+});
+
+test('MATRIX warms a cold local pair ahead of the camera, not the whole group or remote URLs',async t=>{
+  const {atlas,fetches,decodes,bitmap,sync}=environment(t);
+  atlas.prepareRoutePrints([record(1),record(2),record(3),record(4),record(5),record(6)]);
+  await sync();assert.deepEqual(fetches,['/api/artwork/item-3','/api/artwork/item-4']);
+  atlas.prepareRoutePrints([record(2),record(3),record(4),record(5)]);
+  assert.equal(atlas.pendingImages.jobs.get(url(3)).priority,'lookahead');
+  atlas.predict(record(3),()=>true);atlas.prepareRoutePrints();
+  assert.equal(atlas.pendingImages.jobs.get(url(3)).priority,'prediction');
+  assert.equal(atlas.pendingImages.jobs.get(url(4)).priority,'tile');
+  decodes[0].next.resolve(bitmap(3));decodes[1].next.resolve(bitmap(4));await sync();
+  assert(atlas.decodedImages.has(url(3)));assert(!atlas.decodedImages.has(url(4)));
+  const count=fetches.length;
+  for(const key of ['/api/artwork/unversioned','https://remote.invalid/'+url(7),'/api/ftp/artwork/x?v=000000000000000000000000']){
+    const item={album:{coverUrl:key}};atlas.prepareRoutePrints([record(0),record(1),item,item]);
+  }
+  assert.equal(fetches.length,count);
+});
+
+test('MATRIX may reuse a cached original outside the tile pool and a thumbnail is not a full print',async t=>{
+  const {atlas,tile,workers,decodes,bitmap,fetches}=environment(t,1);
+  await tile(0);await tile(1,0);
+  assert.equal(atlas.contentTiles.has(atlas.imageKey(url(0))),false);
+  assert.equal(atlas.contentTiles.has(atlas.imageKey(url(1))),true);
+  atlas.prepareRoutePrints([record(0),record(0)]);
+  assert.equal(workers[0].messages.length,1);workers[0].finish(0,'outside');
+  await atlas.select(record(0));assert.equal(atlas.selected.material.map.image.art,'outside');
+  const pending=atlas.select(record(1));const back=atlas.select(record(0));
+  assert.equal(decodes.length,3);decodes[2].next.resolve(bitmap('old'));await Promise.all([back,pending]);
+  atlas.prepareRoutePrints([record(1)]);assert.equal(workers[0].messages.length,2);
+  workers[0].finish(1,'full');await atlas.select(record(1));
+  assert.equal(atlas.selected.material.map.image.art,'full');assert.equal(fetches.length,2);
+});
+
+test('revoked route failures do not suppress retries, but a promoted pick still gets normal failure handling',async t=>{
+  const {atlas,fetches,decodes,bitmap,sync}=environment(t);
+  const plan=i=>atlas.prepareRoutePrints([record(0),record(1),record(i)]);
+  for(const i of [3,4]){
+    plan(i);await sync();
+    if(i===3)atlas.prepareRoutePrints();else atlas.clearPreparedSelections();
+    decodes.at(-1).next.resolve(bitmap(i,0,0));await sync();
+    assert.equal(atlas.failedImages.has(url(i)),false);
+    const pick=atlas.select(record(i));await sync();
+    assert.equal(fetches.length,(i-2)*2);
+    decodes.at(-1).next.resolve(bitmap(i));await pick;
+    assert.equal(atlas.selected.material.map.image.art,i);
+  }
+  plan(5);await sync();const selected=atlas.select(record(5));atlas.prepareRoutePrints();
+  decodes.at(-1).next.resolve(bitmap(5,0,0));await selected;
+  assert.equal(atlas.failedImages.has(url(5)),true);assert.equal(atlas.selectedKey,atlas.selectedKeys.fallback);
+  assert.equal(fetches.length,5);
+});
+
+test('clearing speculative work isolates a new pick before the old same-URL failure, without cancelling a live tile',async t=>{
+  const {atlas,fetches,decodes,bitmap,sync}=environment(t);
+  atlas.prepareRoutePrints([record(1),record(2),record(3),record(4)]);
+  atlas.setSlot(0,record(4));await sync();
+  const old=atlas.pendingImages.jobs.get(url(3)),live=atlas.pendingImages.jobs.get(url(4));
+  atlas.clearPreparedSelections();
+  assert.equal(old.controller.signal.aborted,true);
+  assert.equal(live.controller.signal.aborted,false);
+  const pick=atlas.select(record(3));await sync();
+  assert.deepEqual(fetches,['/api/artwork/item-3','/api/artwork/item-4','/api/artwork/item-3']);
+  const stale=bitmap('stale',0,0);decodes[0].next.resolve(stale);await sync();
+  assert(stale.closed);assert(!atlas.failedImages.has(url(3)));assert(atlas.pendingImages.has(url(3)));
+  decodes[1].next.resolve(bitmap(4));decodes[2].next.resolve(bitmap('current'));await pick;await sync();
+  assert(atlas.contentTiles.has(atlas.imageKey(url(4))));assert.equal(atlas.selected.material.map.image.art,'current');
+  assert.equal(atlas.pendingImages.size,0);assert.equal(atlas.pendingImages.active,0);
+});
+
+test('a failed speculative URL cannot start a new request during a resident-only lane or seam hint',async t=>{
+  const {atlas,fetches,decodes,bitmap,sync}=environment(t);
+  atlas.prepareRoutePrints([record(1),record(2),record(3)]);await sync();
+  decodes[0].next.resolve(bitmap(3,0,0));await sync();
+  assert(!atlas.failedImages.has(url(3)));assert(!atlas.pendingImages.has(url(3)));
+  atlas.prepareRoutePrints([record(3),record(1)]);await sync();
+  assert.equal(fetches.length,1);assert.equal(atlas.pendingImages.size,0);
+  const pick=atlas.select(record(3));await sync();assert.equal(fetches.length,2);
+  decodes[1].next.resolve(bitmap(3));await pick;assert.equal(atlas.selected.material.map.image.art,3);
+});
+
+test('MATRIX and ARRAY only recycle worker surfaces evicted by the decoded LRU, never a live or restorable lease',async t=>{
+  const {atlas,workers}=environment(t);
+  const deliver=i=>{
+    atlas.prints.remember(url(i),encoded,1024,1024);atlas.prepareRoutePrints([record(i)]);
+    const printer=workers[0];printer.finish(printer.messages.length-1,i);
+    return atlas.decodedImages.get(url(i)).source;
+  };
+  const pinned=deliver(0);await atlas.select(record(0));const outgoing={userData:{}};atlas.snapshot(outgoing);
+  const restorable=deliver(1);await atlas.select(record(1));
+  const current=deliver(2);await atlas.select(record(2));
+  const sheets=Array.from({length:45},(_,i)=>deliver(i+3));
+  assert.equal(atlas.decodedImages.size,48);
+  const oldOrder=[...atlas.snapshotTextures.entries.keys()];
+  for(let i=48;i<=50;i++)assert(![current,pinned,restorable].includes(deliver(i)));
+  atlas.prepareRoutePrints([record(1),record(0)]);
+  assert.deepEqual([...atlas.snapshotTextures.entries.keys()],oldOrder);
+  for(let i=51;i<=95;i++)assert.equal(deliver(i),sheets[i-51]);
+  assert.equal(atlas.decodedImages.size,48);
+  assert.equal(pinned.art,0);assert.equal(outgoing.material.map.image,pinned);
+  assert.equal(restorable.art,1);assert.equal(current.art,2);
+  assert.equal(atlas.selected.material.map.image,current);
+  await atlas.select(record(1));assert.equal(atlas.selected.material.map.image,restorable);
+  outgoing.userData.releaseCoverTexture();outgoing.material.dispose();
+});
+
+test('expensive sheets share the same 48 entries and cannot lock out an all-large catalog',t=>{
+  const {atlas,workers}=environment(t);
+  function print(i,side){
+    atlas.prints.remember(url(i),encoded,side,side);atlas.prepareRoutePrints([record(i)]);
+    const printer=workers[0];printer.finish(printer.messages.length-1,i);
+    assert.equal(atlas.decodedImages.get(url(i)).source.art,i);
+    assert.ok(atlas.decodedImages.size<=48);
+  }
+  for(let i=0;i<48;i++)print(i,i<8?2048:1024);
+  const victim=atlas.decodedImages.get(url(8)).source;
+  print(48,1024);assert.equal(atlas.decodedImages.get(url(48)).source,victim);
+  for(let i=0;i<8;i++)assert.equal(atlas.decodedImages.get(url(i)).source.art,i);
+  for(let i=49;i<97;i++)print(i,3072);
+  assert(!atlas.decodedImages.has(url(0)));assert.equal(atlas.decodedImages.size,48);
+  const oldest=atlas.decodedImages.keys().next().value;print(97,3072);
+  assert(!atlas.decodedImages.has(oldest));
+  atlas.prints.clear();assert.equal(atlas.decodedVictim(),atlas.decodedImages.keys().next().value);
 });

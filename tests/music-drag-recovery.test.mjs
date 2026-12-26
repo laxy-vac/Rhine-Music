@@ -139,6 +139,27 @@ test('picking pool follows wraps, catalog changes, fixed shots and the actual fl
   assert.deepEqual(scene.cells, ordinary);
 });
 
+test('direct MATRIX picks warm the opposite seam without changing focus or wrapping finite ARRAY', t => {
+  const {scene}=archive(t);
+  setMusicAlbums(['a','b','c'].map(id=>({id,title:id,artist:'Fixture',genreId:'g',rawGenres:[],folder:'',tracks:[]})));
+  const predictions=[];
+  Object.assign(scene,{scene:{uuid:'seam-test'},resourcePreparationEpoch:0,resourcePreparationCancels:[],
+    covers:{prepareRoutePrints(ahead){predictions.push(ahead?.map(x=>x.id))}}});
+  delete scene.prepareNearbyResources;
+  const initial=musicApplication.catalogFocus;
+  try {
+    for(const [index,id] of ['a','b','c'].entries()){
+      scene.selectedCell={lane:0,row:index+12,foobarEntryKey:id};
+      scene.prepareNearbyResources(index,{cell:scene.selectedCell});
+    }
+    musicApplication.configureView({layout:'shelf'});
+    scene.displayLayout={canvas:'shelf',effective:'shelf',grid:false};
+    scene.prepareNearbyResources(2,{cell:scene.selectedCell});
+    assert.deepEqual(predictions,[['c'],undefined,['a'],undefined]);
+    assert.deepEqual(musicApplication.catalogFocus,initial);
+  } finally {for(const cancel of scene.resourcePreparationCancels)cancel()}
+});
+
 test('two nearby independent clicks are not a native double-click', t => {
   const { tap, canPick } = archive(t);
   tap(); tap(16); canPick();

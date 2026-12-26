@@ -11,10 +11,11 @@ import {
   Object3D,
   ShaderMaterial,
 } from "three";
-import type { PerspectiveCamera } from "three";
+import type { PerspectiveCamera, WebGLRenderer } from "three";
 import { MusicAffineBox3, setAffineBounds } from "./music-affine-box.ts";
 import type { MusicArrayAppearance } from "./music-array-appearance";
 import { MusicPoolOcclusion } from "./music-pool-occlusion.ts";
+import { MusicShelfGeometry } from "./music-shelf-geometry.ts";
 
 const WORLD_MARGIN = 0.04;
 const identity = new Matrix4();
@@ -102,12 +103,18 @@ export class MusicPartDrawSlots {
   enabled = true;
   occlusionEnabled = true;
   shelfLetteringEnabled = true;
+  shelfDetailsEnabled = true;
   segmentsEnabled = true;
   refineSegments = true;
+  matrixDetailsEnabled = true;
+  matrixOpticalDetailsEnabled = true;
+  matrixAuxiliaryDetailsEnabled = true;
   readonly stats = { wholeBoxInstances: 0, submittedInstances: 0, wholeBoxTriangles: 0, submittedTriangles: 0,
-    occludedTriangles: 0, segmentTriangles: 0, shelfLetteringTriangles: 0 };
+    occludedTriangles: 0, segmentTriangles: 0, shelfLetteringTriangles: 0, shelfDetailTriangles: 0, shelfDetailDraws: 0,
+    matrixDetailTriangles: 0, matrixAuxiliaryTriangles: 0, matrixDetailDraws: 0 };
 
   private readonly occlusion = new MusicPoolOcclusion();
+  private readonly shelfDetails = new MusicShelfGeometry();
   private readonly states = new Map<InstancedMesh, MeshPartState>();
   private sourceSlots: readonly number[] = [];
   private frustum?: Frustum;
@@ -131,11 +138,13 @@ export class MusicPartDrawSlots {
 
   beginFrame(meshes: readonly InstancedMesh[], slots: readonly number[], frustum: Frustum, view?: Matrix4,
     camera?: PerspectiveCamera, rows?: MusicArrayAppearance, flightHeading = 0): void {
+    this.shelfDetails.reset(this.stats);
     this.sourceSlots = slots;
     this.frustum = frustum;
     this.sortedMatrix = undefined;
     this.occlusion.beginFrame(this.enabled && this.occlusionEnabled && view === camera?.matrixWorldInverse ? camera : undefined, rows, flightHeading);
     this.stats.occludedTriangles = this.stats.segmentTriangles = this.stats.shelfLetteringTriangles = 0;
+    this.stats.matrixDetailTriangles = this.stats.matrixAuxiliaryTriangles = this.stats.matrixDetailDraws = 0;
     // Draw the closest opaque surfaces first so early depth rejection also
     // works across the wrap seam. Never reorder blended, non-writing pools,
     // logical pick slots or light casters. Sort once for all shared matrices.
@@ -168,6 +177,7 @@ export class MusicPartDrawSlots {
   }
 
   dispose(): void {
+    this.shelfDetails.reset(this.stats);
     this.occlusion.beginFrame();
     this.states.clear();
     this.sourceSlots = [];
@@ -178,17 +188,29 @@ export class MusicPartDrawSlots {
    * every other mesh; unlike beginFrame, never sort or cull the entire pool. */
   shelfLettering(meshes: readonly InstancedMesh[], slots: readonly number[], camera: PerspectiveCamera,
     rows: MusicArrayAppearance) {
+    this.shelfDetails.reset(this.stats);
     this.stats.shelfLetteringTriangles = 0;
     if (!this.enabled || !this.occlusionEnabled || !this.shelfLetteringEnabled) return;
     const result = this.occlusion.shelfLettering(meshes, slots, camera, rows);
-    if (result) this.stats.shelfLetteringTriangles = (slots.length - result.slots.length) * result.mesh.geometry.index!.count / 3;
+    if (result) {
+      this.stats.shelfLetteringTriangles = (slots.length - result.slots.length) * result.mesh.geometry.index!.count / 3;
+      if (this.shelfDetailsEnabled) this.shelfDetails.prepare(meshes, slots, result, camera, rows);
+    }
     return result;
   }
 
+  /** Inside the compact camera list only, never around the light draw list. */
+  renderShelfDetails(renderer: WebGLRenderer, drawPacked: () => void): void {
+    if (!this.enabled || !this.occlusionEnabled || !this.shelfLetteringEnabled || !this.shelfDetailsEnabled)
+      this.shelfDetails.reset(this.stats);
+    this.shelfDetails.render(renderer, drawPacked, this.stats);
+  }
+
   /** Runs inside the temporary camera draw list, after any return append. */
-  renderPacked(draw: () => void): void {
+  renderPacked(draw: () => void, renderer?: WebGLRenderer): void {
     if (!this.segmentsEnabled || !this.occlusionEnabled || !this.enabled) return draw();
-    this.occlusion.renderPacked(draw, this.stats, this.refineSegments);
+    this.occlusion.renderPacked(draw, this.stats, this.refineSegments, this.matrixDetailsEnabled ? renderer : undefined,
+      this.matrixOpticalDetailsEnabled, this.matrixAuxiliaryDetailsEnabled);
   }
 
   private filterMesh(mesh: InstancedMesh): readonly number[] {

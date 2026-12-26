@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { MusicArrayAppearance } from "./music-array-appearance";
+import type { ArchiveCell } from "./archive-loop";
 import { applyAffineBounds } from "./music-affine-box.ts";
 import type { MusicStyle, StylePalette } from "./music-style";
 import { MusicShelf, musicShelfFinish } from "./music-shelf";
@@ -145,6 +146,7 @@ export class MusicSceneResources {
   private plateEnvironmentFactor = 1;
   private visibleDeployment = 0;
   private lastShelfFrame?: Omit<MusicSceneResourceUpdate, "deployment">;
+  private readonly browseBanks: [MusicSceneSlot[], MusicSceneSlot[]] = [[], []];
   private readonly slotFrames: SlotFrame[] = [];
   private shelfReady = false;
   private readonly flightRig = new THREE.Group();
@@ -387,6 +389,46 @@ export class MusicSceneResources {
   private prepareShelfGeometry(width: number, depth: number, rowSpacing: number) {
     this.trays.setDimensions(width, depth, rowSpacing);
     this.laneEndPlatforms.geometry = this.trays.bedGeometry;
+  }
+
+  /** Ordinary ARRAY only. Fill the bank not retained by update(), even if an
+   * identical submitted frame was skipped. Flights take independent snapshots
+   * through captureShelfFrame; the returned working array is not a snapshot. */
+  browseSlots(cells: readonly ArchiveCell[], spacing: { column: number; row: number }, trackX: number,
+    center: { x: number; z: number }, entryZ: number, floorY: number, shelfCount: number,
+    appearance: (lane: number) => { alpha: number; tint: number }, railAt: (lane: number) => number) {
+    const previous = this.lastShelfFrame?.slots;
+    const slots = previous === this.browseBanks[0] ? this.browseBanks[1] : this.browseBanks[0];
+    const pitch = Math.abs(spacing.row);
+    let lane = NaN, x = 0, rail = 0, alpha = 0, tint = 0, visible = false;
+    for (let i = 0; i < cells.length; i++) {
+      const cell = cells[i], row = cell.row - MUSIC_ARRAY_VIEW.firstRow;
+      if (lane !== cell.lane) {
+        lane = cell.lane;
+        x = (lane - MUSIC_ARRAY_VIEW.centerLane) * spacing.column - trackX + center.x;
+        rail = railAt(lane);
+        ({ alpha, tint } = appearance(lane));
+        visible = lane >= 0 && lane < shelfCount && alpha >= .0001;
+      }
+      const z = (cell.row - MUSIC_ARRAY_VIEW.centerRow) * spacing.row + entryZ + rail + center.z;
+      let slot = slots[i];
+      // An intervening non-browse frame may have shared unchanged entries.
+      if (!slot || slot === previous?.[i]) slots[i] = slot = { x, y: floorY, z, alpha, tint, visible, row, lane };
+      else {
+        slot.x = x; slot.y = floorY; slot.z = z; slot.alpha = alpha; slot.tint = tint;
+        slot.visible = visible; slot.row = row; slot.lane = lane;
+      }
+      if (lane < 0) { slot.assembly = undefined; continue; }
+      const frontZ = z + (row + 1.5) * pitch, rowRatio = (row + 1.5) / (MUSIC_SHELF_VIEW.slots + 2);
+      const assembly = slot.assembly;
+      if (!assembly || assembly === previous?.[i]?.assembly) slot.assembly = { laneX: x, frontZ, floorY, rowRatio };
+      else {
+        assembly.laneX = x; assembly.frontZ = frontZ;
+        assembly.floorY = floorY; assembly.rowRatio = rowRatio;
+      }
+    }
+    slots.length = cells.length;
+    return slots;
   }
 
   update(options: MusicSceneResourceUpdate): void {

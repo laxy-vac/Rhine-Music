@@ -29,6 +29,9 @@ export class CoverSnapshotCache<T> {
 
   has(key: string): boolean { return this.entries.has(key); }
 
+  /** Speculation must not change the eviction order of real selections. */
+  peek(key: string): CoverSnapshotEntry<T> | undefined { return this.entries.get(key); }
+
   get(key: string): CoverSnapshotEntry<T> | undefined {
     const entry = this.entries.get(key);
     if (entry) this.touch(entry);

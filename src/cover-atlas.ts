@@ -7,7 +7,7 @@ import { MUSIC_COVER, createAlbumPrintMaterial } from "./music-model.ts";
 import { albumInsertGeometry, createAlbumInsert } from "./album-insert.ts";
 import { CoverContentCache } from "./cover-content-cache.ts";
 import { CoverDecodeQueue, type CoverDecodePriority, type CoverSource } from "./cover-decode-queue.ts";
-import { ShelfCoverPrints } from "./cover-print.ts";
+import { isIndexedArtwork, ShelfCoverPrints } from "./cover-print.ts";
 import { COVER_PAINT_SIZE, COVER_PAINT_MARGIN, coverRasterSize, drawCoverPrint } from "./cover-print-layout.ts";
 export { COVER_INSET, containCover } from "./cover-print-layout.ts";
 import { CoverSnapshotCache, type CoverSnapshotLease } from "./cover-snapshot-cache.ts";
@@ -43,6 +43,8 @@ const COVER_IMAGE_RETRY_DELAY_MS = 2_000;
 const COVER_IMAGE_MAX_RETRY_DELAY_MS = 60_000;
 const COVER_IMAGE_FAILURE_CACHE_CAPACITY = 48;
 const MAX_DECODED_COVERS = 48;
+const EXPENSIVE_DECODE_PIXELS = 4 * COVER_PAINT_SIZE * COVER_PAINT_SIZE;
+const EXPENSIVE_DECODE_SLOTS = 8;
 
 const trackCovers = new WeakMap<MusicDisplayEntry, ArchiveRecord>();
 
@@ -149,8 +151,9 @@ export class CoverAtlas {
     const image: CoverImage = { source, width: source.width, height: source.height, printed: true };
     this.cacheImage(url, image);
     this.upgradeSelectedCover(url, image);
-  });
+  }, url => this.retirePrint(url));
   private readonly pendingImages = new CoverDecodeQueue<CoverImage>(url => this.prints.original(url));
+  private matrixLookahead?: Set<string>;
   private readonly waitingSlots = new Map<string, Set<number>>();
   private readonly waitingUrls: (string | undefined)[] = [];
   private readonly decodedImages = new Map<string, CoverImage>();
@@ -357,10 +360,36 @@ export class CoverAtlas {
     this.selectedInsert.visible = hasInsert && this.selected.visible;
   }
 
+  /** All prints cost at most one sheet, but a large original can take several
+   * wheel steps to decode again. Protect at most eight such entries ahead of
+   * the ordinary LRU, with no extra surfaces. On an all-large run evict the
+   * oldest, not the ninth oldest; eviction of the original also ends priority. */
+  private decodedVictim(): string {
+    let count = 0;
+    for (const url of this.decodedImages.keys()) {
+      if (this.prints.originalPixels(url) < EXPENSIVE_DECODE_PIXELS) return url;
+      if (++count > EXPENSIVE_DECODE_SLOTS) break;
+    }
+    return this.decodedImages.keys().next().value!;
+  }
+
+  /** Only exchange the exact cache victim on a worker delivery. A snapshot owns
+   * its source even when not leased: it may need to restore its GPU texture.
+   * Never touch a selected, decoding or returning image, or an atlas tile. */
+  private retirePrint(incoming: string) {
+    if (this.disposed || this.decodedImages.size < MAX_DECODED_COVERS || this.decodedImages.has(incoming)) return;
+    const url = this.decodedVictim();
+    const image = this.decodedImages.get(url);
+    if (!image?.printed || this.selectedKeys.url === url || this.pendingImages.has(url) ||
+        this.snapshotTextures.has(this.imageKey(url)) || this.spareSnapshot?.canvas === image.source ||
+        this.selected.material.map?.image === image.source) return;
+    this.decodedImages.delete(url);
+    return image.source;
+  }
+
   private cacheImage(url: string, image: CoverImage) {
     this.decodedImages.set(url, image);
-    if (this.decodedImages.size > MAX_DECODED_COVERS)
-      this.decodedImages.delete(this.decodedImages.keys().next().value!);
+    if (this.decodedImages.size > MAX_DECODED_COVERS) this.decodedImages.delete(this.decodedVictim());
   }
 
   private cachedImage(url?: string) {
@@ -398,7 +427,10 @@ export class CoverAtlas {
     return this.pendingImages.request(url, priority, (image, full) => {
       if (this.disposed || generation !== this.generation) return;
       if (!image || !image.width || !image.height) {
-        this.rememberImageFailure(url);
+        // A cancelled lookahead may finish after a reversal or cache clear.
+        // Only a live consumer can turn that miss into a real retry delay.
+        if (this.selectedKeys.url === url || this.waitingSlots.has(url) ||
+            (cacheGeneration === this.cacheGeneration && priority !== "lookahead")) this.rememberImageFailure(url);
         return;
       }
       this.failedImages.delete(url);
@@ -861,6 +893,30 @@ export class CoverAtlas {
     this.prints.prepare(keys.url);
   }
 
+  /** MATRIX can scroll farther ahead than the visible tile pool. Lateral
+   * steps in both layouts use just the first two positions (resident only).
+   * Only the third and fourth indexed local covers may start new requests. */
+  prepareRoutePrints(ahead?: readonly (ArchiveRecord | undefined)[]) {
+    if (this.disposed || (!ahead && !this.matrixLookahead)) return;
+    let next: Set<string> | undefined;
+    if (ahead) for (let i = 0; i < Math.min(6, ahead.length); i++) {
+      const keys = this.keysFor(ahead[i]), url = keys.url;
+      if (!url || url === this.selectedKeys.url || !isIndexedArtwork(url) || this.decodedImages.has(url) ||
+          this.snapshotTextures.peek(keys.image!)?.value.decodedImage || this.imageFailureCoolingDown(url)) continue;
+      // A live snapshot can still be a 256px placeholder. A worker completion
+      // upgrades it on use, without touching its GPU storage in advance.
+      if (this.prints.hasOriginal(url)) {
+        if (!this.pendingImages.has(url)) this.prints.prepare(url);
+      } else if (i === 2 || i === 3 || (i < 2 && this.matrixLookahead?.has(url) && this.pendingImages.has(url))) {
+        (next ??= new Set()).add(url);
+      }
+    }
+    if (this.matrixLookahead) for (const url of this.matrixLookahead)
+      if (!next?.has(url)) this.pendingImages.cancelLookahead(url, this.waitingSlots.has(url));
+    this.matrixLookahead = next;
+    if (next) for (const url of next) void this.loadImage(url, "lookahead");
+  }
+
   /** Predict one neighbour. A complete CPU print remains the source of truth
    * for early selection, context restoration and unsupported renderers. */
   predict(record: ArchiveRecord | undefined, valid: () => boolean) {
@@ -1019,6 +1075,8 @@ export class CoverAtlas {
   clearPreparedSelections(): void {
     this.selectedUpload = undefined;
     this.endPrediction();
+    this.prepareRoutePrints();
+    this.pendingImages.discardUnboundTiles(url => this.waitingSlots.has(url) || this.selectedKeys.url === url);
     this.prints.clear();
     this.clearTileSources();
     this.cacheGeneration++;
@@ -1182,6 +1240,7 @@ export class CoverAtlas {
 
   reset() {
     this.selectedUpload = undefined;
+    this.matrixLookahead = undefined;
     this.endPrediction();
     this.prints.clear();
     this.generation++;
@@ -1210,6 +1269,7 @@ export class CoverAtlas {
   }
   dispose() {
     this.disposed = true;
+    this.matrixLookahead = undefined;
     this.selectedUpload = undefined;
     this.endPrediction();
     this.prints.clear();

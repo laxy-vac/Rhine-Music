@@ -151,6 +151,14 @@ export function peekMusicEntryLocation(key: string) {
   if (position) return { shelf: position.lane, slot: position.row - MUSIC_ARRAY_VIEW.firstRow };
 }
 
+/** Share the navigator's destination rule without recording a speculative visit. */
+export function peekMusicLaneKey(lane: number, step: number, layout = getMusicCatalogOptions().layout) {
+  const { shelves } = ensureShelfCache(layout);
+  const shelf = shelves[layout === "array" ? wrapIndex(lane + step, shelves.length) : lane + step];
+  if (!shelf?.entryKeys.length) return;
+  return shelf.entryKeys[Math.min(shelf.entryKeys.length - 1, rememberedShelfSlots.get(shelf.id) ?? 0)];
+}
+
 export function getMusicEntryLocation(key: string, layout?: MusicLayout): MusicEntryLocation | null {
   const cache = ensureShelfCache(layout);
   const position = cache.slots.get(key);
@@ -183,11 +191,8 @@ export function navigateMusicEntry(
   if (axis === "lane") {
     const location = getMusicEntryLocation(entry.key, layout);
     if (!location) return undefined;
-    const targetShelf = wraps ? wrapIndex(location.shelf + step, cache.shelves.length) : location.shelf + step;
-    const shelf = cache.shelves[targetShelf];
-    if (!shelf?.entryKeys.length) return undefined;
-    const slot = Math.min(shelf.entryKeys.length - 1, rememberedShelfSlots.get(shelf.id) ?? 0);
-    const target = getMusicEntryByKey(shelf.entryKeys[slot]);
+    const key = peekMusicLaneKey(location.shelf, step, layout);
+    const target = key && getMusicEntryByKey(key);
     if (!target || target.key === entry.key) return undefined;
     getMusicEntryLocation(target.key);
     return target;

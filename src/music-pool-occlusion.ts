@@ -1,10 +1,11 @@
 import { Box3, BufferAttribute, DoubleSide, FrontSide, Frustum, InstancedMesh, LessEqualDepth, Material, Matrix4,
   MeshPhysicalMaterial, NormalBlending, Object3D, REVISION, Scene, Vector3, WebGLCoordinateSystem,
-  type BufferGeometry, type PerspectiveCamera } from "three";
+  type BufferGeometry, type PerspectiveCamera, type WebGLRenderer } from "three";
 import { FULL_ROW_ALPHA, type MusicArrayAppearance } from "./music-array-appearance.ts";
 import { MUSIC_ARRAY_VIEW as layout, MUSIC_SHELF_VIEW as shelf } from "./music-display-layout.ts";
 import { setAffineBounds } from "./music-affine-box.ts";
 import { isPackedDraw } from "./music-instance-draw-list.ts";
+import { MusicMatrixGeometry, type MatrixDetailStats } from "./music-matrix-geometry.ts";
 import { isShadingOnly } from "./music-transmission-reuse.ts";
 
 const identity = new Matrix4();
@@ -175,6 +176,10 @@ function safeShelfAlpha(stored: number, full: boolean) {
   return bin > 0 && Math.abs(scaled - bin) <= .25;
 }
 
+// The ARRAY detail pass revalidates the packed data, not a second set of
+// guessed asset dimensions or looser versions of the material and Bayer gates.
+export const shelfProof = { supported, shape, detailTail, covered, rigid, safeShelfAlpha };
+
 /** Camera-only proofs. Neither the logical pick pool nor the separate light
  * list is modified. MATRIX consumes the submitted back list before candidates. */
 export class MusicPoolOcclusion {
@@ -190,6 +195,7 @@ export class MusicPoolOcclusion {
   private originX = 0;
   private originZ = 0;
   private readonly details = new Map<InstancedMesh, BufferGeometry>();
+  private readonly partial = new MusicMatrixGeometry();
   private readonly restore = new Map<BufferGeometry, number>();
   private readonly world = new Box3();
   private readonly projection = new Matrix4();
@@ -384,35 +390,39 @@ export class MusicPoolOcclusion {
     return false;
   }
 
-  private hidden(mesh: InstancedMesh, tail: NonNullable<Shape["tail"]>, back: InstancedMesh, panel: Box3, refine: boolean) {
+  private fullPrefix(mesh: InstancedMesh, tail: NonNullable<Shape["tail"]>, back: InstancedMesh, panel: Box3,
+    refine: boolean, partial: boolean) {
     const m = mesh.instanceMatrix.array, color = mesh.instanceColor!, b = back.instanceMatrix.array;
-    // Prove the entire draw, including independently appended returning poses.
-    // One uncertain instance leaves the full original index range intact.
-    for (let slot = 0; slot < mesh.count; ++slot) {
+    // The original whole-draw test can exit at the first near-side exception.
+    // For a split, search backwards from the far end (including any returns).
+    for (let n = 0; n < mesh.count; n++) {
+      const slot = partial ? mesh.count - 1 - n : n;
       const i = 16 * slot;
       if (!this.aligned(m, i) || color.getX(slot) !== 2 || color.getY(slot) !== 1 || color.getZ(slot) !== 1 ||
-          !setAffineBounds(this.world, tail.bounds, m, i)) return false;
+          !setAffineBounds(this.world, tail.bounds, m, i)) return mesh.count;
       if (!this.frustum.intersectsBox(this.world.expandByScalar(.04))) continue;
       if (this.behindPanel(m, i, b, panel, tail.neighbours, tail.bounds)) continue;
       // Two settling rows can cover the print together. Require one complete
       // witness per slab, not a loose collection of hits on separate corners.
-      if (!refine || !tail.slabs) return false;
-      for (const slab of tail.slabs) if (!this.behindPanel(m, i, b, panel, tail.neighbours, slab)) return false;
+      if (!refine || !tail.slabs) return slot + 1;
+      for (const slab of tail.slabs) if (!this.behindPanel(m, i, b, panel, tail.neighbours, slab)) return slot + 1;
     }
-    return true;
+    return 0;
   }
 
   /** Only touch private draw-list clones. In r183 opaque depth is present
    * before BOTH optical-rim passes. Never use a transmitting part as evidence. */
-  renderPacked(draw: () => void, stats: { segmentTriangles: number }, refine: boolean) {
+  renderPacked(draw: () => void, stats: MatrixDetailStats & { segmentTriangles: number }, refine: boolean,
+    renderer?: WebGLRenderer, optical = false, auxiliary = false) {
     const { camera, rows, back } = this;
-    if (!camera || !rows || !back || !this.details.size || this.restore.size || !back.geometry.boundingBox ||
+    if (!camera || !rows || !back || !this.details.size || this.restore.size || this.partial.active || !back.geometry.boundingBox ||
         !supported(back, camera, rows) || camera.parent || !camera.position.equals(this.eye) ||
         !this.currentProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).equals(this.projection)) return draw();
     const panel = shape(back.geometry, back.geometry.boundingBox)?.panel;
     if (!panel) return draw();
     this.indexPanels(back, camera);
     this.frustum.setFromProjectionMatrix(this.projection);
+    const split = renderer && !this.yawSin && this.partial.supported(renderer, camera, back, rows);
     try {
       for (const [mesh, source] of this.details) {
         const g = mesh.geometry, surface = mesh.userData.surface;
@@ -421,13 +431,22 @@ export class MusicPoolOcclusion {
         const part = shape(g, g.boundingBox);
         if (!part?.native) continue;
         if (part.tail === undefined) part.tail = detailTail(surface, part);
-        if (!part.tail || !this.hidden(mesh, part.tail, back, panel, refine)) continue;
+        if (!part.tail) continue;
+        const partial = !!split && (optical || surface !== "Optical_Edges");
+        const first = this.fullPrefix(mesh, part.tail, back, panel, refine, partial);
+        if (first) {
+          if (partial && mesh.count - first >= 24)
+            this.partial.prepare(mesh, source, rows, first, part.tail.start);
+          continue;
+        }
         this.restore.set(g, g.drawRange.count);
         g.drawRange.count = part.tail.start;
         stats.segmentTriangles += (part.index.count - part.tail.start) / 3 * mesh.count;
       }
-      draw();
+      if (renderer && this.partial.active) this.partial.render(renderer, camera, back, rows, auxiliary, stats, draw);
+      else draw();
     } finally {
+      this.partial.clear();
       for (const [geometry, count] of this.restore) geometry.drawRange.count = count;
       this.restore.clear();
     }

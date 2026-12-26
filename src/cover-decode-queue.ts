@@ -8,7 +8,7 @@ export type CoverSource = {
 
 // A prediction is revocable. A separate nearby/selected consumer of the
 // same URL upgrades the shared job and must survive that revocation.
-const priorityRank = { tile: 0, prediction: 1, nearby: 2, selected: 3 };
+const priorityRank = { tile: 0, lookahead: 1, prediction: 2, nearby: 3, selected: 4 };
 export type CoverDecodePriority = keyof typeof priorityRank;
 type Job<T> = {
   url: string;
@@ -66,7 +66,8 @@ async function openSource(url: string, signal: AbortSignal, original?: Blob): Pr
 export class CoverDecodeQueue<T> {
   private readonly jobs = new Map<string, Job<T>>();
   private readonly waiting = { selected: new Set<Job<T>>(), nearby: new Set<Job<T>>(),
-    prediction: new Set<Job<T>>(), tile: new Set<Job<T>>() };
+    prediction: new Set<Job<T>>(), lookahead: new Set<Job<T>>(), tile: new Set<Job<T>>() };
+  private activeLookahead = 0;
   private latestSelection?: Job<T>;
   private active = 0;
   private readonly original?: (url: string) => Blob | undefined;
@@ -85,6 +86,9 @@ export class CoverDecodeQueue<T> {
         if (!previous.controller) {
           this.waiting[previous.priority].delete(previous);
           this.waiting[priority].add(previous);
+        } else {
+          if (previous.priority === "lookahead") this.activeLookahead--;
+          if (priority === "lookahead") this.activeLookahead++;
         }
         previous.priority = priority;
         this.pump();
@@ -109,10 +113,32 @@ export class CoverDecodeQueue<T> {
     job.resolve(undefined);
   }
 
+  /** Only a cache clear is a generation boundary. Ordinary reversals can
+   * rejoin a demoted decode; a new generation must not inherit its failure. */
+  discardUnboundTiles(needed: (url: string) => boolean): void {
+    for (const [url, job] of this.jobs) {
+      if (job.priority !== "tile" || job.retained || needed(url)) continue;
+      this.waiting.tile.delete(job);
+      this.jobs.delete(url);
+      // The old decoder still owns its slot until run() drains the bitmap.
+      job.controller?.abort();
+      job.resolve(undefined);
+    }
+  }
+
   cancelPrediction(url: string, tileNeeded: boolean): void {
     const job = this.jobs.get(url);
     if (job?.priority !== "prediction") return;
     this.demote(job, tileNeeded);
+  }
+
+  cancelLookahead(url: string, tileNeeded: boolean): void {
+    const job = this.jobs.get(url);
+    if (job?.priority !== "lookahead") return;
+    if (job.controller) this.activeLookahead--;
+    this.demote(job, tileNeeded);
+    // Revoking the final speculative owner restores normal tile throughput.
+    this.pump();
   }
 
   /** A superseded lift no longer needs a dedicated 1024px copy. Leased
@@ -145,17 +171,26 @@ export class CoverDecodeQueue<T> {
     this.jobs.clear();
   }
 
+  private nextBackground(): Job<T> | undefined {
+    if (this.active >= parallel - 1) return;
+    const near = this.waiting.nearby.values().next().value ?? this.waiting.prediction.values().next().value;
+    if (near) return near;
+    // When looking several steps ahead, keep the next non-selection slot
+    // free for the immediate neighbour. Ordinary tile-only loads still use five.
+    if (this.active >= parallel - 2 && (this.activeLookahead || this.waiting.lookahead.size)) return;
+    return this.waiting.lookahead.values().next().value ?? this.waiting.tile.values().next().value;
+  }
+
   private pump(): void {
     while (this.active < parallel) {
       // A rapid reversal can target an already queued URL. Give the next free
       // slot to that request, then drain the older returning covers in order.
-      const job = this.latestSelection ?? this.waiting.selected.values().next().value ??
-        (this.active < parallel - 1 ? this.waiting.nearby.values().next().value ??
-          this.waiting.prediction.values().next().value ?? this.waiting.tile.values().next().value : undefined);
+      const job = this.latestSelection ?? this.waiting.selected.values().next().value ?? this.nextBackground();
       if (!job) return;
       this.latestSelection = undefined;
       this.waiting[job.priority].delete(job);
       this.active++;
+      if (job.priority === "lookahead") this.activeLookahead++;
       void this.run(job);
     }
   }
@@ -177,6 +212,7 @@ export class CoverDecodeQueue<T> {
       if (this.jobs.get(job.url) === job) this.jobs.delete(job.url);
       job.resolve(value);
       this.active--;
+      if (job.priority === "lookahead") this.activeLookahead--;
       this.pump();
     }
   }

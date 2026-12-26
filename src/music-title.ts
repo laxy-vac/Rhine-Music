@@ -94,6 +94,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   // Plain, Hi-Res and DSD titles alternate between a few stable widths. These
   // are staging hints only; the live width still determines every cache key.
   const hints: { width: number; base: number; budget: number; viewport: string }[] = [];
+  let range: Range | undefined;
   let badge = -1, probeWidth = -1, measuredWidth = -1, observedWidth = -1;
   let appliedKey = "";
   let appliedViewport = "";
@@ -157,7 +158,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       const elementRect = kind === "main" && candidate.mainRect || element.getBoundingClientRect();
       const node = element.firstChild;
       const source = node.textContent!;
-      const range = document.createRange();
+      range ??= document.createRange();
       const lines: TitleGlyph[][] = [];
       let firstTop: number | undefined;
       // One read pass over native grapheme boxes; the reel renderer consumes
@@ -233,24 +234,35 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     const first = stageCandidate(0, base);
     if (fits(first, budget, lineRatio)) return snapshot(first, budget, false);
     const min = Math.min(base, innerWidth <= 700 ? 18 : 20);
-    const coarse = Array.from({ length: 8 }, (_, index) =>
-      stageCandidate(index + 1, base - ((base - min) * (index + 1)) / 8),
-    );
-    // Writes are complete before any fit read. These probes are in a contained
-    // layer, instead of resizing the live h1/entire character pool seven times.
-    const fitIndex = coarse.findIndex((candidate) =>
-      fits(candidate, budget, lineRatio),
-    );
-    if (fitIndex < 0) return snapshot(coarse.at(-1)!, budget, true);
-    const low = coarse[fitIndex].size;
-    const high = fitIndex ? coarse[fitIndex - 1].size : base;
-    const fine = Array.from({ length: 16 }, (_, index) =>
-      stageCandidate(index + 1, high - ((high - low) * (index + 1)) / 16),
-    );
-    const selected =
-      fine.find((candidate) => fits(candidate, budget, lineRatio)) ||
-      fine.at(-1)!;
-    return snapshot(selected, budget, false);
+    if (base === min) return snapshot(first, budget, true);
+
+    // Native wraps need not be monotone. Keep both original grids in order,
+    // writing a small batch before its first read. Fine probes use separate
+    // slots so the winning coarse layout survives as the exact last endpoint.
+    const coarseBatch = 2;
+    const scan = (high: number, low: number, steps: number, batchSize: number, endpoint?: Candidate) => {
+      const offset = endpoint ? 1 + coarseBatch : 1;
+      const batch: Candidate[] = [];
+      let previous = high, last = first;
+      for (let start = 0; start < steps; start += batchSize) {
+        batch.length = 0;
+        for (let i = 0; i < batchSize && start + i < steps; i++) {
+          const size = high - ((high - low) * (start + i + 1)) / steps;
+          batch.push(endpoint?.size === size ? endpoint : stageCandidate(offset + i, size));
+        }
+        for (const candidate of batch) {
+          if (candidate === endpoint || fits(candidate, budget, lineRatio))
+            return { candidate, previous, found: true };
+          previous = candidate.size;
+          last = candidate;
+        }
+      }
+      return { candidate: last, previous, found: false };
+    };
+    const coarse = scan(base, min, 8, coarseBatch);
+    if (!coarse.found) return snapshot(coarse.candidate, budget, true);
+    const fine = scan(coarse.previous, coarse.candidate.size, 16, 4, coarse.candidate);
+    return snapshot(fine.candidate, budget, false);
   };
 
   const layout = () => {

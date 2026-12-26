@@ -59,6 +59,19 @@ export function isPackedDraw(geometry: BufferGeometry, source: BufferGeometry): 
   return geometry !== source && packedSources.get(geometry) === source;
 }
 
+/** A subrange of matrices and row colours is sufficient only for a shell
+ * without atlas offsets, custom rails or other per-occurrence attributes. */
+export function hasOnlyPackedRows(geometry: BufferGeometry): boolean {
+  const source = packedSources.get(geometry);
+  if (!source || !source.userData.caseOwned || source.groups.length || source.morphAttributes.position) return false;
+  for (const name in source.attributes) {
+    const attribute = source.attributes[name];
+    if (name === "instanceMatrix" || name === "instanceColor" || "isInstancedBufferAttribute" in attribute ||
+        "isInterleavedBufferAttribute" in attribute) return false;
+  }
+  return true;
+}
+
 function asInstanceAttribute(value: unknown): InstanceAttribute | null {
   if (!value || typeof value !== "object") return null;
   const attribute = value as InstanceAttribute;

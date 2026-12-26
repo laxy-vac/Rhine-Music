@@ -7,6 +7,38 @@ import { MusicArrayAppearance } from '../src/music-array-appearance.ts';
 import { MusicInstanceDrawList } from '../src/music-instance-draw-list.ts';
 import { MusicInstanceTransforms } from '../src/music-instance-transforms.ts';
 import { renderWithTransmissionReuse } from '../src/music-transmission-reuse.ts';
+import { MusicShelfBatches } from '../src/music-shelf-batches.ts';
+
+test('mixed ARRAY keeps instance order, row tint and ownership across both glass passes and exceptions',()=>{
+  const list=new MusicInstanceDrawList(), batches=new MusicShelfBatches(), rows=new MusicArrayAppearance(new T.Color());
+  const wall=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshPhysicalMaterial(),60);
+  wall.frustumCulled=false;wall.geometry.userData.caseOwned=true;wall.geometry.clearGroups();
+  rows.prepare(wall);const keys=Array.from({length:54},(_,i)=>i+2);
+  for(const [front,tail] of [[10,12],[0,12],[10,0],[0,0]]){
+    for(const [j,i] of keys.entries()){
+      rows.write(wall,i,j < front || j >= keys.length - tail ? .5 : 1,i%5/5);
+      wall.setMatrixAt(i,new T.Matrix4().makeTranslation(i,0,0));
+    }
+    rows.finish(wall);
+    list.render([wall],keys,()=>{
+      const count=wall.count, matrix=wall.instanceMatrix,colors=wall.instanceColor;
+      const enabled=batches.prepare(wall,1+63/64);assert.equal(enabled,!!(front||tail));
+      if(!enabled)return;
+      for(let pass=0;pass<2;pass++){
+        const ids=[];
+        batches.render(wall,solid=>{for(let j=0;j<wall.count;j++){
+          const id=wall.instanceMatrix.array[j*16+12];ids.push(id);
+          assert.equal(solid,wall.instanceColor.getX(j)===2);
+          assert.equal(wall.instanceColor.getY(j),Math.fround(1+id%5/5));
+        }});
+        assert.deepEqual(ids,keys);
+      }
+      assert.throws(()=>batches.render(wall,()=>{throw Error('aborted')}),/aborted/);
+      assert.equal(wall.instanceMatrix,matrix);assert.equal(wall.instanceColor,colors);assert.equal(wall.count,count);
+    });
+  }
+  assert.equal(batches.prepare(wall,1+63/64),false);list.dispose();rows.dispose();
+});
 
 test('sort only depth-writing solids and preserve logical and transparent order', () => {
   const camera = new T.PerspectiveCamera(60, 1, .1, 50);

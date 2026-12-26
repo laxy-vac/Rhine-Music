@@ -5496,9 +5496,9 @@ function frame(ms: number) {
     if (!viewer?.isOpen && (!entryShot || (futureEntry?.mode !== "setup" && entryShot.time >= 21.9)) &&
       !(entryWasActive && !futureEntry?.active)) frameRendered = scene.updateForDisplay(ms / 1000, entryShot, undefined, renderQuality.maxFps);
     if (navigation) {
-      // Submit the new shelf pose before shaping a potentially long title.
+      // Start either 3D layout before shaping a potentially long title.
       // flush starts queued work; it never waits for the frame's fence.
-      if (frameRendered && scene.musicDisplayLayout.effective === "shelf") scene.renderer.getContext().flush();
+      if (frameRendered && !scene.musicDisplayLayout.grid) scene.renderer.getContext().flush();
       commitArchiveLabels(navigation);
     }
     if (pendingLayout && frameRendered && !viewer?.isOpen && scene.layoutHandoffReady) applyMusicView({ layout: pendingLayout });

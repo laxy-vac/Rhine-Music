@@ -1,5 +1,5 @@
 import type { ArchiveCell, ArchiveNavigation } from "./archive-loop";
-import { nearestOccurrence, wrap } from "./archive-loop";
+import { nearestOccurrence, visibleCell, wrap } from "./archive-loop";
 import { getMusicEntryByKey, getMusicFocusedEntry, type MusicDisplayEntry } from "./music-catalog";
 import { getMusicEntryLocation, getMusicCatalogShelves } from "./music-catalog-shelves";
 import { MUSIC_ARRAY_VIEW, MUSIC_SHELF_VIEW } from "./music-display-layout";
@@ -31,6 +31,26 @@ export function musicArrayCell(cell: ArchiveCell): ArchiveCell {
   const entry = musicArrayEntry(cell);
   return { lane: cell.lane, row: cell.row,
     ...(entry ? { foobarEntryKey: entry.key, foobarTrackId: entry.trackId } : {}) };
+}
+
+/** Only for an already bound, unchanged MATRIX catalog and pool shape. The
+ * physical window wraps each axis independently, even when the entry periods
+ * differ by category. Visit the union in the original pool order, once. */
+export function rebindMusicMatrix(cells: readonly ArchiveCell[], center: ArchiveCell, rows: number,
+  bind: (index: number, cell: ArchiveCell) => void) {
+  if (!cells.length || !Number.isInteger(rows) || rows <= 0 || cells.length % rows !== 0) return;
+  const changed: number[] = [];
+  for (let row = 0; row < rows; row++) {
+    if (cells[row].row !== visibleCell(row, center, rows).row) changed.push(row);
+  }
+  for (let base = 0; base < cells.length; base += rows) {
+    const wrapped = cells[base].lane !== visibleCell(base, center, rows).lane;
+    const count = wrapped ? rows : changed.length;
+    for (let i = 0; i < count; i++) {
+      const index = base + (wrapped ? i : changed[i]);
+      bind(index, musicArrayCell(visibleCell(index, center, rows)));
+    }
+  }
 }
 
 /** Keep the physical lane and nearest integer row while resolving its repeated entry. */

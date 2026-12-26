@@ -43,7 +43,7 @@ export function setupMusicTextMotion(root: HTMLElement) {
     if (wrap) reel.className = "music-inline-reel";
     if (framed) reel.className = "selection-format-reel";
     reel.classList.add(numeric ? "music-rolling-number" : "music-rolling-text");
-    const controller = createArchiveReels(reel, numeric);
+    const controller = createArchiveReels(reel, numeric, kind === "wrap" ? 256 : undefined);
     const plain = document.createElement("span");
     plain.className = "music-inline-plain";
     plain.style.cssText = "display:none;white-space:normal;overflow-wrap:anywhere";
@@ -145,12 +145,13 @@ export function setupMusicTextMotion(root: HTMLElement) {
         }
         animate = !detached && enabled && text !== undefined && text !== next;
         if (framed) {
-          restoreWidth();
           // Hold the old frame and marker until its outgoing columns settle.
           if (animate && heldWidth && next && !reduced.matches && !document.hidden) {
-            element.style.minWidth = `${heldWidth}px`;
+            clearTimeout(release);
+            const width = `${heldWidth}px`;
+            if (element.style.minWidth !== width) element.style.minWidth = width;
             release = window.setTimeout(restoreWidth, REEL_DURATION + 40);
-          }
+          } else restoreWidth();
         }
         text = next;
         items = names;

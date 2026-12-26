@@ -157,6 +157,62 @@ test('reuse respects origin, same-width font changes, loading, explicit refresh 
   reel.clear();
 });
 
+test('a cached number retains proportional decimal-place geometry, never a digit template', t => {
+  const { Element, doc, log, cleanup } = harness(t);
+  const host = new Element(), reel = createArchiveReels(host, true);
+  cleanup.push(() => reel.clear());
+  function show(text, shift, width = 20) {
+    doc.shift = shift;
+    reel.value.textContent = text;
+    reel.read(text, { left: doc.left, width, height: 24 }, 1)(false);
+    const [units, tens] = host.children[1].children;
+    assert.equal(tens.firstChild.textContent + units.firstChild.textContent, text);
+    assert.equal(tens.style.width, `${10 + shift}px`);
+    assert.equal(units.style.transform, `translateX(${10 + shift}px)`);
+  }
+  show('18', -3); show('81', 3);
+  doc.left = 127.5;
+  show('18', -3);
+  assert.equal(log.reads, 4);
+  host.weight = 700; show('18', -2);
+  show('18', -1, 21);
+  doc.fonts.status = 'loading'; show('18', 1, 21);
+  doc.fonts.status = 'loaded'; reel.invalidate(); show('18', 2, 21);
+  assert.equal(log.reads, 12);
+});
+
+test('retarget storage cannot change an earlier sample or alias a running spring', t => {
+  const { Element, tick } = harness(t);
+  const track = new TitleTrack(new Element(), 'transform', ([x, y]) => `translate(${x}px, ${y}px)`);
+  track.set([12, 9]); track.move([8, 81]); tick(20);
+  const first = track.sample(), copy = structuredClone(first);
+  const borrowed = track.retargetSample();
+  borrowed.value[0] -= 8;
+  const target = [20, 0], origin = [copy.value[0] - 8, copy.value[1]];
+  // Keep the old analytic evaluation order, including target + (from - target)
+  // at local zero, where cancellation can round away a few low bits.
+  const expected = ms => {
+    const t = ms / 460, decay = Math.exp(-10 * t), value = [], velocity = [];
+    target.forEach((end, i) => {
+      const delta = origin[i] - end, limit = Math.max(Math.abs(delta), 1) * 12 / .46;
+      const advance = Math.max(-limit, Math.min(limit, copy.velocity[i])) * .46 + 10 * delta;
+      value.push(end + (delta + advance * t) * decay);
+      velocity.push((advance - 10 * (delta + advance * t)) * decay / .46);
+    });
+    return { value, velocity };
+  };
+  track.move(target, borrowed);
+  const next = track.sample();
+  assert.deepEqual(next, expected(0));
+  assert.deepEqual(track.retargetSample(), next);
+  tick(8);
+  assert.notDeepEqual(track.retargetSample(), next);
+  assert.deepEqual(track.retargetSample(), expected(8));
+  assert.deepEqual(first, copy);
+  track.finish();
+  assert.deepEqual(track.sample(), { value: [20, 0], velocity: [0, 0] });
+});
+
 test('reused title faces restore line height after font changes and shrink to the final glyph', t => {
   const { Element, tick, cleanup } = harness(t);
   const ink = new Element(), title = createTitleReels(ink, new Element());
@@ -263,6 +319,96 @@ test('revisiting a shelf reuses exact layouts but a new width or font still reme
   tick(460);
   const ink = nodes.get('#selection-title').children[1];
   assert.equal(ink.children.map(slot => slot.firstChild.firstChild.textContent).join(''), label(0));
+});
+
+test('cold title probes keep the original first fit, including non-monotone wraps and the exact minimum', t => {
+  const { Element, doc } = harness(t);
+  class Observer { observe() {} disconnect() {} }
+  const raf = new Set();
+  const globals = { ResizeObserver: Observer, MutationObserver: Observer, innerWidth: 2560, innerHeight: 1440,
+    requestAnimationFrame(fn) { raf.add(fn); return fn; }, cancelAnimationFrame(fn) { raf.delete(fn); } };
+  for (const [key, value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    globalThis[key] = value;
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  doc.fonts = Object.assign(new EventTarget(), { status: 'loaded', ready: new Promise(() => {}) });
+  let base, acceptable, failRoot, order, batches, staged;
+  const sizeOf = node => parseFloat(node.parent?.style.fontSize) || base;
+  class Span extends Element {
+    constructor() {
+      super();
+      this.style = new Proxy(this.style, { set: (o, k, value) => {
+        if (k === 'fontSize' && this.className === 'music-title-candidate') staged++;
+        o[k] = value; return true;
+      } });
+    }
+    getBoundingClientRect() {
+      const rect = { width: 20, left: 0, top: 0 };
+      if (this.className === 'music-title-candidate') {
+        if (staged) batches.push(staged);
+        staged = 0;
+        const size = parseFloat(this.style.fontSize);
+        order.push(size);
+        rect.height = base * 3.4 + (failRoot && !acceptable.has(size) ? 1.125 : 1);
+      } else {
+        const size = sizeOf(this);
+        rect.height = size * 2 + (!failRoot && !acceptable.has(size) ? 1.125 : 1);
+      }
+      return rect;
+    }
+    getContext() { return { measureText: () => ({ width: 10 }) }; }
+  }
+  doc.createElement = () => new Span();
+  doc.createRange = () => ({
+    setStart(node, i) { this.node = node; this.i = i; }, setEnd() {},
+    getBoundingClientRect() { return { top: Math.floor(this.i / 2) * sizeOf(this.node), left: this.i % 2 * 10, width: 10 }; },
+  });
+  globalThis.getComputedStyle = node => ({ fontSize: `${sizeOf(node)}px`, lineHeight: `${sizeOf(node)}px`,
+    fontStyle: 'normal', fontWeight: '700', fontFamily: 'Test', letterSpacing: '0px', marginTop: '3px' });
+  const grid = (high, low, n) => Array.from({ length: n }, (_, k) => high - ((high - low) * (k + 1)) / n);
+  const run = (coarseHit, fineHit, initial = 43.75, mobile = false) => {
+    base = initial; globalThis.innerWidth = mobile ? 700 : 2560;
+    order = []; batches = []; staged = 0; failRoot = fineHit % 2 === 0;
+    const coarse = grid(base, Math.min(base, mobile ? 18 : 20), 8);
+    const overflow = coarseHit > 8;
+    const fine = coarseHit && !overflow ? grid(coarse[coarseHit - 2] ?? base, coarse[coarseHit - 1], 16) : [];
+    // Isolated successes with failures in between: a binary search can miss the first.
+    acceptable = new Set(overflow ? [] : !coarseHit ? [base] :
+      [coarse[coarseHit - 1], coarse[coarseHit + 1], fine[fineHit - 1], fine[fineHit + 1]].filter(Number.isFinite));
+    const expected = overflow ? coarse.at(-1) : !coarseHit ? base : fine.find(size => acceptable.has(size));
+    const name = overflow ? '海风与星光' : '海风与星 (AB)';
+    const root = new Span(), nodes = {};
+    root.dataset = { design: 'rhine', albumPanel: 'true' };
+    root.querySelector = key => nodes[key] ??= new Span();
+    const layout = setupMusicTitleLayout(root);
+    try {
+      layout.update(name, false); layout.flushPending();
+      const title = nodes['#selection-title'], [spacer, ink] = title.children;
+      assert.equal(title['aria-label'], name);
+      assert.equal(title.style['--album-title-size'], `${expected}px`);
+      assert.equal(spacer.style.height, `${(overflow ? 2 : 3) * expected + (overflow ? 0 : 3)}px`);
+      assert.equal(ink.children.map(slot => slot.firstChild.firstChild.textContent).join(''), overflow ? '海风与…' : '海风与星AB');
+      assert.equal(ink.children[2].style.transform, `translate(0px, ${expected}px)`);
+      if (!overflow) assert.equal(ink.children[4].style.transform, `translate(0px, ${expected * 2 + 3}px)`);
+      assert.equal(raf.size, 0);
+      const checked = base === coarse[7] ? [base] : [base, ...coarse.slice(0, coarseHit),
+        ...fine.slice(0, Math.min(fineHit, 15))];
+      assert.deepEqual(order, checked);
+      assert.ok(batches.length <= 9 && Math.max(...batches) <= 4);
+      assert.ok(nodes['.album-callout'].firstChild.children.length <= 7);
+      return batches.reduce((sum, n) => sum + n, 0);
+    } finally { layout.destroy(); }
+  };
+  const costs = [];
+  for (let i = 1; i <= 8; i++) for (let j = 1; j <= 16; j++) costs.push(run(i, j));
+  t.diagnostic(JSON.stringify({ first: costs[0], mean: costs.reduce((x, y) => x + y) / costs.length, max: Math.max(...costs) }));
+  assert.equal(costs[0], 7);
+  assert.equal(Math.max(...costs), 24);
+  assert.equal(run(0, 0), 1);
+  run(8, 16, 44, true);
+  assert.equal(run(9, 0), 9);
+  assert.equal(run(9, 0, 18, true), 1);
 });
 
 test('proportional title advances and interrupted horizontal reversals use the same spring path', t => {

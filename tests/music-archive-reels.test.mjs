@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setupMusicTextMotion } from '../src/music-text-motion.ts';
 import { setupMusicTitleLayout } from '../src/music-title.ts';
+import { TitleTrack } from '../src/music-title-reels.ts';
 
 // Drive the production controllers with deterministic boxes and interruptible
 // WAAPI clocks. A barrier counts a geometry read after a write, not elapsed
@@ -12,7 +13,7 @@ function fixture(t) {
   function write() { log.dirty = true; log.writes++; }
   function read() { log.reads++; if (log.dirty) log.barriers++; log.dirty = false; }
   const styles = {
-    setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; },
+    setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; if (k === 'min-width') delete this.minWidth; },
     getPropertyValue(k) { return this[k] ?? ''; }, getPropertyPriority() { return ''; },
   };
   const tracked = () => new Proxy({}, { set(obj, k, v) { write(); obj[k] = v; return true; } });
@@ -211,6 +212,66 @@ test('mixed graphemes, line wrapping, font invalidation, hidden hosts and empty-
   doc.hidden = true; media.matches = false;
   update({ ...patch, number: 11 });
   assert.equal(animations.size, 0);
+});
+
+test('8/20 ms shelf revisits reuse measured runs and transient samples, not a prediction of the next width', async t => {
+  const { doc, update, animations, frames, node, labels, titles, title, log } = fixture(t);
+  let ranges = 0, boxes = 0, samples = 0, holds = 0;
+  const create = doc.createRange, sample = TitleTrack.prototype.sample;
+  const outputs = new Set(), velocity = new Set();
+  doc.createRange = () => {
+    ranges++;
+    const range = create(), read = range.getBoundingClientRect;
+    range.getBoundingClientRect = () => { boxes++; return read.call(range); };
+    return range;
+  };
+  t.mock.method(TitleTrack.prototype, 'sample', function (...args) {
+    const out = sample.apply(this, args);
+    outputs.add(out); velocity.add(out.velocity); samples++;
+    return out;
+  });
+  const format = node('selection-format'), getStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = el => el === format ? { ...getStyle(el), width: '120px' } : getStyle(el);
+  format.style = new Proxy(format.style, { set(style, key, value) {
+    if (key === 'minWidth') holds++;
+    style[key] = value;
+    return true;
+  } });
+  const laps = [];
+  for (const [ms, dir] of [[8, 1], [8, -1], [20, 1]]) {
+    const before = boxes;
+    for (let i = 0; i < 128; ++i) {
+      const n = dir > 0 ? i : 127 - i;
+      doc.timeline.currentTime += ms;
+      for (const a of [...animations]) {
+        a.currentTime += ms;
+        if (a.currentTime >= 460) a.onfinish?.();
+      }
+      const ticking = [...frames];
+      update({ number: n + 1, total: 128, code: 301 + n, genreIndex: 1 + Math.floor(n / 20), genresTotal: 7,
+        format: n % 2 ? 'DSD' : 'FLAC', artist: n % 2 ? '林海' : 'Sea Ensemble',
+        meta: `${1990 + n % 30}  /  ${3 + n % 14} 首曲目  /  ${n}:05` }, `巡行 / ${n}`, dir, true);
+      for (const run of ticking) if (frames.delete(run)) run(doc.timeline.currentTime);
+      await Promise.resolve();
+      assert.equal(node('selection-code-number').firstChild.textContent, String(301 + n));
+      assert.equal(node('selection-number').firstChild.textContent, String(n + 1).padStart(2, '0'));
+      assert.equal(title['aria-label'], `巡行 / ${n}`);
+    }
+    laps.push(boxes - before);
+  }
+  t.diagnostic(JSON.stringify({ ranges, laps, samples, buffers: outputs.size, velocities: velocity.size,
+    holds, barriers: log.barriers }));
+  assert.ok(ranges > 0 && ranges <= 11);
+  assert.ok(laps[0] > 4000);
+  assert.deepEqual(laps.slice(1), [0, 0]);
+  assert.ok(samples > 9000 && outputs.size < 300 && velocity.size === outputs.size);
+  assert.equal(holds, 1);
+  assert.equal(format.style.minWidth, '120px');
+  labels.finish(); titles.finish();
+  assert.equal(animations.size + frames.size, 0);
+  assert.equal(format.style.minWidth, undefined);
+  assert.equal(node('selection-number').children[1].children.map(c => c.textContent).reverse().join(''), '128');
+  assert.equal(format.firstChild.children[1].textContent, 'DSD');
 });
 
 test('lane wraps follow navigation rather than magnitude and stale completions cannot replace the new target', t => {

@@ -121,3 +121,21 @@ test('coalesced navigation keeps integer cycles and the row reached through inte
   const target = catalog.getMusicEntryByKey(last.foobarEntryKey);
   assert.deepEqual(musicArraySelectionCell(target.recordIndex, initial, {cell:last}), last);
 });
+
+test('lateral artwork lookahead follows remembered rows without moving the cursor or crossing finite ends', () => {
+  const albums = Array.from({length:3},(_,i)=>({...album(`lane${i}`),genreId:`g${i}`}));
+  setMusicAlbums(albums);
+  for (const layout of ['array','shelf']) {
+    app.configureView({layout,show:'tracks',group:'genre',sort:'az'},'');
+    const lanes=shelves.getMusicCatalogShelves();assert.ok(lanes.length>=3);
+    const first=lanes[0].entryKeys[3], second=lanes[1].entryKeys[6];
+    const source=catalog.focusMusicEntry(first);
+    shelves.getMusicEntryLocation(second);
+    assert.equal(shelves.peekMusicLaneKey(0,1),second);
+    assert.equal(shelves.peekMusicLaneKey(0,-1),layout==='array'?lanes.at(-1).entryKeys[0]:undefined);
+    assert.equal(shelves.peekMusicLaneKey(lanes.length,1),layout==='array'?second:undefined);
+    assert.equal(catalog.getMusicFocusedEntry(source.recordIndex).key,first);
+    assert.equal(shelves.navigateMusicEntry(source.recordIndex,'lane',1).key,second);
+    assert.equal(shelves.peekMusicLaneKey(1,-1),first);
+  }
+});
