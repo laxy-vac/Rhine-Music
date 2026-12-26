@@ -7,7 +7,7 @@ import { windowAspectMarkup } from "./window-aspect";
 
 export function displaySettingsMarkup(
   quality: RenderQuality,
-  design: "rhine" | "archive",
+  design: "rhine" | "archive" | "lonetrail",
   layout: MusicLayout,
   windowAspect: unknown,
   structure: CaseStructure,
@@ -24,7 +24,7 @@ export function displaySettingsMarkup(
   </section>`;
 }
 
-export function motionSettingsMarkup(quality: RenderQuality, design: "rhine" | "archive", layout: MusicLayout, reduced: boolean) {
+export function motionSettingsMarkup(quality: RenderQuality, design: "rhine" | "archive" | "lonetrail", layout: MusicLayout, reduced: boolean) {
   return ui`<section id="motion-settings" class="panel-section graphics-motion-settings" aria-labelledby="graphics-motion-title">
     <h3 id="graphics-motion-title">动态效果</h3>
     <label class="settings-row"><span>减少动态效果<small>简化镜头、文字加载和页签过渡</small></span><input type="checkbox" role="switch" id="reduced-motion" ${reduced ? "checked" : ""}></label>

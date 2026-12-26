@@ -94,7 +94,8 @@ export function createDemoCaseProfiles(saved?: CaseProfiles): CaseProfiles {
   const archive = saved ? structuredClone(saved.archive) : defaultCaseSettings("archive");
   archive.structure = "punk";
 
-  return { rhine, archive };
+  const lonetrail = structuredClone(saved?.lonetrail ?? rhine);
+  return { rhine, archive, lonetrail };
 }
 
 export function demoView(): MusicViewSettings {

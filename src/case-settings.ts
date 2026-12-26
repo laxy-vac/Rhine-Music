@@ -72,7 +72,7 @@ export type CaseSettings = {
   appearances: Record<CaseStructure, CaseAppearance>;
 };
 
-export type CaseProfiles = Record<"rhine" | "archive", CaseSettings>;
+export type CaseProfiles = Record<"rhine" | "archive" | "lonetrail", CaseSettings>;
 
 /** Future can borrow Punk's case; Punk always uses its own structure. */
 export function caseStructuresForDesign(design: "rhine" | "archive"): readonly CaseStructure[] {
@@ -774,6 +774,7 @@ export function normalizeCaseProfiles(value: unknown): CaseProfiles {
   const raw = object(value);
   return {
     rhine: normalizeCaseSettings(raw.rhine, "rhine"),
+    lonetrail: normalizeCaseSettings(raw.lonetrail ?? raw.rhine, "rhine"),
     archive: normalizeCaseSettings(raw.archive, "archive"),
   };
 }

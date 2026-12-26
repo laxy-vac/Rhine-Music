@@ -263,11 +263,14 @@ async function runBenchmark(settings: BenchmarkInit): Promise<QualityDetectionRe
   nativeDpr = devicePixelRatio;
   stage.style.width = `${settings.width}px`;
   stage.style.height = `${settings.height}px`;
-  stage.dataset.design = settings.style.design;
+  // Both themes offer the same reference test. Keep the user's case, mode
+  // and resolution, but measure the full MATRIX / ARRAY rack, not a hidden
+  // Reflections tray behind the Lone Trail instrument.
+  const style = normalizeMusicStyle({ ...settings.style, design: "rhine" });
+  stage.dataset.design = style.design;
   stage.dataset.page = "music";
   stage.dataset.layout = "desktop";
-  const style = normalizeMusicStyle(settings.style);
-  const caseSettings = normalizeCaseSettings(settings.caseSettings, style.design);
+  const caseSettings = normalizeCaseSettings(settings.caseSettings, style.caseStyle);
   const { albums, genres } = makeSyntheticLibrary();
   setMusicAlbums(albums, genres, "genre");
   configureMusicCatalog({ layout: "array", show: "albums", group: "genre", sort: "artist" }, "");

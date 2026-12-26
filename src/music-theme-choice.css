@@ -15,7 +15,16 @@
 }
 
 .music-style-page .design-family-grid { flex-wrap: wrap; row-gap: 4px; }
-.music-style-page .theme-reserved { color: var(--panel-secondary); font-size: 11px; }
+html[data-theme="access"] .music-style-page .design-family-grid .design-family-card {
+  padding: 8px 13px;
+  border: 1px solid var(--optical-line);
+  border-radius: var(--control-radius);
+  color: var(--panel-ink);
+  font-size: 14px;
+}
+html[data-theme="access"] .music-style-page .design-family-card[aria-pressed="false"]:hover {
+  background: var(--glass-hover);
+}
 html .music-app[data-design="rhine"] #music-theme-page .design-family-grid button[data-style-design][aria-pressed="true"] {
   background: var(--carrier-bg);
   border-color: var(--carrier-edge);

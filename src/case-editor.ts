@@ -772,7 +772,8 @@ export function setupCaseEditor(
     const night = options.getTheme() === "night";
     root.dataset.theme = night ? "night" : "day";
     if (scene) {
-      scene.background = new THREE.Color(night ? "#07111f" : "#eae5e1");
+      const trail = root.ownerDocument.documentElement.dataset.theme === "lonetrail";
+      scene.background = new THREE.Color(trail ? (night ? "#171516" : "#E6E2CC") : (night ? "#07111f" : "#eae5e1"));
     }
     studio?.setTheme(night ? "night" : "day");
     setCover();

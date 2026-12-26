@@ -3,6 +3,38 @@ import { MUSIC_MODEL } from "./music-model.ts";
 import type { CaseLayout } from "./case-layout";
 import { ThemeTransition } from "./theme-transition.ts";
 
+/** Only MusicDiffuseDirect can make this guarantee: the shadowed colour is
+ * multiplied by saturate(N·L), never added to a separate specular lobe. */
+function skipUnlitPcf(shader: THREE.WebGLProgramParametersWithUniforms) {
+  const physical = THREE.ShaderLib.physical;
+  if (THREE.REVISION !== "183" || shader.shaderID !== "physical" || shader.shaderType !== "MeshPhysicalMaterial" ||
+      shader.precision !== "highp" || shader.isRawShaderMaterial || shader.vertexShader !== physical.vertexShader ||
+      !shader.shadowMapEnabled || shader.shadowMapType !== THREE.PCFShadowMap || shader.numDirLightShadows !== 1 ||
+      shader.numSpotLightShadows !== 0 || shader.numPointLightShadows !== 0 ||
+      shader.defines?.STANDARD !== "" || shader.defines.PHYSICAL !== "" || Object.keys(shader.defines).length !== 2 ||
+      shader.fragmentShader !== physical.fragmentShader || !shader.fragmentShader.includes("#include <lights_physical_pars_fragment>") ||
+      !shader.fragmentShader.includes("#include <shadowmap_pars_fragment>")) return;
+
+  const lights = THREE.ShaderChunk.lights_fragment_begin;
+  const receiver = "directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ],";
+  if (!lights.includes(receiver)) return;
+  // A normal-dependent branch can diverge inside a derivative quad. r183's
+  // PCF depth map has only level zero and identical linear min/mag filters.
+  // Use that level explicitly, keeping all five original rotated comparisons.
+  let shadows = THREE.ShaderChunk.shadowmap_pars_fragment;
+  for (let i = 0; i < 5; i++) {
+    const coord = `vec3( shadowCoord.xy + vogelDiskSample( ${i}, 5, phi ) * radius, shadowCoord.z )`;
+    const tap = `texture( shadowMap, ${coord} )`;
+    if (!shadows.includes(tap)) return;
+    shadows = shadows.replace(tap, `textureLod( shadowMap, ${coord}, 0.0 )`);
+  }
+  // Keep the original path for grazing fragments as well as all lit samples.
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <shadowmap_pars_fragment>", shadows)
+    .replace("#include <lights_fragment_begin>", lights.replace(receiver,
+      `if ( !( dot( geometryNormal, directLight.direction ) < -0.001 ) )\n          ${receiver}`));
+}
+
 /** The original side key, fixed to each layout's window instead of its album. */
 export class MusicSelectionLighting {
   readonly source = new THREE.SpotLight("#ffe3b2", 180 * 64 * 0.7, 0, 0.32, 0.95, 2);
@@ -153,6 +185,7 @@ export class MusicSelectionLighting {
     // Punctual sources provide the authored diffuse illumination and shadows.
     // Specular/clearcoat/sheen reflection comes from the broad studio emitters
     // already baked into PMREM, not a second, zero-size highlight on the shell.
+    skipUnlitPcf(shader);
     shader.fragmentShader = shader.fragmentShader.replace("#include <lights_physical_pars_fragment>", `
       #include <lights_physical_pars_fragment>
       void MusicDiffuseDirect(const in IncidentLight directLight, const in vec3 geometryPosition,

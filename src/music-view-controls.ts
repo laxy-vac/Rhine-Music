@@ -1,4 +1,5 @@
-import { trUi } from "./i18n";
+import { trUi, uiLanguage } from "./i18n";
+import { trailViews } from "./trail-layout";
 import { escapeHtml } from "./html";
 import { availableMusicSorts, musicGridPageSizes, type MusicViewSettings } from "./music-view-settings";
 import {
@@ -29,10 +30,14 @@ function browseButtonsMarkup(
 export function musicBrowseControlsMarkup(view: MusicViewSettings): string {
   const availableSorts = new Set(availableMusicSorts(view.group));
   const { fields, choices } = musicInterfaceLabels.browse;
+  const trail = `<label class="trail-selector"><select data-trail-layout aria-label="${uiLanguage() === "en" ? "Lone Trail layout" : "孤星曲库布局"}">
+    ${[...trailViews, "grid"].map(value => `<option value="${value}">${value.toUpperCase()}</option>`).join("")}
+  </select></label>`;
   const group = (field: BrowseField, index: string) => `
     <div class="music-browse-tools__group" data-field="${field}" role="group" aria-label="${escapeHtml(trUi(fields[field].ariaKey))}">
       <small aria-hidden="true"><i></i><span>${escapeHtml(index)}</span><b>${escapeHtml(fields[field].tag)}</b></small>
       <div class="music-browse-tools__options">${browseButtonsMarkup(field, view[field], choices[field], availableSorts)}</div>
+      ${field === "layout" ? trail : ""}
     </div>`;
   const pageSize = fields.perPage;
   const perPage = `

@@ -295,7 +295,7 @@ export function setupTerminalLighting(stage: HTMLElement): {
     lightPaths = new WeakSet();
     if (root.getAttribute("data-terminal-lighting") !== mode)
       root.setAttribute("data-terminal-lighting", mode);
-    if (mode === "off" || root.dataset.design !== "rhine") {
+    if (mode === "off" || root.dataset.design !== "rhine" || root.dataset.family === "lonetrail") {
       clearReceivers();
       return;
     }
@@ -430,6 +430,7 @@ export function setupTerminalLighting(stage: HTMLElement): {
     attributes: true,
     attributeOldValue: true,
     attributeFilter: [
+      "data-family",
       "aria-pressed",
       "aria-expanded",
       "aria-current",

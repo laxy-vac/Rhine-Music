@@ -83,6 +83,19 @@ test('entering a large group resolves only the actual requested ruler marks', ()
   assert.equal(shelves.getMusicRulerItems().length, 0);
 });
 
+test('a logical register can wrap and change groups without replacing a finite rack preference', () => {
+  app.configureView({layout:'shelf', show:'tracks', group:'genre', sort:'az'}, '');
+  setMusicAlbums([album('one'), {...album('two'),genreId:'h'}]);
+  const [records, other] = shelves.getMusicCatalogShelves('array');
+  const entry = catalog.focusMusicEntry(records.entryKeys.at(-1));
+  assert.equal(shelves.navigateMusicEntry(entry.recordIndex,'row',1),undefined);
+  assert.equal(shelves.navigateMusicEntry(entry.recordIndex,'row',1,'array').key,records.entryKeys[0]);
+  assert.equal(shelves.navigateMusicEntry(entry.recordIndex,'lane',1,'array').key,other.entryKeys[0]);
+  assert.equal(shelves.getMusicRecordLocation(entry.recordIndex).slot,4);
+  assert.equal(app.view.layout,'shelf');
+  assert.equal(app.spatialLayout,'shelf');
+});
+
 test('the finite ARRAY ruler stops at both ends while MATRIX retains the physical occurrence', () => {
   for (const count of [1, 7, 12, 13, 20, 45, 50000]) {
     for (const row of [0, Math.floor(count / 2), count - 1]) {

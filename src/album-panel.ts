@@ -512,9 +512,9 @@ export function setupAlbumPanel(root: HTMLElement, reduced: () => boolean) {
     },
     setVisible(visible: boolean, inert = false) {
       if (!active) return;
-      panel.hidden = !visible;
-      readingVeil.hidden = !visible;
-      panel.inert = inert;
+      if (panel.hidden !== !visible) panel.hidden = !visible;
+      if (readingVeil.hidden !== !visible) readingVeil.hidden = !visible;
+      if (panel.inert !== inert) panel.inert = inert;
     },
     setOpen(open: boolean) {
       if (!active || wanted === open) return;

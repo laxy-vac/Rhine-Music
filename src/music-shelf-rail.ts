@@ -2,6 +2,20 @@ import * as THREE from "three";
 
 export const MUSIC_SHELF_TRAY_THICKNESS = .018;
 
+/** Pack once, in original triangle order within each finish. The vertices stay
+ * separate: a fold can share a location but have different UVs and normals. */
+function batchShelfFinishes(geometry: THREE.BufferGeometry) {
+  const index = geometry.getIndex();
+  const byFinish: number[][] = [[], []];
+  for (const group of geometry.groups)
+    for (let offset = group.start; offset < group.start + group.count; offset++)
+      byFinish[group.materialIndex!].push(index ? index.getX(offset) : offset);
+  geometry.setIndex([...byFinish[0], ...byFinish[1]]);
+  geometry.clearGroups();
+  geometry.addGroup(0, byFinish[0].length, 0);
+  geometry.addGroup(byFinish[0].length, byFinish[1].length, 1);
+}
+
 /** Closed folded rail, in world units relative to the tray's resting plane. */
 export function createMusicShelfRailGeometry(highBackstop = false) {
   // Each third value assigns the face from this point to the next:
@@ -33,8 +47,9 @@ export function createMusicShelfRailGeometry(highBackstop = false) {
       [a, -.5, 0, 0], [b, -.5, length, 0], [b, .5, length, 16],
       [a, -.5, 0, 0], [b, .5, length, 16], [a, .5, 0, 16],
     ] as const) addVertex(point[0], point[1], z, u, v);
-    // Silver folds join the grey body and the dark channel floor directly.
-    geometry.addGroup(start, 6, a[2]);
+    // The low sill is stamped from a single sheet. Keep its bend normals
+    // below, but only the high backstop needs distinct material groups.
+    if (highBackstop) geometry.addGroup(start, 6, a[2]);
   }
   const contour = section.map(([x, y]) => new THREE.Vector2(x, y));
   const triangles = THREE.ShapeUtils.triangulateShape(contour, []);
@@ -47,7 +62,7 @@ export function createMusicShelfRailGeometry(highBackstop = false) {
         addVertex(x, y, z, x, y);
       }
     }
-    geometry.addGroup(start, positions.length / 3 - start, 0);
+    if (highBackstop) geometry.addGroup(start, positions.length / 3 - start, 0);
   }
   geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
@@ -71,6 +86,7 @@ export function createMusicShelfRailGeometry(highBackstop = false) {
     for (const [corner, normal] of [a, b, b, a, b, a].entries())
       normals.setXYZ(edge * 6 + corner, normal.x, normal.y, normal.z);
   }
+  if (highBackstop) batchShelfFinishes(geometry);
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return geometry;
@@ -97,16 +113,7 @@ export function createMusicShelfBedGeometry(size: THREE.Vector3, grayWidth: numb
       geometry.addGroup(group.start + 12, 6, 1);
     } else geometry.addGroup(group.start, group.count, 0);
   }
-  // Batch the two finishes into two draws instead of one draw per box face.
-  const index = geometry.getIndex()!;
-  const byFinish: number[][] = [[], []];
-  for (const group of geometry.groups)
-    for (let offset = group.start; offset < group.start + group.count; offset++)
-      byFinish[group.materialIndex!].push(index.getX(offset));
-  geometry.setIndex([...byFinish[0], ...byFinish[1]]);
-  geometry.clearGroups();
-  geometry.addGroup(0, byFinish[0].length, 0);
-  geometry.addGroup(byFinish[0].length, byFinish[1].length, 1);
+  batchShelfFinishes(geometry);
   geometry.scale(1 / size.x, 1 / size.y, 1 / size.z);
   geometry.computeBoundingBox(); geometry.computeBoundingSphere();
   return geometry;

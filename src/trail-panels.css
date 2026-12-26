@@ -1,0 +1,953 @@
+/* The archive sheet, its equipment index and the workbench belong to the
+   existing album, settings and catalogue controllers. Selection comes from
+   their attributes, never from a second cursor or a CSS-generated number. */
+html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) #stage.music-app[data-design="rhine"] {
+  --lt-ascent: url("./assets/style/trail-panels/ascent.svg");
+  --lt-seam: 1px solid var(--lt-line);
+  --lt-sheet-rule: 2px solid var(--lt-strong);
+  --lt-notch: polygon(0 100%, 50% 0, 100% 100%);
+
+  /* Suppress only the optical skins, not the field that owns scrolling. */
+  & > .album-panel-veil { background: none; }
+  & :where(.album-panel, .album-queue-popover, #music-theme-page, #music-settings .settings-page-layout,
+           #music-panel-root .music-panel, .metadata-editor-dialog) {
+    color: var(--lt-ink);
+    background: var(--lt-raised);
+    border: var(--lt-seam);
+    border-radius: var(--lt-radius);
+    box-shadow: none;
+    backdrop-filter: none;
+    &::before, &::after { content: none; }
+  }
+  & :is(#music-settings, #music-theme-page, #music-panel-root, .metadata-editor-dialog) {
+    & .optic-rail[data-carrier]::before { content: none; }
+    & :is(input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"], .editable-range-number),
+          textarea, select:not(.settings-select-native), button.settings-select-trigger) {
+      color: var(--lt-ink);
+      background: var(--lt-surface);
+      border: var(--lt-seam);
+      border-bottom-color: var(--lt-strong);
+      border-radius: var(--lt-radius);
+      box-shadow: none;
+      &:disabled { color: var(--lt-sub); border-style: dashed; cursor: not-allowed; }
+      &[aria-invalid="true"] { border-color: var(--lt-danger); }
+      &:is(:focus-visible, [aria-expanded="true"]) { border-color: var(--lt-mark); }
+    }
+    & :is(input, textarea)::placeholder { color: var(--lt-muted); opacity: 1; }
+    & .settings-select-trigger::after { color: var(--lt-strong); }
+    & .settings-select-menu {
+      border: 1px solid var(--lt-strong);
+      border-radius: var(--lt-radius);
+      background: var(--lt-surface);
+      color: var(--lt-ink);
+      backdrop-filter: none;
+      box-shadow: none;
+      & .settings-select-option {
+        border-radius: 0;
+        font-size: 13px;
+        transition: none;
+        &[aria-selected="true"] {
+          color: var(--lt-ink);
+          background: var(--lt-well);
+          box-shadow: inset 3px 0 var(--lt-mark);
+          &::after { color: var(--lt-accent); }
+        }
+        &.is-active { outline: 2px solid var(--lt-focus); outline-offset: -2px; }
+        &[aria-disabled="true"] { color: var(--lt-muted); opacity: 1; border-bottom: 1px dashed var(--lt-line); }
+      }
+    }
+    & :is(.settings-select-menu, #panel-body)::-webkit-scrollbar-thumb {
+      border: 1px solid var(--lt-surface);
+      border-radius: 0;
+      background: var(--lt-sub);
+    }
+    & :is(button, summary, input, textarea, select, a):focus-visible {
+      outline: 2px solid var(--lt-focus);
+      outline-offset: 2px;
+    }
+    & :is(.genre-rule-toggle, .library-path-row, .metadata-editor-track-row,
+           .catalog-browser__shelf, .album-result):focus-visible { outline-offset: -3px; }
+    & :is(.primary-button, .metadata-editor-primary):enabled {
+      color: var(--lt-on-accent);
+      background: var(--lt-mark);
+      border-color: var(--lt-mark);
+      border-radius: var(--lt-radius);
+      box-shadow: none;
+    }
+    & :is(.text-button, .ghost-button):enabled { color: var(--lt-accent); }
+    & :is(.metadata-editor-error, .is-error, .genre-rules-warning, #genre-error) { color: var(--lt-danger); }
+  }
+
+  /* Archive: ruled folio with a fixed spine, an oversize live catalogue
+     number and the format aligned to the same baseline. Keep both h1s in
+     sync: the title controller measures a separate probe inside the callout. */
+  & .album-panel {
+    /* Four insets determine this sheet's size. The playback deck can take a
+       second row, so measure the actual remaining space, not the window. */
+    container: trail-record / size;
+    padding: 0;
+    border-top: var(--lt-sheet-rule);
+    background: var(--lt-surface);
+    & .album-panel-scroll {
+      padding: clamp(12px, 4cqi, 22px);
+      border-radius: 0;
+      background: none;
+      backdrop-filter: none;
+      scrollbar-color: var(--lt-sub) transparent;
+    }
+    & .music-eyebrow {
+      color: var(--lt-sub);
+      font: 600 11px/1.45 var(--lt-mono);
+      letter-spacing: .12em;
+      overflow-wrap: anywhere;
+      & > span:first-child { color: var(--lt-accent); }
+      & #selection-genre { letter-spacing: .04em; }
+    }
+    & .selection-rule {
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 4px 12px;
+      padding: 8px 0;
+      margin-bottom: clamp(12px, 4cqi, 22px);
+      border-bottom: 2px solid var(--lt-ink);
+      font: 600 11px/1.25 var(--lt-mono);
+      letter-spacing: .1em;
+      &::before {
+        content: "";
+        flex: 1 1 0;
+        align-self: stretch;
+        order: 1;
+        mask: var(--lt-ascent) center bottom / contain no-repeat;
+        background: var(--lt-mark);
+        pointer-events: none;
+      }
+    }
+    & #selection-code { white-space: nowrap; }
+    & #selection-code-number {
+      font: 800 clamp(29px, 11cqi, 54px)/1.1 var(--lt-display);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -.025em;
+    }
+    & #selection-format {
+      order: 2;
+      align-self: baseline;
+      color: var(--lt-sub);
+      font: 600 11px/1.35 var(--lt-mono);
+      text-align: end;
+      letter-spacing: .04em;
+      overflow-wrap: anywhere;
+    }
+    & .album-callout h1 {
+      color: var(--lt-ink);
+      font-family: var(--lt-display);
+      font-weight: 750;
+      &:not(.music-title-probe) { margin-bottom: 8px; }
+    }
+    & .selection-artist { margin-bottom: 8px; color: var(--lt-accent); }
+    & .selection-meta { color: var(--lt-sub); font: 12px/1.5 var(--lt-mono); }
+    & :is(.selection-meta, .selection-artist, .selection-profile, .music-eyebrow) {
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+    & .selection-profile-heading {
+      align-items: baseline;
+      padding: 0;
+      border-block: 0;
+      border-bottom: 1px solid var(--lt-ink);
+      color: var(--lt-ink);
+      font: 600 11px/1.5 var(--lt-mono);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: .06em;
+      & > span:first-child {
+        padding: 3px 8px;
+        background: var(--lt-inverse);
+        color: var(--lt-on-inverse);
+        font-size: 11px;
+        letter-spacing: .14em;
+      }
+    }
+    & .selection-profile dl {
+      margin: 0;
+      gap: 0;
+      & > div {
+        /* The shared short-window skin uses a fixed 58px key. Stack by
+           default, including when the album column itself is narrow. */
+        display: block;
+        padding: 8px 8px 8px 0;
+        border-bottom: var(--lt-seam);
+        &:nth-child(even) { padding-inline: 12px 0; border-left: var(--lt-seam); }
+      }
+      & dt { font: 500 11px/1.35 var(--lt-mono); color: var(--lt-sub); letter-spacing: .025em; }
+      & dd { font-size: 13px; color: var(--lt-ink); font-weight: 550; overflow-wrap: anywhere; }
+    }
+    & .album-actions {
+      width: 100%;
+      flex-flow: row wrap;
+      gap: 8px;
+      margin-top: 16px;
+      & > button {
+        flex: 1 1 142px;
+        gap: 6px;
+        min-height: 42px;
+        padding: 8px 12px;
+        color: var(--lt-ink);
+        border: 1px solid var(--lt-strong);
+        border-radius: var(--lt-radius);
+        background: var(--lt-raised);
+        box-shadow: none;
+        font: 650 12px/1.35 var(--lt-mono);
+        letter-spacing: .02em;
+        &:disabled { border-style: dashed; border-color: var(--lt-muted); color: var(--lt-muted); background: none; }
+        &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: 2px; }
+      }
+      & > .browse-play-album:enabled { color: var(--lt-on-accent); background: var(--lt-mark); border-color: var(--lt-mark); }
+    }
+    & .music-tabs {
+      gap: 4px;
+      padding: 0;
+      border-bottom: 1px solid var(--lt-strong);
+      & .music-tab-indicator { display: none; }
+      & > button {
+        padding: 8px;
+        color: var(--lt-sub);
+        font-size: 13px;
+        letter-spacing: 0;
+        & > span { display: inline-block; padding: 3px; font: 600 11px/1.25 var(--lt-mono); font-variant-numeric: tabular-nums; }
+        &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: -2px; }
+        &[aria-selected="true"] {
+          color: var(--lt-ink);
+          font-weight: 650;
+          box-shadow: inset 0 -3px var(--lt-mark);
+          & > span { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+        }
+      }
+    }
+    & .disc-heading { padding-block: 10px 4px; color: var(--lt-sub); font: 600 11px/1.5 var(--lt-mono); letter-spacing: .14em; }
+    & .track-row {
+      min-height: 46px;
+      padding-block: 7px;
+      border-bottom-color: var(--lt-line);
+      border-radius: 0;
+      & .track-number, & .track-duration { font: 12px/1.6 var(--lt-mono); font-variant-numeric: tabular-nums; color: var(--lt-sub); }
+      & .track-format { gap: 5px; font-size: 10px; }
+      & .track-name > :is(strong, small) { white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
+      & .track-name > small { margin-top: 2px; color: var(--lt-sub); }
+      &:is(.is-selected, .search-track-highlight) {
+        background: var(--lt-well);
+        box-shadow: inset 0 -2px var(--lt-mark);
+        & .track-number { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+      }
+      &.playing {
+        color: var(--lt-accent);
+        & .track-duration::before { background: var(--lt-signal); }
+      }
+      &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: -3px; }
+    }
+    & .album-about {
+      & > small { color: var(--lt-sub); font: 600 11px/1.45 var(--lt-mono); letter-spacing: .1em; }
+      & h3 { font: 700 19px/1.3 var(--lt-display); }
+      & p { color: var(--lt-ink); font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; }
+      & :is(.text-button, a) { color: var(--lt-accent); text-underline-offset: 3px; }
+      & .genre-tags span { border: var(--lt-seam); border-radius: 0; background: var(--lt-raised); }
+    }
+  }
+  /* Reclaim space above the track list without changing the measured title,
+     the number of fields or the scroll owner. Intrinsic key lengths protect
+     labels such as RESOLUTION; a long value can use additional lines. */
+  &[data-mode="detail"] .album-panel {
+    --lt-profile-columns: minmax(max-content, 72px) minmax(0, 1fr);
+    & .selection-rule { padding-block: 4px; margin-bottom: 10px; }
+    & .selection-profile { margin: 10px 0 6px; }
+    & .selection-profile dl > div { padding-block: 5px; }
+  }
+  @container trail-record (min-width: 380px) {
+    & .album-panel .selection-profile dl > div {
+      display: grid;
+      grid-template-columns: var(--lt-profile-columns, minmax(0, 1fr));
+      align-items: baseline;
+      gap: 2px 8px;
+      & dt { margin: 0; }
+    }
+  }
+  @container trail-record (max-width: 336px) {
+    & .album-panel {
+      & .selection-rule { gap: 6px; }
+      & .album-actions > button { flex-basis: 122px; padding-inline: 7px; font-size: 11px; }
+      & .music-tabs > button { padding-inline: 4px; white-space: normal; }
+      & .track-row, & .track-row[data-dsd="true"] {
+        grid-template-columns: 24px minmax(0, 1fr) auto;
+        gap: 4px 8px;
+        & .track-number { grid-row: span 2; }
+        & .track-duration { grid-area: 1 / 3; }
+        & .track-format { grid-area: 2 / 2 / 3 / 4; justify-content: start; }
+      }
+    }
+  }
+  @media (max-height: 760px) {
+    & .album-panel {
+      --lt-profile-columns: minmax(max-content, 72px) minmax(0, 1fr);
+      & .album-panel-scroll { padding: 10px 12px; }
+      & #selection-code-number { font-size: 28px; }
+      & .selection-rule { padding-block: 4px; margin-bottom: 10px; }
+      & .selection-profile dl > div { padding-block: 5px; }
+      & .selection-profile dl dd { font-size: 12px; }
+      & .album-actions { margin-top: 10px; }
+    }
+  }
+  /* The catalogue sheet is independently scrollable. Keep the two primary
+     actions at its lower edge while the data passes behind the solid rail. */
+  @container trail-record (height < 565px) {
+    &[data-mode="archive"] .album-panel .album-actions {
+      position: sticky;
+      bottom: 0;
+      z-index: 2;
+      background: var(--lt-surface);
+      box-shadow: 0 12px var(--lt-surface), 0 -7px var(--lt-surface);
+    }
+    & .album-panel .album-panel-scroll { padding-block: 10px; }
+  }
+  /* A short sheet is read title → action / tracks → technical appendix.
+     Preserve one scroll owner and the original nodes (including the title
+     probe); the appendix has no focusable elements to reorder. */
+  @container trail-record (height < 425px) or ((width < 380px) and (height < 545px)) {
+    & .album-panel {
+      & .album-panel-scroll { display: flex; flex-direction: column; }
+      & .album-callout { display: contents; }
+      & #album-detail-content { flex: none; }
+      & .selection-profile { order: 1; }
+      & .album-actions { margin: 8px 0 3px; }
+    }
+  }
+  @container trail-record (height < 345px) {
+    & .album-panel {
+      & .album-panel-scroll { padding: 7px 12px; }
+      & .selection-rule { padding-block: 1px 4px; margin: 0 0 5px; }
+      & #selection-code-number { font-size: 23px; }
+      & .album-callout h1:not(.music-title-probe), & .selection-artist { margin-bottom: 3px; }
+      & .selection-profile { margin: 9px 0; }
+      & .selection-profile dl > div { padding-block: 4px; }
+      & .album-actions > button { min-height: 36px; padding-block: 6px; flex-basis: 108px; min-width: 0; }
+    }
+  }
+
+  /* STYLE: a bench with a vertical title block on wide frames. Only the
+     existing heading is used. Below the threshold the bench gets its full
+     width back, and the existing accessible off-screen heading stays put. */
+  & #music-theme-page {
+    border-top: var(--lt-sheet-rule);
+    & .music-style-page { gap: 12px; min-height: 296px; }
+    & .design-family-section {
+      column-gap: 20px;
+      align-items: center;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--lt-ink);
+    }
+    & .design-family-grid {
+      flex: 1 1 340px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      max-width: 680px;
+      gap: 8px;
+    }
+    & .design-family-card[data-style-design] {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      min-height: 52px;
+      padding: 10px 14px;
+      text-align: start;
+      color: var(--lt-sub);
+      background: var(--lt-surface);
+      border: var(--lt-seam);
+      box-shadow: none;
+      font: 650 clamp(14px, 1.45cqi, 21px)/1.3 var(--lt-display);
+      overflow-wrap: anywhere;
+      letter-spacing: -.018em;
+      &::before {
+        content: "";
+        flex: 0 0 12px;
+        height: 12px;
+        border: 1px solid var(--lt-strong);
+      }
+      &[aria-pressed="true"] {
+        color: var(--lt-ink);
+        border-color: var(--lt-strong);
+        background: var(--lt-surface);
+        box-shadow: inset 0 -3px var(--lt-mark);
+        &::before { background: var(--lt-mark); box-shadow: inset 0 0 0 2px var(--lt-surface); }
+      }
+    }
+    & .theme-mode-controls { flex: 0 1 auto; flex-wrap: wrap; gap: 12px; }
+    & .theme-follow-system { color: var(--lt-ink); font-size: 13px; }
+    & .case-editor {
+      --ce-muted: var(--lt-sub);
+      --ce-panel: var(--lt-surface);
+      --ce-radius: var(--lt-radius);
+      & :is(.case-editor__controls, .case-editor__preview-panel) {
+        border: var(--lt-seam);
+        background: var(--lt-surface);
+        box-shadow: none;
+      }
+      & .case-editor__section-heading {
+        padding-bottom: 6px;
+        border-bottom: var(--lt-seam);
+        & :is(h2, h3) { font: 700 16px/1.4 var(--lt-display); }
+      }
+      & :is(.case-editor__help, .case-editor__preview-note, .case-editor__preset-note, .case-editor__part-note) {
+        color: var(--lt-sub);
+        font-size: 12px;
+      }
+      & :is(.case-editor__structure, .case-editor__preset, .case-editor__part, [data-view]) {
+        border-radius: 0;
+        color: var(--lt-ink);
+        background: var(--lt-raised);
+        box-shadow: none;
+        padding-inline: 6px;
+        overflow-wrap: anywhere;
+        &:is([aria-pressed="true"], [aria-selected="true"]) {
+          color: var(--lt-ink);
+          background: var(--lt-well);
+          border-color: var(--lt-strong);
+          box-shadow: inset 0 -3px var(--lt-mark);
+        }
+        &:disabled { color: var(--lt-muted); opacity: 1; border-style: dashed; }
+      }
+      & .case-editor__preset i { border-radius: 0; width: 18px; height: 18px; }
+      & .case-editor__preset span { font-size: 11px; }
+      & .case-editor__preview-heading {
+        border-bottom: var(--lt-seam);
+        & strong { color: var(--lt-ink); font-size: 14px; font-weight: 650; }
+      }
+      /* Registration marks are part of the bench behind the WebGL canvas.
+         Nothing is composited over the actual preview or its cover. */
+      & .case-editor__preview-stage {
+        --registration: linear-gradient(var(--lt-sub) 0 0);
+        background:
+          var(--registration) left 16px top 16px / 16px 1px,
+          var(--registration) left 16px top 16px / 1px 16px,
+          var(--registration) right 16px top 16px / 16px 1px,
+          var(--registration) right 16px top 16px / 1px 16px,
+          var(--registration) left 16px bottom 16px / 16px 1px,
+          var(--registration) left 16px bottom 16px / 1px 16px,
+          var(--registration) right 16px bottom 16px / 16px 1px,
+          var(--registration) right 16px bottom 16px / 1px 16px,
+          var(--lt-well);
+        background-repeat: no-repeat;
+      }
+      & .case-editor__preview-error { background: var(--lt-surface); color: var(--lt-danger); border-color: var(--lt-danger); }
+      & .case-editor__preview-tools { border-top: var(--lt-seam); font-size: 12px; }
+    }
+  }
+  @container style-body (min-width: 1030px) and (min-height: 388px) {
+    & #music-theme-page > .settings-page-heading {
+      grid-area: 1 / 1;
+      justify-self: start;
+      display: flex;
+      align-items: center;
+      flex-direction: column;
+      position: static;
+      clip-path: none;
+      width: 60px;
+      height: auto;
+      padding-block: 4px;
+      & > div { writing-mode: vertical-rl; display: flex; gap: 20px; align-items: center; }
+      & small { font: 800 43px/1.1 var(--lt-display); color: var(--lt-ink); letter-spacing: -.035em; }
+      & h1 { font-size: 15px; letter-spacing: .1em; }
+      & p { display: none; }
+      &::after { content: ""; flex: 1; margin-top: 14px; width: 1px; background: var(--lt-strong); }
+    }
+    & #music-theme-page #theme-page-content { grid-area: 1 / 1; width: auto; margin-inline-start: 72px; }
+  }
+  @container style-body (max-width: 700px) {
+    & #music-theme-page {
+      & .music-style-page { min-height: 566px; }
+      & .design-family-grid, & .theme-mode-controls { flex-basis: 100%; }
+      & .design-family-card[data-style-design] { gap: 6px; min-height: 42px; padding-inline: 7px; font-size: 13px; }
+      & .case-editor__preview-heading { flex-wrap: wrap; gap: 4px; }
+    }
+  }
+
+  /* Settings is a chapter index, not a stack of separate cards. The
+     top-level and nested index numerals come directly from the controller. */
+  & #music-settings {
+    --settings-field: var(--lt-surface);
+    --settings-rule: var(--lt-line);
+    & .settings-page-heading > div {
+      display: flex;
+      align-items: baseline;
+      gap: 16px;
+      & h1 { order: -1; font: 750 clamp(24px, 3.2cqi, 38px)/1.2 var(--lt-display); letter-spacing: -.025em; }
+      & small { display: block; color: var(--lt-sub); font: 600 12px/1.4 var(--lt-mono); letter-spacing: .18em; }
+      &::after {
+        content: "";
+        align-self: stretch;
+        margin-left: auto;
+        width: min(34%, 200px);
+        mask: var(--lt-ascent) right bottom / contain no-repeat;
+        background: var(--lt-mark);
+      }
+    }
+    & .settings-page-layout { margin-bottom: 0; border-top: var(--lt-sheet-rule); }
+    & .settings-page-nav {
+      scrollbar-color: var(--lt-sub) transparent;
+      &::before {
+        content: "INDEX" / "";
+        flex: none;
+        padding: 4px 8px 9px;
+        border-bottom: 1px solid var(--lt-ink);
+        color: var(--lt-ink);
+        font: 750 23px/1.1 var(--lt-display);
+        letter-spacing: -.02em;
+      }
+      & button {
+        border: 0;
+        border-bottom: var(--lt-seam);
+        border-radius: 0;
+        background: none;
+        box-shadow: none;
+        color: var(--lt-sub);
+        & > small {
+          padding: 3px 0;
+          color: var(--lt-sub);
+          font: 600 12px/1.4 var(--lt-mono);
+          font-variant-numeric: tabular-nums;
+          text-align: center;
+          letter-spacing: 0;
+        }
+        &:is([aria-current="page"], [aria-current="location"]) {
+          color: var(--lt-ink);
+          background: var(--lt-surface);
+          border-color: var(--lt-mark);
+          box-shadow: none;
+          & > small { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+          &::after {
+            content: "";
+            position: absolute;
+            width: 10px;
+            height: 5px;
+            bottom: 0;
+            left: 15px;
+            clip-path: var(--lt-notch);
+            background: var(--lt-mark);
+          }
+        }
+        &:focus-visible { outline-offset: -3px; }
+      }
+      & .settings-subnav button > small { font-size: 11px; }
+    }
+    & .settings-page-content { scrollbar-color: var(--lt-sub) transparent; }
+    & .settings-category > h2 {
+      display: flex;
+      align-items: baseline;
+      gap: 14px;
+      font: 700 clamp(20px, 2.5cqi, 28px)/1.35 var(--lt-display);
+      letter-spacing: -.02em;
+      &::after { content: ""; flex: 1; height: 1px; background: var(--lt-strong); }
+    }
+    & .audio-settings-section-heading > small {
+      display: inline-block;
+      padding: 2px 5px;
+      color: var(--lt-on-inverse);
+      background: var(--lt-inverse);
+      font: 600 12px/1.35 var(--lt-mono);
+      font-variant-numeric: tabular-nums;
+    }
+    & :is(.panel-section, .quality-settings, .gpu-settings, .lyrics-settings-card, .future-window-settings) > h3 {
+      color: var(--lt-ink);
+      font-weight: 700;
+      font-size: 15px;
+    }
+    & .settings-row > span { font-size: 14px; }
+    & :is(.settings-row > span > small, .quality-control small, .lyrics-settings-hint) { font-size: 12px; color: var(--lt-sub); }
+    & #entry-settings {
+      & h3 > small, & .entry-text-field output { font: 11px/1.5 var(--lt-mono); font-variant-numeric: tabular-nums; }
+      & :is(#entry-text-help, #entry-replay-note, #entry-text-status) { font-size: 12px; }
+      & .entry-text-field input:disabled { opacity: 1; color: var(--lt-muted); }
+    }
+    & :is(.sony-execution-settings, .processing-rate-set, .gpu-settings-experimental, .library-path-list,
+          .metadata-editor-source-queue-panel, .metadata-editor-source-details-panel, .metadata-editor-source-card,
+          .metadata-editor-source-row, .metadata-editor-source-overwrite-confirm) { border-radius: var(--lt-radius); }
+    & .genre-rules-editor { --genre-rules-radius: var(--lt-radius); }
+    & :is(.library-path-list, .library-settings-nav, .metadata-editor-source-queue-panel) {
+      background: var(--lt-surface);
+      border-radius: 0;
+      box-shadow: none;
+    }
+    & .library-settings-nav > button { background: none; box-shadow: none; border-radius: 0; }
+    & :is(.library-path-row[aria-selected="true"], .metadata-editor-source-row.is-selected) {
+      background: var(--lt-well);
+      box-shadow: inset 3px 0 var(--lt-mark);
+    }
+    & .quality-detection {
+      --qd-accent: var(--lt-mark);
+      & :is(.quality-detection__note, .quality-detection__head p, .quality-detection__status, th) { color: var(--lt-sub); opacity: 1; }
+      & table { font-variant-numeric: tabular-nums; }
+    }
+  }
+  @container future-settings (max-width: 664px) {
+    & #music-settings .settings-page-nav {
+      &::before { align-self: center; padding: 0 6px; border-bottom: 0; font-size: 16px; }
+      & button:is([aria-current="page"], [aria-current="location"])::after { left: 11px; }
+    }
+  }
+
+  /* The contact sheet keeps the controller's page boundaries, scroll host
+     and selected group. The acetate window never crops or tints artwork. */
+  & .music-catalog-grid-host {
+    padding: clamp(10px, 1.35vw, 20px);
+    border: var(--lt-seam);
+    border-top: var(--lt-sheet-rule);
+    border-radius: var(--lt-radius);
+    background: var(--lt-surface);
+    color: var(--lt-ink);
+    box-shadow: none;
+    scrollbar-color: var(--lt-sub) transparent;
+    & .foobar-catalog-group + .foobar-catalog-group { margin-top: 24px; }
+    & .foobar-catalog-group > h2 {
+      align-items: baseline;
+      margin: 0 0 12px;
+      gap: 10px;
+    }
+    & .foobar-group-label, & .foobar-group-count {
+      font: 600 11px/1.5 var(--lt-mono);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: .04em;
+      color: var(--lt-sub);
+    }
+    & .foobar-group-label {
+      padding: 3px 6px;
+      background: var(--lt-well);
+      &::after { content: none; }
+    }
+    & .is-current > h2 .foobar-group-label { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+    & .foobar-group-name { font: 750 clamp(16px, 1.5vw, 24px)/1.2 var(--lt-display); letter-spacing: -.025em; }
+    & .foobar-group-rule { background: var(--lt-strong); align-self: center; }
+    & .foobar-album-grid { gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(154px, 100%), 1fr)); }
+    & .foobar-grid-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      align-content: start;
+      padding: 8px;
+      border: var(--lt-seam);
+      border-radius: 0;
+      box-shadow: none;
+      text-align: start;
+      color: var(--lt-ink);
+      background: var(--lt-surface);
+      & .foobar-album-cover { display: block; margin-bottom: 8px; background: var(--lt-well); }
+      & .foobar-cover-image { margin: 0; border-radius: 0; object-fit: contain; }
+      & .foobar-album-copy { min-width: 0; }
+      & .foobar-album-copy small {
+        padding: 3px 4px;
+        color: var(--lt-sub);
+        background: var(--lt-raised);
+        font: 10px/1.45 var(--lt-mono);
+        font-variant-numeric: tabular-nums;
+      }
+      & .foobar-album-copy strong { margin-block: 6px 2px; font-size: 14px; line-height: 1.35; font-weight: 650; }
+      & .foobar-album-copy > span { color: var(--lt-sub); font-size: 12px; }
+      & .foobar-album-copy em { margin-top: 5px; color: var(--lt-sub); font: 11px/1.45 var(--lt-mono); font-variant-numeric: tabular-nums; }
+      &[aria-pressed="true"] {
+        border-color: var(--lt-strong);
+        background: var(--lt-raised);
+        box-shadow: inset 0 -3px var(--lt-mark);
+        & .foobar-album-copy small { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+      }
+      &[aria-current="true"] .foobar-album-copy em { color: var(--lt-accent); font-weight: 700; }
+      &[aria-current="true"] .foobar-album-copy em::before { color: var(--lt-signal); }
+      &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: 2px; }
+    }
+    & .music-grid-pagination {
+      flex-wrap: wrap;
+      margin-block: 20px 0;
+      padding-bottom: 0;
+      border-top: 1px solid var(--lt-strong);
+      font: 12px/1.4 var(--lt-mono);
+      & .music-grid-range { margin: 0 auto 0 0; }
+      & .music-grid-page-status { font-weight: 650; }
+      & button { min-width: 34px; }
+    }
+    & :is(.music-grid-pagination, .music-catalog-empty-actions) button {
+      border-radius: 0;
+      background: var(--lt-raised);
+      border: 1px solid var(--lt-strong);
+      color: var(--lt-ink);
+      &:disabled { color: var(--lt-muted); border: 1px dashed var(--lt-muted); opacity: 1; }
+    }
+    & .foobar-catalog-empty { padding-block: 12px; font-size: 15px; }
+  }
+
+  /* Catalogue and editor notices are opaque: only the scrim separates the
+     sheet from its owner. Focus, selection and playback use different marks. */
+  & #music-panel-root .music-panel-scrim, & .metadata-editor-backdrop {
+    background: color-mix(in srgb, var(--lt-bg) 72%, transparent);
+    backdrop-filter: none;
+  }
+  & #music-panel-root .music-panel, & .metadata-editor-dialog, & .album-queue-popover {
+    padding: 0;
+    border: 1px solid var(--lt-strong);
+    border-top-width: 3px;
+    & > .art-panel__field { display: none; }
+    & :is(.panel-heading, .metadata-editor-header, .album-queue-header) {
+      background: var(--lt-surface);
+      border-bottom: 1px solid var(--lt-ink);
+    }
+    & :is(.panel-heading small, .metadata-editor-kicker, .album-queue-kicker) {
+      font: 600 11px/1.4 var(--lt-mono);
+      letter-spacing: .16em;
+      color: var(--lt-accent);
+    }
+    & :is(.panel-heading h2, .metadata-editor-heading h2) {
+      margin-top: 3px;
+      font: 750 clamp(21px, 2vw, 30px)/1.2 var(--lt-display);
+      letter-spacing: -.025em;
+    }
+    & :is(.panel-heading > button, .metadata-editor-close) {
+      color: var(--lt-ink);
+      border: 1px solid var(--lt-strong);
+      border-radius: 0;
+      background: var(--lt-raised);
+      box-shadow: none;
+    }
+  }
+  & #music-panel-root .music-panel {
+    & .panel-heading {
+      gap: 16px;
+      padding-block: 16px;
+      &::after {
+        content: "";
+        flex: 1;
+        align-self: stretch;
+        mask: var(--lt-ascent) left bottom / contain no-repeat;
+        background: var(--lt-ink);
+      }
+      & > button { order: 1; }
+    }
+    & .catalog-browser { padding: 0; }
+    & .catalog-browser__summary { padding-bottom: 12px; gap: 8px; }
+    & .catalog-browser__metrics { gap: 12px; }
+    & .catalog-browser__metric {
+      min-height: 0;
+      padding: 0 12px 0 0;
+      color: var(--lt-sub);
+      background: none;
+      border: 0;
+      border-right: var(--lt-seam);
+      border-radius: 0;
+      font-size: 12px;
+      & strong { font: 750 25px/1.2 var(--lt-display); font-variant-numeric: tabular-nums; }
+    }
+    & .catalog-browser__chip {
+      color: var(--lt-ink);
+      border-radius: 0;
+      border-color: var(--lt-line);
+      background: var(--lt-surface);
+      box-shadow: inset 3px 0 var(--lt-signal);
+    }
+    & .catalog-browser__tabs {
+      padding: 0;
+      margin-block: 12px 16px;
+      border: none;
+      border-bottom: 1px solid var(--lt-strong);
+      background: none;
+      gap: 4px;
+    }
+    & .catalog-browser__tab { min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+    & .catalog-browser__shelf-list { gap: 0; }
+    & .catalog-browser__shelf {
+      border: 0;
+      border-radius: 0;
+      border-bottom: var(--lt-seam);
+      background: var(--lt-surface);
+      box-shadow: none;
+      & .catalog-browser__shelf-index {
+        padding: 4px;
+        color: var(--lt-sub);
+        font: 600 13px/1.3 var(--lt-mono);
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+      }
+      &[aria-current="location"] {
+        border-bottom-color: var(--lt-mark);
+        background: var(--lt-well);
+        & .catalog-browser__shelf-index { color: var(--lt-on-inverse); background: var(--lt-inverse); }
+      }
+    }
+    & .catalog-browser__shelf-name { font-size: 14px; }
+    & :is(.catalog-browser__shelf-meta, .catalog-browser__shelf-state, .catalog-browser__filter-note,
+          .catalog-browser__facet-count, .catalog-browser__choice-count, .catalog-browser__search-caption) {
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    & .catalog-browser__facet { background: var(--lt-surface); border-radius: 0; border-top: var(--lt-sheet-rule); }
+    & .catalog-browser__facet-heading h3 { font-size: 16px; }
+    & .catalog-browser__choice {
+      border-radius: 0;
+      border-bottom: var(--lt-seam);
+      &:has(:checked) { background: var(--lt-well); box-shadow: inset 3px 0 var(--lt-mark); }
+      & input { accent-color: var(--lt-mark); }
+    }
+    & .genre-filters {
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: none;
+      box-shadow: none;
+      & > button { border: var(--lt-seam); border-radius: 0; background: var(--lt-surface); color: var(--lt-sub); }
+    }
+    & .search-results-heading {
+      align-items: baseline;
+      padding: 0 0 4px;
+      border-bottom: 1px solid var(--lt-strong);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--lt-ink);
+      & #search-result-count { font: 700 17px/1.4 var(--lt-mono); font-variant-numeric: tabular-nums; }
+    }
+    & #album-results { gap: 0; }
+    & .album-result {
+      padding: 8px;
+      min-height: 66px;
+      border: 0;
+      border-bottom: var(--lt-seam);
+      background: var(--lt-surface);
+      box-shadow: none;
+      & em { background: none; border-radius: 0; color: var(--lt-sub); font-size: 12px; }
+      & i { color: var(--lt-accent); }
+    }
+    & .result-cover { background: var(--lt-well); border-radius: 0; }
+    & :is(.album-result, .online-row) small { font-size: 12px; color: var(--lt-sub); }
+    & .online-service summary { border-radius: 0; }
+    & :is(.no-results, .catalog-browser__empty, .catalog-browser__facet-empty) { color: var(--lt-sub); font-size: 14px; }
+  }
+  & :is(#music-settings, #music-panel-root, .metadata-editor-dialog) {
+    & :is(.catalog-browser__tabs, .genre-filters, .library-settings-nav, .metadata-editor-tabs) > button {
+      position: relative;
+      border-radius: 0;
+      &:is([aria-selected="true"], [aria-pressed="true"], .active) {
+        background: var(--lt-surface);
+        color: var(--lt-ink);
+        border-color: transparent;
+        box-shadow: inset 0 -2px var(--lt-mark);
+        font-weight: 650;
+        /* The library owns ::after for its unsaved-changes label. */
+        &::before {
+          content: "";
+          position: absolute;
+          width: 10px;
+          height: 5px;
+          bottom: 2px;
+          left: calc(50% - 5px);
+          clip-path: var(--lt-notch);
+          background: var(--lt-mark);
+        }
+      }
+    }
+  }
+  & .metadata-editor-dialog {
+    & :is(button, input, textarea, select, .metadata-editor-candidate, .metadata-editor-track-row,
+          .metadata-editor-source-card, .metadata-editor-candidate-detail, .metadata-editor-cover-preview,
+          .metadata-editor-candidate-badge, .metadata-editor-candidate-cover) { border-radius: var(--lt-radius); }
+    & .metadata-editor-tabs { border-color: var(--lt-strong); }
+    & .metadata-editor-primary:enabled { color: var(--lt-on-accent); background: var(--lt-mark); filter: none; }
+    & button:disabled { color: var(--lt-muted); background: none; border: 1px dashed var(--lt-muted); opacity: 1; }
+    & :is(.metadata-editor-danger, .metadata-editor-error, .is-error) { color: var(--lt-danger); border-color: var(--lt-danger); }
+    & :is(.metadata-editor-track-row, .metadata-editor-candidate)[aria-selected="true"] {
+      color: var(--lt-ink);
+      background: var(--lt-surface);
+      border-color: var(--lt-strong);
+      box-shadow: inset 3px 0 var(--lt-mark);
+    }
+    & .metadata-editor-footer { border-top: 1px solid var(--lt-strong); background: var(--lt-surface); }
+  }
+  & .album-queue-popover {
+    & .album-queue-count { font: 750 22px/1.2 var(--lt-display); font-variant-numeric: tabular-nums; }
+    & .album-queue-count small { font: 12px/1.2 var(--lt-mono); }
+    & .album-queue-heading-copy strong { font-size: 16px; }
+    & .album-queue-cover { border-radius: 0; background: var(--lt-well); }
+    & .album-queue-cover-image { object-fit: contain; }
+    & .album-queue-track-title { font-size: 13px; }
+    & .album-queue-track-artist { font-size: 12px; color: var(--lt-sub); }
+    & .album-queue-track-number { min-width: 22px; padding-block: 2px; text-align: center; }
+    & .album-queue-track.is-selected {
+      background: var(--lt-surface);
+      box-shadow: inset 3px 0 var(--lt-mark);
+      & .album-queue-track-number { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+    }
+    &[data-playing] .album-queue-track.is-current .album-queue-current { color: var(--lt-accent); }
+    & .album-queue-track:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: -4px; }
+  }
+  & #music-toast {
+    color: var(--lt-on-inverse);
+    background: var(--lt-inverse);
+    font-size: 13px;
+    box-shadow: none;
+    border-radius: 0;
+    overflow-wrap: anywhere;
+    transition-duration: var(--feedback-duration);
+  }
+  & #music-empty {
+    color: var(--lt-ink);
+    & small { font: 600 12px/1.5 var(--lt-mono); letter-spacing: .18em; color: var(--lt-accent); }
+    & h1 { font: 750 clamp(24px, 3vw, 42px)/1.3 var(--lt-display); letter-spacing: -.025em; }
+    & button { border-radius: var(--lt-radius); box-shadow: none; }
+    & .subtle { background: var(--lt-surface); border: 1px solid var(--lt-strong); color: var(--lt-ink); }
+  }
+  & #music-startup-error strong { border-left: 4px solid var(--lt-danger); padding-left: 12px; color: var(--lt-danger); }
+
+  @media (hover: hover) and (pointer: fine) {
+    & :is(#music-settings, #music-theme-page, #music-panel-root, .metadata-editor-dialog) {
+      & :is(.settings-page-nav button, .design-family-card, .case-editor__structure, .case-editor__preset,
+            .case-editor__part, [data-view], .library-settings-tab, .metadata-editor-tab, .album-result,
+            .catalog-browser__tab, .catalog-browser__shelf, .genre-filters > button):enabled:hover {
+        color: var(--lt-ink);
+        background: var(--lt-well);
+        border-bottom-color: var(--lt-mark);
+      }
+      & :is(.settings-select-trigger, .settings-select-option:not([aria-disabled="true"])):hover { border-color: var(--lt-mark); }
+    }
+    & :is(.album-panel, .album-queue-popover, .music-catalog-grid-host) {
+      & button:enabled:hover:not(.browse-play-album) { color: var(--lt-ink); background: var(--lt-well); border-color: var(--lt-mark); }
+      & .browse-play-album:enabled:hover { box-shadow: 0 0 0 1px var(--lt-strong); }
+    }
+  }
+  & :is(.album-panel, .album-queue-popover, .music-catalog-grid-host, #music-panel-root,
+         #music-settings, #music-theme-page, .metadata-editor-dialog) {
+    & button:enabled:active:not(.editable-range-value, .trail-lights button) { box-shadow: inset 0 2px 0 var(--lt-strong); }
+    @media (forced-colors: active) {
+      & :is([aria-selected="true"], [aria-current="page"], [aria-current="location"],
+            [aria-pressed="true"], .track-row.is-selected, .album-queue-track.is-selected) {
+        text-decoration: underline double;
+        text-underline-offset: 3px;
+      }
+    }
+  }
+}
+
+/* Quality detection mounts a sibling of the stage. Keep the measured frame,
+   preview and progress value intact; only its notice uses the reading skin. */
+html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) .quality-benchmark-overlay[data-design="lonetrail"] {
+  --qd-accent: var(--lt-mark);
+  color: var(--lt-ink);
+  background: var(--lt-bg);
+  backdrop-filter: none;
+  & .quality-benchmark-panel {
+    border: 1px solid var(--lt-strong);
+    border-top-width: 3px;
+    background: var(--lt-surface);
+    backdrop-filter: none;
+    box-shadow: none;
+  }
+  & .quality-benchmark-panel__progress { background: var(--lt-well); }
+  & .quality-benchmark-panel__status { color: var(--lt-sub); opacity: 1; font-variant-numeric: tabular-nums; }
+  & .quality-benchmark-overlay__note {
+    margin-inline: auto;
+    padding: 4px 8px;
+    width: fit-content;
+    max-width: calc(100% - 32px);
+    color: var(--lt-on-inverse);
+    background: var(--lt-inverse);
+    text-shadow: none;
+  }
+}

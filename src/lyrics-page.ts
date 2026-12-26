@@ -408,7 +408,8 @@ export function setupLyricsPage(
   const mainHeader = element("div", "lyrics-main-header");
   const mainHeading = element("div", "lyrics-main-title");
   const lyricsEyebrow = element("small", "lyrics-eyebrow", trUi("02 / 同步文本"));
-  mainHeading.append(lyricsEyebrow, element("h2", "", trUi("歌词")));
+  const lyricsTitle = element("h2", "", trUi("歌词"));
+  mainHeading.append(lyricsEyebrow, lyricsTitle);
   const lineCounter = element("div", "lyrics-line-counter", "— / —");
   const headerActions = element("div", "lyrics-header-actions");
   const cloudTabButton = element("button", "lyrics-dialog-tab", trUi("云歌词"));
@@ -865,6 +866,22 @@ export function setupLyricsPage(
     renderArchiveProfile();
   }
 
+  function syncListeningReadout(): void {
+    const trail = musicApp?.dataset.family === "lonetrail";
+    const title = (trail && latestState?.currentTrack?.title) || trUi("歌词");
+    if (lyricsTitle.textContent !== title) lyricsTitle.textContent = title;
+    // The ruler represents playback, never the temporarily browsed line.
+    const duration = latestState?.duration ?? 0;
+    const time = latestState?.currentTime ?? 0;
+    if (trail && duration > 0 && Number.isFinite(duration) && Number.isFinite(time)) {
+      syncTools.style.setProperty("--lt-playhead", `${clamp(time / duration, 0, 1) * 100}%`);
+      syncTools.toggleAttribute("data-timed", true);
+    } else if (syncTools.hasAttribute("data-timed")) {
+      syncTools.removeAttribute("data-timed");
+      syncTools.style.removeProperty("--lt-playhead");
+    }
+  }
+
   function renderPlayerInfo(): void {
     const state = latestState;
     const track = state?.currentTrack;
@@ -918,6 +935,7 @@ export function setupLyricsPage(
       coverPlaceholder.hidden = false;
     }
     currentTimeLabel.textContent = `${formatTime(state?.currentTime ?? 0)} / ${formatTime(state?.duration ?? 0)}`;
+    if (visible && surface === "listening") syncListeningReadout();
     renderArchiveProfile();
   }
 
@@ -1907,8 +1925,11 @@ export function setupLyricsPage(
   };
   syncResponsiveDetails();
   activeMobileQuery.addEventListener("change", syncResponsiveDetails);
-  const designObserver = musicApp ? new MutationObserver(syncArchiveLayout) : undefined;
-  designObserver?.observe(musicApp!, { attributes: true, attributeFilter: ["data-design"] });
+  const designObserver = musicApp ? new MutationObserver(records => {
+    if (records.some(record => record.attributeName === "data-design")) syncArchiveLayout();
+    if (visible && surface === "listening") syncListeningReadout();
+  }) : undefined;
+  designObserver?.observe(musicApp!, { attributes: true, attributeFilter: ["data-design", "data-family"] });
   syncArchiveLayout();
 
   return {
@@ -1924,6 +1945,7 @@ export function setupLyricsPage(
       surface = nextSurface;
       applySurfaceLayout();
       targetHost.replaceChildren(workspace);
+      if (visible && surface === "listening") syncListeningReadout();
       const overlayRoot = preferenceOverlayRoot(targetHost);
       if (overlayRoot) overlayRoot.append(preferenceDialog);
       else if (!workspace.contains(preferenceDialog)) workspace.append(preferenceDialog);
@@ -1994,6 +2016,7 @@ export function setupLyricsPage(
       visible = nextVisible;
       syncCasePreviewVisibility();
       if (visible) {
+        if (surface === "listening") syncListeningReadout();
         resetFollow();
         startVisibleRefresh();
         scheduleLyricsGeometry();

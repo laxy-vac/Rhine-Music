@@ -28,7 +28,7 @@ type Candidate = {
   size: number;
   mainRect?: DOMRect;
 };
-type TitleLayout = { size: number; height: number; glyphs: TitleGlyph[] };
+type TitleLayout = { size: number; height: number; glyphs: TitleGlyph[]; fit?: Fit };
 type Neighbor = { title: string; hiRes: boolean; dsd: boolean };
 type Metrics = { base: number; lineRatio: number; budget: number; minimum: number; signature: string };
 type Fit = { size: number; overflow: boolean };
@@ -245,6 +245,12 @@ const LAYOUT_BUDGET = 4096;
 const layoutCost = (key: string, layout: TitleLayout) =>
   Math.max(16, layout.glyphs.length, Math.ceil(key.length / 32));
 
+// A long traversal can evict a fitted title just before a reversal. Keep only
+// its search result, never glyphs or DOM, and bound both key length and count.
+const FIT_CAPACITY = 128;
+const FIT_KEY_LIMIT = 1024;
+const layoutKey = (text: string, budget: number, viewport: string) => JSON.stringify([text, budget, viewport]);
+
 function sameLayout(a: TitleLayout | undefined, b: TitleLayout) {
   return (
     !!a &&
@@ -285,7 +291,9 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   // fitted --album-title-size of the visible title or contributes to flex flow.
   const { probe, candidates, stage } = titleProbe(callout);
   const cache = new Map<string, TitleLayout>();
+  const evictedFits = new Map<string, Fit>();
   let cachedCost = 0;
+  let activeCandidates = 0;
   const canvas = document.createElement("canvas").getContext("2d")!;
   let text = "",
     displayed = "",
@@ -301,8 +309,9 @@ export function setupMusicTitleLayout(root: HTMLElement) {
   const preparation = prepareTitleSizes(callout, (item, signature) => {
     if (item.title === text && badgeFor(item) === badge) return true;
     const hint = hints[badgeFor(item)];
-    return !!hint && hint.viewport === `${hint.width}:${signature}` &&
-      cache.has(JSON.stringify([item.title, hint.budget, hint.viewport]));
+    if (!hint || hint.viewport !== `${hint.width}:${signature}`) return false;
+    const key = layoutKey(item.title, hint.budget, hint.viewport);
+    return cache.has(key) || evictedFits.has(key);
   });
   let prepared: FitHint | undefined;
   let range: Range | undefined;
@@ -329,7 +338,10 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     probeWidth = width;
     probe.style.width = `${width}px`;
   };
-  const stageCandidate = (index: number, size: number) => stage(index, size, parts);
+  const stageCandidate = (index: number, size: number) => {
+    activeCandidates = Math.max(activeCandidates, index + 1);
+    return stage(index, size, parts);
+  };
 
   const fits = (candidate: Candidate, metrics: Metrics) => {
     const height = candidate.root.getBoundingClientRect().height;
@@ -340,7 +352,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
 
   const snapshot = (
     candidate: Candidate,
-    budget: number,
+    metrics: Metrics,
     overflow: boolean,
   ): TitleLayout => {
     const glyphs: TitleGlyph[] = [];
@@ -418,15 +430,20 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       });
       y += visible.length * lineHeight;
     }
-    return { size: candidate.size, height: Math.min(y, budget), glyphs };
+    const size = candidate.size;
+    return { size, height: Math.min(y, metrics.budget), glyphs,
+      fit: size === metrics.base ? undefined : { size, overflow } };
   };
 
-  const measure = (width: number, metrics: Metrics) => {
-    const { base, budget, minimum, signature } = metrics;
+  const measure = (width: number, metrics: Metrics, remembered?: Fit) => {
+    const { base, minimum, signature } = metrics;
     stageWidth(width);
-    if (prepared?.width === width && prepared.signature === signature && document.fonts.status === "loaded") {
-      const candidate = stageCandidate(0, prepared.size);
-      if (fits(candidate, metrics) === !prepared.overflow) return snapshot(candidate, budget, prepared.overflow);
+    // A remembered fit has the exact live layout key. As with an idle hint,
+    // still validate it and read native glyph boxes on this selection frame.
+    const hint = remembered ?? (prepared?.width === width && prepared.signature === signature ? prepared : undefined);
+    if (hint && document.fonts.status === "loaded") {
+      const candidate = stageCandidate(0, hint.size);
+      if (fits(candidate, metrics) === !hint.overflow) return snapshot(candidate, metrics, hint.overflow);
     }
     const search = titleSearch(base, minimum);
     let trial = search.next(), endpoint: Candidate | undefined;
@@ -436,7 +453,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       const hit = batch.find(candidate => candidate === endpoint || fits(candidate, metrics));
       if (offset === 1) endpoint = hit;
       trial = search.next(hit?.size);
-      if (trial.done) return snapshot(hit ?? batch.at(-1)!, budget, trial.value.overflow);
+      if (trial.done) return snapshot(hit ?? batch.at(-1)!, metrics, trial.value.overflow);
     }
     throw new Error("Missing initial title candidate");
   };
@@ -515,6 +532,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       innerHeight,
       root.dataset.layout,
       root.dataset.design,
+      document.documentElement?.dataset.theme,
       root.dataset.albumPanel,
       root.dataset.styleTextScale,
       fontsVersion,
@@ -523,20 +541,26 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     const metrics = { base, budget, lineRatio, minimum: minimumSize(base), signature };
     hints[badge] = { width, base, budget, viewport };
     preparation.context(panel && root.dataset.design === "rhine" ? metrics : undefined);
-    const key = JSON.stringify([text, budget, viewport]);
+    const key = layoutKey(text, budget, viewport);
     if (key === appliedKey) return;
     let result = cache.get(key);
     if (result) {
       cache.delete(key);
       cache.set(key, result);
     } else {
-      result = measure(width, metrics);
+      const remembered = evictedFits.get(key);
+      if (remembered) evictedFits.delete(key);
+      result = measure(width, metrics, remembered);
       const cost = layoutCost(key, result);
       if (cost <= LAYOUT_BUDGET) {
         while (cachedCost + cost > LAYOUT_BUDGET) {
           const [oldKey, old] = cache.entries().next().value!;
           cache.delete(oldKey);
           cachedCost -= layoutCost(oldKey, old);
+          if (old.fit && oldKey.length <= FIT_KEY_LIMIT) {
+            if (evictedFits.size === FIT_CAPACITY) evictedFits.delete(evictedFits.keys().next().value!);
+            evictedFits.set(oldKey, old.fit);
+          }
         }
         cache.set(key, result);
         cachedCost += cost;
@@ -605,11 +629,16 @@ export function setupMusicTitleLayout(root: HTMLElement) {
     resize.observe(root.querySelector<HTMLElement>(`#${id}`)!);
   const changes = new MutationObserver(schedule);
   changes.observe(root, { attributes: true, attributeFilter: ["data-layout", "data-design", "data-style-text-scale", "data-album-panel"] });
+  // Both panel skins can share the same design and width but style their
+  // child spans differently, independently of the h1's computed font.
+  if (document.documentElement)
+    changes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   const fontsChanged = () => {
     if (destroyed) return;
     preparation.context();
     fontsVersion++;
     cache.clear();
+    evictedFits.clear();
     cachedCost = 0;
     schedule();
   };
@@ -639,13 +668,15 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       }
       badge = nextBadge;
       prepared = preparation.take(text, badge);
-      for (let i = 1; i < candidates.length; i++) {
-        if (candidates[i].root.style.display !== "none") candidates[i].root.style.display = "none";
-      }
       const hint = hints[badge];
-      if (text && (prepared || (hint && !cache.has(JSON.stringify([text, hint.budget, hint.viewport]))))) {
+      const key = hint && text ? layoutKey(text, hint.budget, hint.viewport) : "";
+      const staging = !!text && (!!prepared || (!!key && !cache.has(key)));
+      // Don't leave the previous (possibly huge) tag laid out on a cache
+      // hit. A stale width hint can still restage it synchronously in measure.
+      while (activeCandidates > (staging ? 1 : 0)) candidates[--activeCandidates].root.style.display = "none";
+      if (staging) {
         stageWidth(prepared?.width ?? hint.width);
-        stageCandidate(0, prepared?.size ?? hint.base);
+        stageCandidate(0, prepared?.size ?? evictedFits.get(key)?.size ?? hint.base);
       }
       schedule();
     },
@@ -664,6 +695,7 @@ export function setupMusicTitleLayout(root: HTMLElement) {
       reels.destroy();
       probe.remove();
       cache.clear();
+      evictedFits.clear();
       title.innerHTML = albumTitleMarkup(text);
     },
   };

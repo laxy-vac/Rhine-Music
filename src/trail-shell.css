@@ -1,0 +1,909 @@
+/* Lone Trail · v1.4. Keep the two inks and their stock in the same paint.
+   The scene has its own palette; these aliases are for the interface only. */
+html[data-theme="lonetrail"][data-mode="light"] {
+  color-scheme: light;
+  --lt-bg: #f4eedb;
+  --lt-surface: #faf6e8;
+  --lt-raised: #eeefda;
+  --lt-well: #e6e2cc;
+  --lt-ink: #1e191c;
+  --lt-sub: #5f594e;
+  --lt-muted: #696152;
+  --lt-line: #d5ccb8;
+  --lt-accent: #a84110;
+  --lt-mark: #ba5511;
+  --lt-signal: #417a6c;
+  --lt-danger: #9a2d28;
+  --lt-inverse: #1e191c;
+  --lt-on-inverse: #f4eedb;
+  --lt-on-accent: #fff;
+  --lt-focus: #1e191c;
+  --lt-brand: #ce6318;
+  --lt-radius: 0px;
+}
+
+html[data-theme="lonetrail"][data-mode="dark"] {
+  color-scheme: dark;
+  --lt-bg: #0a0906;
+  --lt-surface: #171516;
+  --lt-raised: #211e1f;
+  --lt-well: #1f1c18;
+  --lt-ink: #f4eedb;
+  --lt-sub: #b5ac9d;
+  --lt-muted: #92897c;
+  --lt-line: rgb(244 238 219 / 16%);
+  --lt-accent: #eca93b;
+  --lt-mark: #e18142;
+  --lt-signal: #87c0af;
+  --lt-danger: #ff7467;
+  --lt-inverse: #f4eedb;
+  --lt-on-inverse: #141315;
+  --lt-on-accent: #141315;
+  --lt-focus: #e18142;
+  --lt-brand: #e18142;
+  --lt-radius: 2px;
+}
+
+html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) {
+  --lt-strong: var(--lt-focus);
+  --lt-mono: "Archive Mono", Consolas, MiSans, monospace;
+  --lt-display: Montserrat, "Arial Black", MiSans, system-ui, sans-serif;
+  --lt-stripe: linear-gradient(90deg, #9a2d28 0 33.333%, #eca93b 33.333% 66.667%, #87c0af 66.667%);
+  color: var(--lt-ink);
+  background-color: var(--lt-bg);
+
+  & #viewport { background-color: inherit; }
+  & ::selection { color: var(--lt-on-inverse); background-color: var(--lt-inverse); }
+
+  & #stage.music-app[data-family="lonetrail"] {
+    color-scheme: inherit;
+    color: var(--lt-ink);
+    background: var(--lt-bg);
+    transition: none;
+    --page-bg: var(--lt-bg);
+    --ink: var(--lt-ink);
+    --muted: var(--lt-sub);
+    --text-muted: var(--lt-muted);
+    --fg-soft: var(--lt-sub);
+    --line: var(--lt-line);
+    --surface: var(--lt-surface);
+    --elevated: var(--lt-raised);
+    --underlay: var(--lt-well);
+    --well: var(--lt-well);
+    --panel: var(--lt-raised);
+    --veil: color-mix(in srgb, var(--lt-bg) 76%, transparent);
+    --accent: var(--lt-accent);
+    --accent-primary: var(--lt-mark);
+    --accent-secondary: var(--lt-signal);
+    --accent-danger: var(--lt-danger);
+    --brand-accent: var(--lt-brand);
+    --brand-signal: #87c0af;
+    --inverse: var(--lt-inverse);
+    --on-inverse: var(--lt-on-inverse);
+    --on-accent: var(--lt-on-accent);
+    --panel-ink: var(--lt-ink);
+    --panel-secondary: var(--lt-sub);
+    --panel-accent-text: var(--lt-accent);
+    --panel-indicator: var(--lt-mark);
+    --panel-danger: var(--lt-danger);
+    --panel-focus: var(--lt-focus);
+    --panel-radius: var(--lt-radius);
+    --control-radius: 2px;
+    --access-mono: var(--lt-mono);
+    --motion-ease: cubic-bezier(.22, 1, .36, 1);
+
+    /* Shared controls still consume the original material names. No optical
+       passes, tints or reflected rims on the paper and enamel versions. */
+    --overlay-tint: var(--lt-raised);
+    --surface-backdrop: none;
+    --border-rim: transparent;
+    --clear-edge: transparent;
+    --turn-edge: transparent;
+    --edge-width: 0px;
+    --reflection-offset: 0px;
+    --panel-shadow: none;
+    --inner-highlight: 0 0 transparent;
+    --glass-face: var(--lt-surface);
+    --glass-hover: var(--lt-well);
+    --lens-face: none;
+    --lens-shadow: 0 0 transparent;
+    --carrier-edge: var(--lt-line);
+    --carrier-bg: var(--lt-well);
+    --carrier-shadow: none;
+    --optical-line: var(--lt-line);
+    --optical-rail: var(--lt-strong);
+    --room-light: transparent;
+    --room-shadow: transparent;
+    --future-edge: var(--lt-line);
+    --future-highlight: var(--lt-surface);
+    --future-control-inset: transparent;
+    --future-control-well: var(--lt-well);
+    --future-range-well: var(--lt-line);
+    --future-range-fill: var(--lt-mark);
+    --future-range-hover-face: var(--lt-surface);
+    --tool-shadow: none;
+    --action-shadow: 0 0 transparent;
+  }
+}
+
+/* A printed masthead, a single three-ink registration band and an orbital
+   cut through a split disc. Leave the native Windows caption area untouched. */
+html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) #stage.music-app[data-family="lonetrail"] {
+  & .music-header {
+    --lt-gutter: clamp(20px, 3.125vw, 60px);
+    --lt-cap: clamp(32px, 4.2vh, 44px);
+    inset: var(--lt-cap) var(--lt-gutter) auto;
+    align-items: center;
+    gap: clamp(12px, 1.6vw, 32px);
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--lt-sub);
+    background: var(--lt-bg);
+    container: trail-head / inline-size;
+
+    &::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: calc(-1 * var(--lt-cap)) calc(-1 * var(--lt-gutter)) 0;
+      pointer-events: none;
+      background: var(--lt-bg);
+    }
+  }
+
+  & .music-identity { flex: none; }
+  & .music-brand {
+    --disc: clamp(34px, 3.3cqi, 48px);
+    position: relative;
+    gap: 3px;
+    padding-left: calc(var(--disc) + 14px);
+    color: var(--lt-ink);
+    white-space: nowrap;
+
+    &::before, &::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 50%;
+      width: var(--disc);
+      height: var(--disc);
+      translate: 0 -50%;
+      border-radius: 50%;
+      pointer-events: none;
+    }
+    &::before {
+      background:
+        linear-gradient(-37deg, transparent 46%, var(--lt-bg) 46% 52%, transparent 52%),
+        radial-gradient(circle at 69% 26%, var(--lt-bg) 0 6%, transparent 7%),
+        var(--lt-ink);
+    }
+    &::after {
+      left: calc(-.14 * var(--disc));
+      width: calc(1.28 * var(--disc));
+      height: calc(.34 * var(--disc));
+      rotate: -37deg;
+      border: 2px solid var(--lt-brand);
+    }
+    & strong {
+      width: max-content;
+      padding-bottom: 6px;
+      background: var(--lt-stripe) left bottom / 100% 4px no-repeat;
+      font: 900 clamp(25px, 2.55cqi, 38px)/1 var(--lt-display);
+      letter-spacing: -.055em;
+      word-spacing: .035em;
+    }
+    & > span {
+      color: var(--lt-sub);
+      font: 600 clamp(8px, .75cqi, 11px)/1.25 var(--lt-mono);
+      letter-spacing: .08em;
+    }
+    & i { margin: 0; color: var(--lt-accent); }
+    &:hover strong { color: var(--lt-accent); }
+    &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: 3px; }
+  }
+
+  /* Count only the available destinations, not the clock, lights or exit.
+     The index and pointer stay with the real aria-pressed destination. */
+  & .music-topnav {
+    counter-reset: destination;
+    display: flex;
+    align-items: center;
+    gap: clamp(2px, .45cqi, 10px);
+    width: auto;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    background: none;
+    &.optic-rail[data-carrier]::before { content: none; }
+    & > button {
+      position: relative;
+      box-sizing: border-box;
+      justify-content: center;
+      gap: 6px;
+      min-width: 40px;
+      min-height: 44px;
+      margin: 0;
+      padding: 0 clamp(6px, .78cqi, 15px);
+      border: 0;
+      border-radius: 0;
+      color: var(--lt-sub);
+      background: transparent;
+      box-shadow: none;
+      font: 700 clamp(12px, .96cqi, 15px)/1.15 MiSans, system-ui, sans-serif;
+      letter-spacing: .028em;
+      transition: none;
+      & > svg { display: none; }
+      & > span { display: inline; }
+      &:not([data-action="demo-exit"]) {
+        counter-increment: destination;
+        &::before {
+          content: counter(destination, decimal-leading-zero);
+          padding: 2px 4px;
+          font: 600 11px/1.25 var(--lt-mono);
+          font-variant-numeric: tabular-nums;
+          color: var(--lt-muted);
+        }
+      }
+      &[aria-pressed="true"] {
+        color: var(--lt-ink);
+        &::before { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+        &::after {
+          content: "";
+          position: absolute;
+          inset: auto 5px 0;
+          height: 7px;
+          background: var(--lt-mark);
+          clip-path: polygon(0 70%, calc(50% - 5px) 70%, 50% 0, calc(50% + 5px) 70%, 100% 70%, 100% 100%, 0 100%);
+        }
+      }
+      &:enabled:hover { color: var(--lt-ink); background: var(--lt-well); }
+      &:enabled:active { box-shadow: inset 0 -3px var(--lt-strong); }
+      &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: -3px; }
+      &[data-action="demo-exit"] { color: var(--lt-accent); }
+    }
+    & > .foobar-clock {
+      min-width: 0;
+      padding: 0 clamp(8px, 1cqi, 18px);
+      margin: 0;
+      gap: 2px;
+      border-inline: 1px solid var(--lt-line);
+      color: var(--lt-ink);
+      font-family: var(--lt-mono);
+      font-variant-numeric: tabular-nums;
+      align-items: center;
+      & strong { font-size: 18px; font-weight: 600; letter-spacing: .02em; }
+      & small { color: var(--lt-sub); font-size: 9px; letter-spacing: .02em; }
+    }
+    & .header-appearance { padding-left: 6px; border: 0; }
+  }
+
+  /* Same two stops in the header and in STYLE. The selected stop sinks into
+     the housing; it does not slide a duplicate painted plate over the labels. */
+  & .trail-lights {
+    display: inline-grid;
+    grid-template-columns: repeat(2, minmax(max-content, 1fr));
+    align-items: stretch;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--lt-line);
+    border-radius: 3px;
+    background: var(--lt-well);
+    & button[data-theme] {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-width: 52px;
+      min-height: 34px;
+      padding: 4px 9px;
+      border: 1px solid var(--lt-line);
+      border-radius: 2px;
+      background: var(--lt-surface);
+      box-shadow: 0 1px var(--lt-line);
+      color: var(--lt-sub);
+      font: 600 12px/1.2 MiSans, system-ui, sans-serif;
+      white-space: nowrap;
+      transition: none;
+      &::before {
+        content: "";
+        width: 8px;
+        height: 8px;
+        border: 1px solid var(--lt-strong);
+        border-radius: 50%;
+      }
+      &[aria-pressed="true"] {
+        background: var(--lt-well);
+        color: var(--lt-ink);
+        border-color: transparent;
+        box-shadow: inset 0 -2px var(--lt-mark);
+        &::before { border-color: var(--lt-mark); background: var(--lt-mark); }
+      }
+      &:hover:enabled { border-color: var(--lt-mark); }
+      &:active:enabled { box-shadow: inset 0 2px var(--lt-strong); }
+      &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: 1px; }
+    }
+  }
+
+  &[data-layout="portrait"] .music-header {
+    --lt-cap: 32px;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    gap: 4px;
+    padding-bottom: 3px;
+    & .music-brand { flex-direction: row; align-items: baseline; gap: 12px; padding-left: 0; }
+    & .music-brand::before, & .music-brand::after { content: none; }
+    & .music-brand strong { font-size: 22px; }
+    & .music-brand > span { font-size: 8px; letter-spacing: .02em; }
+    & .music-topnav { width: 100%; }
+  }
+  @media (max-height: 560px) {
+    &:not([data-layout="portrait"]) .music-header { --lt-cap: 32px; padding-bottom: 2px; }
+    & .music-brand strong { font-size: 23px; }
+  }
+  @container trail-head (max-width: 1190px) {
+    & .music-topnav {
+      gap: 2px;
+      & > button { padding-inline: 7px; }
+      & > button:not([data-action="demo-exit"])::before { content: none; }
+    }
+  }
+  @container trail-head (max-width: 1000px) {
+    & .music-topnav > :is([data-action="settings"], [data-action="search"], [data-action="online"]) {
+      & > span { display: none; }
+      & > svg { display: block; }
+    }
+    & .header-appearance .trail-lights button[data-theme] { padding-inline: 5px; min-width: 42px; }
+  }
+  @container trail-head (max-width: 850px) {
+    & .music-topnav > button:has(> svg) {
+      & > span { display: none; }
+      & > svg { display: block; }
+    }
+    & .music-brand { --disc: 0px; padding-left: 0; }
+    & .music-brand::before, & .music-brand::after { content: none; }
+  }
+  @container trail-head (max-width: 685px) {
+    & .music-topnav > .foobar-clock { display: none; }
+    & .music-topnav .header-appearance { padding-left: 0; }
+  }
+  @container trail-head (max-width: 410px) {
+    & .music-topnav > button:has(> svg) { min-width: 32px; padding-inline: 4px; }
+    & .header-appearance .trail-lights button[data-theme] { min-width: 36px; padding-inline: 3px; gap: 3px; }
+  }
+}
+
+/* Retain the native form controls, keyboard steps and editable measurements.
+   The live checkbox moves one captive shoe between a ring and a line. */
+html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) #stage.music-app[data-family="lonetrail"] {
+  & :where(input, select, textarea) {
+    accent-color: var(--lt-mark);
+    caret-color: var(--lt-accent);
+  }
+  & :where(button, a, input, textarea, select):focus-visible { outline-color: var(--lt-focus); }
+  & :where(input, textarea)::placeholder { color: var(--lt-muted); opacity: 1; }
+  & input[type="checkbox"][role="switch"] {
+    position: relative;
+    appearance: none;
+    box-sizing: border-box;
+    flex: 0 0 34px;
+    width: 34px;
+    min-width: 34px;
+    max-width: 34px;
+    height: 20px;
+    min-height: 20px;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--lt-sub);
+    border-radius: 2px;
+    box-shadow: none;
+    background: var(--lt-well);
+    cursor: pointer;
+    transition: none;
+    &::before, &::after {
+      position: absolute;
+      content: "";
+      box-sizing: border-box;
+      pointer-events: none;
+    }
+    &::before {
+      top: 6px;
+      right: 5px;
+      width: 6px;
+      height: 6px;
+      border: 1px solid var(--lt-strong);
+      border-radius: 50%;
+    }
+    &::after {
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border: 1px solid var(--lt-sub);
+      border-radius: 1px;
+      background: var(--lt-surface);
+      box-shadow: 0 1px var(--lt-line);
+      transition: transform var(--feedback-duration) var(--motion-ease);
+    }
+    &:checked { border-color: var(--lt-mark); background: var(--lt-mark); }
+    &:checked::before {
+      top: 5px;
+      left: 7px;
+      width: 2px;
+      height: 8px;
+      border: 0;
+      border-radius: 0;
+      background: var(--lt-on-accent);
+    }
+    &:checked::after { border-color: transparent; background: var(--lt-on-accent); transform: translateX(14px); }
+    &:hover:enabled { outline: 1px solid var(--lt-strong); outline-offset: 1px; }
+    &:active:enabled::after { box-shadow: inset 0 0 0 2px var(--lt-muted); }
+    &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: 2px; }
+    &:disabled { opacity: .52; cursor: not-allowed; }
+  }
+
+  /* Only the shared linear scale; EQ faders and transport have their own
+     physical travel and value sources. Keep the existing expanded rail. */
+  & :is(#music-settings, #music-theme-page, .music-panel) input[type="range"] {
+    border-radius: 0;
+    box-shadow: none;
+    &:is([data-future-range-expanded], :focus-visible) {
+      background-color: var(--lt-surface);
+      box-shadow: inset 0 0 0 1px var(--lt-line);
+    }
+    &::-webkit-slider-runnable-track { border-radius: 0; }
+    &::-webkit-slider-thumb {
+      border: 1px solid var(--lt-strong);
+      border-radius: 1px;
+      background: linear-gradient(var(--lt-strong) 0 0) center / 2px 8px no-repeat var(--lt-surface);
+      box-shadow: 0 0 0 2px var(--lt-surface);
+    }
+    &:is(:hover, :active):enabled::-webkit-slider-thumb {
+      background: linear-gradient(var(--lt-on-accent) 0 0) center / 2px 8px no-repeat var(--lt-mark);
+      border-color: var(--lt-mark);
+    }
+  }
+  & .future-range-readout,
+  & :is(#music-settings, #music-theme-page, .music-panel) :is(.editable-range-value, input.editable-range-number) {
+    font-family: var(--lt-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--lt-ink);
+    background: var(--lt-surface);
+    border-radius: 1px;
+    box-shadow: none;
+    &:is(:focus-visible, :hover:enabled) { border-color: var(--lt-strong); }
+    &[aria-invalid="true"] { border-color: var(--lt-danger); color: var(--lt-danger); }
+  }
+}
+
+/* The deck is a single folded plate. Query the fitted deck, not the window:
+   fixed-aspect letterboxing can leave the stage much narrower than 100vw.
+   ResizeObserver in music-playback.ts reserves the actual resulting height. */
+html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) #stage.music-app[data-family="lonetrail"] #music-playback {
+  --deck-inset: max(clamp(10px, 3%, 48px), (100% - 1380px) / 2);
+  --playback-edge: var(--lt-line);
+  --playback-label: var(--lt-sub);
+  --playback-control-bg: var(--lt-raised);
+  --playback-control-hover: var(--lt-well);
+  container: trail-deck / inline-size;
+  grid-template-columns: 29fr 21fr 21fr 29fr;
+  grid-template-rows: auto;
+  gap: 6px 0;
+  padding: 8px 12px;
+  min-height: 88px;
+  border: 1px solid var(--lt-line);
+  border-top: 2px solid var(--lt-sub);
+  border-radius: var(--lt-radius);
+  background: var(--lt-surface);
+  box-shadow: 0 3px var(--lt-well);
+  color: var(--lt-ink);
+  backdrop-filter: none;
+  transition: none;
+  animation: none;
+  & .playback-glass { display: none; }
+  & .playback-track {
+    grid-column: 1;
+    grid-row: 1;
+    grid-template-columns: max-content minmax(0, 1fr) 40px;
+    gap: 8px;
+    padding-right: 10px;
+    border-right: 1px solid var(--lt-line);
+    transition: none;
+  }
+  & .playback-center {
+    grid-column: 2 / 4;
+    grid-row: 1;
+    grid-template-rows: 38px 36px;
+    padding-inline: clamp(10px, 1.5cqi, 22px);
+    margin: 0;
+  }
+  & .playback-utilities {
+    display: flex;
+    grid-column: 4;
+    grid-row: 1;
+    justify-content: flex-end;
+    min-height: 52px;
+    padding-left: 8px;
+    border-left: 1px solid var(--lt-line);
+    gap: clamp(2px, .5cqi, 8px);
+  }
+
+  /* Leave the full artwork visible. Put the disclosure arrow on the frame,
+     not over a corner of a cover or inside a cropped image. */
+  & .playback-cover-toggle {
+    width: calc(var(--deck-art) + 18px);
+    justify-items: start;
+    border-radius: 0;
+  }
+  & .playback-cover {
+    position: relative;
+    width: var(--deck-art);
+    height: var(--deck-art);
+    border-radius: 0;
+    background: var(--lt-well);
+    box-shadow: 0 0 0 1px var(--lt-line);
+    &:has(.playback-cover-image.visible) > svg { visibility: hidden; }
+  }
+  & .playback-cover-image { object-fit: contain; filter: none; }
+  & .playback-cover-action {
+    right: 0;
+    bottom: 0;
+    width: 16px;
+    height: 16px;
+    border: 0;
+    border-radius: 0;
+    color: var(--lt-sub);
+    background: none;
+    opacity: 1;
+    box-shadow: none;
+  }
+  &[data-expanded="true"]:has(.playback-style-trigger[data-view-style="cover"]) .playback-cover-toggle {
+    width: 36px;
+    justify-items: center;
+    background: var(--lt-well);
+  }
+  & .playback-cover-toggle:is(:hover, :focus-visible) .playback-cover-action { color: var(--lt-accent); }
+  & .playback-track-copy { gap: 2px; }
+  & #playback-state {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--lt-sub);
+    font: 600 11px/1.2 var(--lt-mono);
+    letter-spacing: .06em;
+    &::before {
+      width: 8px;
+      height: 8px;
+      border: 1px solid var(--lt-strong);
+      border-radius: 1px;
+      vertical-align: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+  }
+  &[data-playing="true"] #playback-state::before { background: var(--lt-signal); border-color: var(--lt-signal); }
+  &[data-buffering="true"] #playback-state::before { background: var(--lt-mark); border-color: var(--lt-mark); }
+  & #playback-title { font-size: 15px; font-weight: 700; letter-spacing: 0; }
+  & .playback-song:enabled:hover { color: var(--lt-accent); text-decoration: underline; }
+  & .playback-subtitle { font-size: 12px; }
+
+  /* The four tape keys have travel. Auxiliary buttons are flush and only
+     latch when their corresponding popover is actually expanded. */
+  & .playback-buttons { gap: 4px; }
+  & .playback-buttons > button {
+    height: 34px;
+    flex-basis: 38px;
+    border: 1px solid var(--lt-line);
+    border-radius: 2px;
+    background: var(--lt-raised);
+    color: var(--lt-ink);
+    box-shadow: 0 2px var(--lt-line);
+    transition: translate var(--feedback-duration) var(--motion-ease);
+    &:hover:enabled { color: var(--lt-accent); border-color: var(--lt-mark); }
+    &:active:enabled { translate: 0 2px; transform: none; box-shadow: none; }
+  }
+  & #playback-toggle {
+    width: 54px;
+    flex-basis: 54px;
+    margin: 0;
+    background: var(--lt-mark);
+    color: var(--lt-on-accent);
+    border-color: var(--lt-mark);
+    &:hover:enabled { background: var(--lt-inverse); color: var(--lt-on-inverse); border-color: var(--lt-inverse); }
+    & .playback-glyph { transition: none; }
+  }
+  & :is(.playback-tool, .playback-volume-toggle, .playback-order-trigger, .playback-lyrics-settings-slot > button) {
+    border-radius: 2px;
+    color: var(--lt-sub);
+    background: transparent;
+    box-shadow: none;
+    transition: none;
+    &:hover:enabled { color: var(--lt-ink); background: var(--lt-well); }
+    &:active:enabled { transform: none; box-shadow: inset 0 2px var(--lt-strong); }
+    &[aria-expanded="true"] { color: var(--lt-accent); background: var(--lt-well); box-shadow: inset 0 -3px var(--lt-mark); }
+  }
+  & .playback-lyrics-settings-slot { width: 40px; min-width: 40px; }
+  & .playback-tool { min-width: 0; width: clamp(36px, 3.5cqi, 46px); }
+  & .playback-queue { border: 1px solid var(--lt-line); color: var(--lt-ink); }
+  & button:disabled { color: var(--lt-muted); opacity: .56; box-shadow: none; cursor: not-allowed; }
+  & :is(button, input):focus-visible { outline: 2px solid var(--lt-focus); outline-offset: 2px; }
+
+  /* The input and the scale share a 12px cursor. Only the measured buffer,
+     progress and thumb position change; no transition on scrubs or seeks. */
+  & .playback-timeline {
+    grid-template-rows: 14px 22px;
+    column-gap: 6px;
+    padding-inline: 0;
+  }
+  & .playback-current-lyric { font-size: 11px; line-height: 14px; color: var(--lt-sub); }
+  & .playback-timeline > :is(output, .playback-progress-value, .editable-range-number) {
+    border-radius: 0;
+    color: var(--lt-ink);
+    font: 600 12px/1.2 var(--lt-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  & .playback-timeline > .playback-progress-value:hover:enabled { background: var(--lt-well); border-color: var(--lt-strong); }
+  & .playback-timeline > .editable-range-number { background: var(--lt-raised); border-color: var(--lt-strong); }
+  & .playback-seek {
+    height: 26px;
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 8px 6px;
+      pointer-events: none;
+      border-inline: 1px solid var(--lt-strong);
+      background:
+        linear-gradient(var(--lt-muted) 0 0) center / 1px 100% no-repeat,
+        repeating-linear-gradient(90deg, var(--lt-muted) 0 1px, transparent 1px 10%) 50% 100% / 100% 4px no-repeat;
+    }
+  }
+  & .playback-rail {
+    height: 3px;
+    border-radius: 0;
+    background: repeating-linear-gradient(90deg, var(--lt-strong) 0 3px, transparent 3px 6px) center / 100% 1px no-repeat;
+  }
+  & .playback-buffer { background: var(--lt-signal); }
+  & .playback-fill { transition: none; background: var(--lt-mark); }
+  & #playback-progress {
+    &::-webkit-slider-thumb {
+      border: 2px solid var(--lt-strong);
+      background: var(--lt-surface);
+      box-shadow: 0 0 0 2px var(--lt-surface);
+    }
+    &:is(:active, :hover):enabled::-webkit-slider-thumb { background: var(--lt-mark); }
+    &:focus-visible { outline-offset: 0; }
+  }
+
+  & :is(#playback-volume-panel, #playback-order-menu)[popover] {
+    border: 1px solid var(--lt-sub);
+    border-top: 3px solid var(--lt-mark);
+    border-radius: var(--lt-radius);
+    color: var(--lt-ink);
+    background: var(--lt-surface);
+    box-shadow: 3px 3px var(--lt-well);
+    backdrop-filter: none;
+  }
+  & #playback-volume-panel {
+    & .playback-volume-slider::before {
+      content: "";
+      position: absolute;
+      inset: calc(var(--volume-thumb) / 2) 3px;
+      border-block: 1px solid var(--lt-strong);
+      background: repeating-linear-gradient(0deg, var(--lt-muted) 0 1px, transparent 1px 10%);
+      mask: linear-gradient(to right, black 0 6px, transparent 6px calc(100% - 6px), black calc(100% - 6px));
+      pointer-events: none;
+    }
+    & .playback-volume-rail { border-radius: 0; }
+    /* A locked DAC is not a measured 100% software gain. */
+    & .playback-volume-slider:has(:disabled) .playback-volume-rail { background: var(--lt-line); }
+    & .playback-volume-slider:has(:disabled) .playback-volume-thumb { display: none; }
+    & .playback-volume-thumb {
+      width: 24px;
+      border-radius: 2px;
+      background: linear-gradient(var(--lt-strong) 0 0) center / 16px 2px no-repeat var(--lt-raised);
+      box-shadow: 0 2px var(--lt-line);
+    }
+    & :is(.editable-range-value, .editable-range-number, .playback-volume-state) {
+      border-radius: 0;
+      font-weight: 600;
+      color: var(--lt-ink);
+      background: var(--lt-well);
+    }
+    & .editable-range-value:hover:enabled { color: var(--lt-accent); }
+  }
+  & #playback-order-menu {
+    font-size: 13px;
+    & .playback-order-group h2, & .playback-order-help { font-size: 11px; color: var(--lt-sub); }
+    & .playback-order-group + .playback-order-group { border-color: var(--lt-line); }
+    & .playback-order-option {
+      border-radius: 0;
+      &:hover:enabled { background: var(--lt-raised); }
+      &[aria-checked="true"] {
+        color: var(--lt-ink);
+        background: var(--lt-well);
+        box-shadow: inset 3px 0 var(--lt-mark);
+        font-weight: 600;
+      }
+      &:focus-visible { outline-offset: -2px; }
+      &:active:enabled { border-color: var(--lt-strong); }
+    }
+  }
+
+  @container trail-deck (max-width: 850px) {
+    & .playback-track { grid-column: 1 / 3; }
+    & .playback-utilities { grid-column: 3 / -1; border-left: 0; }
+    & .playback-center { grid-column: 1 / -1; grid-row: 2; padding-inline: 0; }
+  }
+  /* In a short desktop window an extra 70px row would consume the whole
+     film gate. Keep the original transport and all four auxiliary buttons. */
+  @media (min-width: 700px) and (max-height: 640px) {
+    --deck-art: 40px;
+    --deck-inset: clamp(12px, 2vw, 24px);
+    grid-template-columns: minmax(0, 1fr) minmax(245px, 42%) minmax(164px, 26%);
+    min-height: 0;
+    padding: 4px 8px;
+    & .playback-track { grid-column: 1; padding-right: 4px; gap: 4px; }
+    & .playback-utilities { grid-column: 3; padding-left: 3px; gap: 2px; }
+    & .playback-center { grid-area: 1 / 2; grid-template-rows: 35px 34px; padding-inline: 5px; }
+    & .playback-buttons, & .playback-center-controls { gap: 2px; }
+    & .playback-buttons > button { width: 32px; flex-basis: 32px; height: 31px; }
+    & #playback-toggle { width: 43px; flex-basis: 43px; }
+    & .playback-tool { width: 35px; }
+    & #playback-title { font-size: 13px; }
+  }
+  @container trail-deck (max-width: 500px) {
+    & .playback-track { grid-column: 1 / -1; border: 0; padding: 0; }
+    & .playback-utilities { grid-column: 1 / -1; grid-row: 2; min-height: 40px; justify-content: center; padding: 0; }
+    &:not([data-streaming-placeholders-visible="true"]) .playback-stream-placeholder { display: none; }
+    & .playback-center { grid-row: 3; }
+    & .playback-center-controls { gap: 2px; }
+    & .playback-buttons { gap: 2px; }
+    & .playback-buttons > button { width: 34px; flex-basis: 34px; }
+    & #playback-toggle { width: 44px; flex-basis: 44px; }
+  }
+}
+
+/* The signal path opens above the measured deck. On short fitted stages let
+   it overlap the deck before it can cross the Windows caption hit area. */
+html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) #stage.music-app[data-family="lonetrail"] #music-audio-info {
+  --info-bottom: clamp(8px, 100% - 310px, var(--playback-height, 92px) + var(--deck-bottom, 14px) + 12px);
+  container: trail-chain / inline-size;
+  inset-inline: max(clamp(10px, 3%, 48px), (100% - 1560px) / 2);
+  bottom: var(--info-bottom);
+  max-height: min(580px, 100% - var(--info-bottom) - 40px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px clamp(10px, 1.5%, 22px);
+  gap: 10px;
+  border: 1px solid var(--lt-sub);
+  border-top: 3px solid var(--lt-mark);
+  border-radius: var(--lt-radius);
+  background: var(--lt-surface);
+  box-shadow: 0 3px var(--lt-well);
+  color: var(--lt-ink);
+  scrollbar-width: thin;
+  &::before, &::after, & .audio-info-view-controls.optic-rail::before { content: none; }
+
+  /* The close target has its own track, never an overlay on the song title. */
+  & .audio-info-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto fit-content(24%) 42px;
+    grid-template-areas: "copy view transport close";
+    gap: 8px 14px;
+    padding-bottom: 9px;
+    border-bottom-color: var(--lt-sub);
+    background: var(--lt-surface);
+  }
+  & .audio-info-heading-copy { grid-area: copy; }
+  & .audio-info-eyebrow { font: 600 10px/1.25 var(--lt-mono); color: var(--lt-accent); }
+  & .audio-info-header h2 { font: 800 20px/1.25 var(--lt-display); letter-spacing: -.025em; }
+  & .audio-info-track { max-width: 100%; }
+  & .audio-info-view-controls {
+    grid-area: view;
+    min-width: 0;
+    gap: 2px;
+    padding: 0;
+    border: none;
+    border-bottom: 1px solid var(--lt-line);
+    & button { border-radius: 0; font-size: 12px; }
+    & button[aria-pressed="true"] {
+      box-shadow: inset 0 -3px var(--lt-mark);
+      color: var(--lt-ink);
+      font-weight: 700;
+    }
+  }
+  & .audio-info-transport {
+    grid-area: transport;
+    min-width: 0;
+    justify-self: end;
+    padding: 3px 0 3px 8px;
+    border: 0;
+    border-left: 3px solid var(--lt-signal);
+    border-radius: 0;
+    color: var(--lt-sub);
+    font: 600 11px/1.35 var(--lt-mono);
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  & .audio-info-close {
+    grid-area: close;
+    position: static;
+    width: 42px;
+    height: 42px;
+    border: 1px solid var(--lt-sub);
+    border-radius: 2px;
+    color: var(--lt-ink);
+    background: var(--lt-raised);
+    & svg { width: 21px; height: 21px; stroke-width: 2; }
+  }
+  & .audio-info-scroll { min-height: 68px; scrollbar-color: var(--lt-sub) var(--lt-well); }
+  & .audio-info-flow { padding: 0 0 6px; }
+  & .audio-info-card {
+    padding: 12px;
+    border: 1px solid var(--lt-line);
+    border-top: 2px solid var(--lt-signal);
+    background: var(--lt-raised);
+    &[data-active="false"] {
+      border-top: 2px dashed var(--lt-muted);
+      background: var(--lt-surface);
+    }
+    &:hover { box-shadow: none; border-color: var(--lt-mark); }
+  }
+  & .audio-info-index {
+    padding: 2px 5px;
+    background: var(--lt-inverse);
+    color: var(--lt-on-inverse);
+    font: 600 12px/1.25 var(--lt-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  & .audio-info-title { color: var(--lt-ink); overflow-wrap: anywhere; }
+  & .audio-info-value { margin-top: 12px; letter-spacing: -.02em; }
+  & .audio-info-rows { gap: 0; margin-top: 12px; }
+  & .audio-info-row { padding-block: 5px; border-top: 1px solid var(--lt-line); }
+  & :is(.audio-info-row-label, .audio-info-row-value) { overflow-wrap: anywhere; }
+  & .audio-info-footer { padding-top: 6px; border-top: 1px solid var(--lt-line); }
+  & .audio-info-footnote { font: 500 11px/1.4 var(--lt-mono); font-variant-numeric: tabular-nums; }
+  & .audio-info-placeholders button {
+    border-color: var(--lt-line);
+    border-radius: 1px;
+    color: var(--lt-ink);
+    background: var(--lt-raised);
+  }
+  & button:hover:enabled { background: var(--lt-well); color: var(--lt-ink); }
+  & button:active:enabled { box-shadow: inset 0 2px var(--lt-strong); }
+  & button:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: -3px; }
+
+  @container trail-chain (max-width: 690px) {
+    & .audio-info-header {
+      grid-template-columns: minmax(0, 1fr) fit-content(26%) 42px;
+      grid-template-areas: "copy transport close" "view view view";
+      gap: 6px;
+      padding-bottom: 4px;
+    }
+    & .audio-info-view-controls { justify-self: start; }
+    & :is(.audio-info-eyebrow, .audio-info-header h2) { overflow-wrap: anywhere; }
+    & .audio-info-flow { width: 100%; flex-direction: column; }
+    & .audio-info-card { flex: none; min-width: 0; width: 100%; max-width: none; min-height: 0; }
+    & .audio-info-connector { flex-basis: 22px; transform: rotate(90deg); }
+    & .audio-info-footer { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  }
+}
+
+/* The native inputs stay in charge in Windows contrast mode. */
+@media (forced-colors: active) {
+  html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) #stage.music-app[data-family="lonetrail"] {
+    & .music-topnav > button[aria-pressed="true"], & .trail-lights button[aria-pressed="true"] {
+      border-bottom: 3px solid Highlight;
+    }
+    & input[type="checkbox"][role="switch"] {
+      appearance: auto;
+      &::before, &::after { content: none; }
+    }
+    & #music-playback :is(.playback-rail, .playback-fill) { forced-color-adjust: none; background: CanvasText; }
+    & #music-playback .playback-fill { background: Highlight; }
+  }
+}

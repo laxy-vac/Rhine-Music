@@ -10,6 +10,22 @@ const THEME_PRESETS_MAX_BYTES = 2 * 1024 * 1024;
 const THEME_PRESET_LIMIT = 50;
 const THEME_KEYS = Object.freeze(['futurePunkPresets', 'archivePunkPresets']);
 const PROBE_PREFIX = '.rhine-storage-probe-';
+const PREFERENCE_KEYS = new Set([
+  'language', 'theme', 'followSystemTheme', 'entryOnOpen', 'entryWelcome', 'entryIdentity', 'gpuPreference', 'windowAspect',
+  'view', 'spatialLayout', 'trailView', 'catalogFilters', 'style', 'styleProfiles', 'caseProfiles', ...THEME_KEYS,
+  'themeLayoutVersion', 'foobarArchive', 'sortMode', 'quality', 'reduced', 'volume', 'songFade', 'sony', 'sonyParallel',
+  'sonyStreaming', 'output', 'bgm', 'bgmVolume', 'sound', 'soundVolume', 'renderQuality',
+]);
+
+// The preload replaces the renderer snapshot at startup. Keep both projections
+// even while GRID is selected, but never carry over transient catalog entries.
+function selectPreferenceFields(value) {
+  const selected = Object.fromEntries(Object.entries(value).filter(([key]) => PREFERENCE_KEYS.has(key)));
+  if (!['index', 'vault', 'observatory', 'fusion'].includes(selected.trailView)) delete selected.trailView;
+  if (!['array', 'shelf'].includes(selected.spatialLayout)) delete selected.spatialLayout;
+  if (!isRecord(selected.catalogFilters)) delete selected.catalogFilters;
+  return selected;
+}
 
 function requirePath(value, name) {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${name} must be a non-empty path`);
@@ -417,5 +433,6 @@ function createPreferencesStore(layout) {
 module.exports = {
   resolveStorageLayout,
   prepareStorageSync,
+  selectPreferenceFields,
   createPreferencesStore,
 };

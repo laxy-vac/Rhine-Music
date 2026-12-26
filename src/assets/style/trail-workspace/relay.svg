@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 166">
+  <!-- Cut plate: stepped service deck, a pair of steerable reflectors and the
+       receiving mast. Alpha only; the surrounding stock supplies the ink. -->
+  <defs>
+    <g id="dish">
+      <path d="M-19 0h38v-6h-5v-19H7v-5H-7v5h-7v19h-5zM-6-31h12v-15H-6z"/>
+      <g fill="none" stroke="#000" stroke-width="2.3">
+        <path d="M-10-24 0-45l10 21m-19-4h18M-20-6h40m-32-3h24"/>
+        <path d="M-21-4v-9h42v9m-34-9v8M0-13v7m13-7v8" stroke-width="1.1"/>
+      </g>
+      <g transform="translate(0 -49) rotate(31)">
+        <path d="M-53-17Q-40 3-11 7v4h21V8Q39 3 53-17Q4 1-53-17Z"/>
+        <path fill="none" stroke="#000" stroke-width="1.4" d="M-52-17 0-49l52 32M-21-8 0-49 23-8M-47-14l12 10v-7L-22 1v-7L-9 5V-5L0 6 10-5V5L23-6V1L36-11v7l11-10"/>
+        <path d="M-4-51h8v9h-8zM-1-57h2v7h-2z"/>
+      </g>
+      <circle cy="-38" r="6"/>
+    </g>
+    <g id="mast" fill="none" stroke="#000">
+      <path d="M-8 0-2-89H2L8 0M0-89v-32M-12-54H12m-20-19H8" stroke-width="2"/>
+      <path d="M-7 0 6-17l-11-15 9-13-8-10 7-10-5-9 4-8M7 0-6-17 5-32l-9-13 8-10-7-10 5-9-4-8M-39 0 0-87 39 0M-5-100H5"/>
+    </g>
+  </defs>
+  <path opacity=".26" d="M0 136 65 128l50 6 73-7 29 3 106-11 75 11 60-2 16 3 52-2 51-7 21 2 65-16 31 3 55-7 51 3v59H0z"/>
+  <path opacity=".6" d="M0 142 126 135l74 5 55-7 125 5 108-3 25 2 19-6 77-6 7-6 37-4 20 3 29-4 30 1 68-8v59H0z"/>
+  <g opacity=".74">
+    <use href="#dish" transform="translate(624 126) scale(-.41 .41)"/>
+    <use href="#mast" transform="translate(148 137) scale(.51)"/>
+    <path d="M199 140v-13h4v-5h26v9h17v9zm305-4v-8h18v-4h23v12zm225-16v-19h24v19z"/>
+  </g>
+  <use href="#dish" transform="translate(56 143)"/>
+  <use href="#mast" transform="translate(739 122) scale(.94)"/>
+  <path d="M0 142h23v-4h57v-6h13v4h8v8h57v-7h14v4h16v4h39v-4h103v5h98l69-6h26v-4h26v2l66-7 11-6h24v-8h24v8h16v-4h66v-8h24v-4h20v57H0z"/>
+  <g fill="none" stroke="#000" stroke-width="1.5">
+    <path d="M0 131h30v10m62-20v13m-4-8h8m16 16v-21m4 22v-28m1 14 10 13m-11-10c14 9 30 10 39-6m500-9v-13m-2 3h8m41 15v-22h4v23m58-6V85m4 31V93m-13-1h16"/>
+    <path d="M270 141v-6h64v8m-48-8v6m16-6v6m16-6v6M569 136v-9h41v5m-30-5v9m12-9v8m10-8v7" stroke-width="1"/>
+  </g>
+</svg>

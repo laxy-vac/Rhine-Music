@@ -39,6 +39,33 @@ function instances(r) {
 }
 const bytes = a => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
 
+test('ARRAY folds keep every triangle and material seam in three rail draws per camera pass', () => {
+  const live = rack();
+  try {
+    live.update(frame(4.25));
+    const left = live.laneLeftGuide, right = live.laneRightGuide;
+    assert.equal(left.count, right.count);
+    assert.ok(left.count > 1);
+    assert.equal(right.material, live.supportPlateMaterial);
+    assert.equal(right.geometry.groups.length, 0);
+    assert.equal(right.geometry.index, null);
+    assert.equal(right.geometry.attributes.position.count, 32 * 3);
+    assert.deepEqual(left.material, [live.edgeMaterial, live.backstopTopMaterial]);
+    const { index, groups, attributes } = left.geometry;
+    assert.equal(groups.length, 2);
+    assert.equal(index.count, 68 * 3);
+    assert.equal(index.count, attributes.position.count);
+    // Original contour's folded top and lower lip; both end cuts are body.
+    const metal = new Set([2,3,4,5,6,7,8,9,10,12,13,14]);
+    const original = Array.from({ length: index.count }, (_, i) => i);
+    for (const [finish, group] of groups.entries()) {
+      assert.equal(group.materialIndex, finish);
+      assert.deepEqual([...index.array.slice(group.start, group.start + group.count)],
+        original.filter(i => metal.has(Math.floor(i / 6)) === Boolean(finish)));
+    }
+  } finally { live.dispose(); }
+});
+
 test('ARRAY wheel, reversal and stop retain complete Three matrices, color bits and flight handoff', () => {
   const live = rack(), full = rack(), meshes = instances(live), reference = instances(full);
   const check = (packet, snapshot = false) => {

@@ -2393,6 +2393,12 @@
 }
 
 /* Original 460 ms reels; title glyph geometry is measured outside their DOM. */
+.music-app .music-title-rolling,
+.music-app .rn-root > .rn-visual {
+  /* Native text owns the measurement. Keep retargeting the moving faces local
+     without clipping the outgoing glyphs or promoting a layer per letter. */
+  contain: layout style;
+}
 .music-rolling-text,
 .music-rolling-number {
   --rn-blur: 0;
@@ -2455,6 +2461,7 @@
   padding-inline: 0.15em;
   margin-inline-start: -0.15em;
   overflow: hidden;
+  overflow: clip;
   mask-image: linear-gradient(to bottom, transparent, #000 0.02em, #000 calc(100% - 0.02em), transparent);
 }
 .music-title-wheel {

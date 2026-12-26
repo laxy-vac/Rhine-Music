@@ -55,6 +55,7 @@ export class MusicInstanceShadows {
     originals: readonly InstancedMesh[],
     shadowSlots: readonly number[] | ((lights: readonly Light[]) => readonly number[]),
     render: () => void,
+    keepResidentPrefix = false,
   ): void {
     if (this.rendering) {
       render();
@@ -122,7 +123,7 @@ export class MusicInstanceShadows {
 
         const slots = typeof shadowSlots === "function" ? shadowSlots(lights) : shadowSlots;
         return owner.drawList.render(allCopies, slots, () =>
-          originalShadowRender.call(this, lights, shadowScene, camera));
+          originalShadowRender.call(this, lights, shadowScene, camera), undefined, undefined, keepResidentPrefix);
       } finally {
         for (let index = states.length - 1; index >= 0; index -= 1) {
           const state = states[index];

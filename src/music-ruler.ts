@@ -21,6 +21,7 @@ type RulerSlot = {
   markOpacity?: number;
   alpha?: number;
   position?: number;
+  positionText?: string;
   current?: boolean;
   label?: { index: number; title: string; prefix: string | null; step: number };
 };
@@ -45,11 +46,15 @@ function spring(value: number): Spring {
 
 /** Exact critically damped integration keeps reversals continuous. */
 function approach(state: Spring, target: number, seconds: number, instant: boolean, decay: number) {
+  if (state.value === target && state.velocity === 0) return false;
   if (instant || (Math.abs(state.value - target) < 0.001 && Math.abs(state.velocity) < 0.01)) {
     state.value = target;
     state.velocity = 0;
     return false;
   }
+  // update() publishes the new targets synchronously; only animate() advances
+  // time. Don't round-trip a moving spring through a zero-duration integration.
+  if (!seconds) return true;
   const delta = state.value - target;
   const advance = (state.velocity + FREQUENCY * delta) * seconds;
   state.value = target + (delta + advance) * decay;
@@ -283,7 +288,11 @@ export function setupMusicRuler(host: HTMLElement) {
       moving = moving || (!instant && (!revealed || (valid && now < slot.rippleAt + RIPPLE_DURATION)));
       if (slot.position !== slot.x) {
         slot.position = slot.x;
-        slot.button.style.transform = `translate3d(${slot.x.toFixed(3)}px, 0, 0)`;
+        const position = slot.x.toFixed(3);
+        if (position !== slot.positionText) {
+          slot.positionText = position;
+          slot.button.style.transform = `translate3d(${position}px, 0, 0)`;
+        }
       }
       if (slot.alpha !== slot.presence.value) {
         slot.alpha = slot.presence.value;
@@ -370,8 +379,7 @@ export function setupMusicRuler(host: HTMLElement) {
 
   const onResize = () => { measure(); schedule(); };
   const onReduced = () => {
-    render(performance.now(), 0);
-    schedule();
+    if (render(performance.now(), 0)) schedule();
   };
   // The host width is animated by this controller, so observing it would cause
   // self-triggered layout updates. CSS breakpoint sizes only need window resize.
@@ -413,8 +421,7 @@ export function setupMusicRuler(host: HTMLElement) {
       }
       // Metadata refreshes and repeated selection updates do not restart motion.
       populated = populated || items.length > 0;
-      render(now, 0, first, true);
-      schedule();
+      if (render(now, 0, first, true)) schedule();
     },
     destroy() {
       disposed = true;

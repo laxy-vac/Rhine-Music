@@ -3,7 +3,7 @@ const path=require('node:path');
 const fs=require('node:fs/promises');
 const {createHash}=require('node:crypto');
 const {pathToFileURL}=require('node:url');
-const {resolveStorageLayout,prepareStorageSync,createPreferencesStore}=require('./app-storage.cjs');
+const {resolveStorageLayout,prepareStorageSync,createPreferencesStore,selectPreferenceFields}=require('./app-storage.cjs');
 const {createStandardEqPresetStore,registerStandardEqPresetIpc}=require('./standard-eq-presets.cjs');
 const {registerWindowControls}=require('./window-controls.cjs');
 const gpuSelectionModel=require('./gpu-selection.cjs');
@@ -41,7 +41,6 @@ const audioPresetFile=storage.audioPresetFile;
 const audioPresetMaxBytes=16*1024*1024,audioPresetSourceMaxBytes=4*1024*1024;
 const emptyAudioPresetStore=()=>({schemaVersion:1,activeId:null,presets:[],eqBanks:{}});
 let audioPresetStore=emptyAudioPresetStore(),audioPresetStoreExists=false,audioPresetLoadError='',audioPresetFileFingerprint=null,audioPresetSaveTail=Promise.resolve();
-const preferenceKeys=new Set(['language','theme','followSystemTheme','entryOnOpen','entryWelcome','entryIdentity','gpuPreference','windowAspect','view','style','styleProfiles','caseProfiles','futurePunkPresets','archivePunkPresets','themeLayoutVersion','foobarArchive','sortMode','quality','reduced','volume','songFade','sony','sonyParallel','sonyStreaming','output','bgm','bgmVolume','sound','soundVolume','renderQuality']);
 const selectPreferences=value=>{
  if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid preferences');
  const safeValue={...value};
@@ -50,7 +49,7 @@ const selectPreferences=value=>{
   safeValue.entryIdentity=entryPreferencesModel.normalizeEntryText(safeValue.entryIdentity,entryPreferencesModel.defaultEntryIdentity);
  }
  const text=JSON.stringify(safeValue);if(Buffer.byteLength(text,'utf8')>2*1024*1024)throw new Error('Preferences exceed limit');
- const selected=Object.fromEntries(Object.entries(safeValue).filter(([key])=>preferenceKeys.has(key)));
+ const selected=selectPreferenceFields(safeValue);
  if(selected.language!=='zh-CN'&&selected.language!=='en')delete selected.language;
  if(typeof selected.followSystemTheme!=='boolean')delete selected.followSystemTheme;
  if(typeof selected.entryOnOpen!=='boolean')delete selected.entryOnOpen;

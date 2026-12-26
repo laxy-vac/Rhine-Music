@@ -54,7 +54,7 @@ const COLOR_SENTINEL = "__musicInstanceDrawListColor";
 const PREVIOUS_MATRIX_SENTINEL = "__musicInstanceDrawListPreviousMatrix";
 
 // A range override must never modify the logical geometry shared with the
-// selected case, its outgoing copies and shadows. Prefix draws keep that source.
+// selected case, its outgoing copies and shadows. Only private copies qualify.
 const packedSources = new WeakMap<BufferGeometry, BufferGeometry>();
 export function isPackedDraw(geometry: BufferGeometry, source: BufferGeometry): boolean {
   return geometry !== source && packedSources.get(geometry) === source;
@@ -235,6 +235,7 @@ export class MusicInstanceDrawList {
     render: () => void,
     returns?: MusicReturnDraws,
     override?: { mesh: InstancedMesh; slots: readonly number[] },
+    keepResidentPrefix = false,
   ): void {
     if (this.rendering) {
       render();
@@ -267,7 +268,16 @@ export class MusicInstanceDrawList {
         const meshSlots = mesh === override?.mesh ? override.slots : typeof slots === "function" ? slots(mesh) : slots;
         const logicalCount = mesh.count;
         const kind = classify(meshSlots, logicalCount, mesh.instanceMatrix.count);
-        if (kind === "invalid" || (kind === "prefix" && meshSlots.length === logicalCount)) continue;
+        if (kind === "invalid") continue;
+
+        // At a rack end the same visible run can happen to start at zero.
+        // Switching back to the logical geometry for just that frame creates
+        // a second set of VAOs and rebuilds the normal-pass hulls. Repack
+        // current values into the existing draw set, never allocate on a prefix.
+        const resident = kind === "prefix" && keepResidentPrefix && !returns && meshSlots.length &&
+          !mesh.morphTexture && !mesh.geometry.groups.length && !mesh.geometry.morphAttributes.position
+          ? this.getBuffers(mesh, true) : null;
+        if (kind === "prefix" && !resident && meshSlots.length === logicalCount) continue;
 
         const geometry = mesh.geometry;
         state.instanceMatrix = mesh.instanceMatrix as InstanceAttribute;
@@ -276,12 +286,12 @@ export class MusicInstanceDrawList {
         state.count = mesh.count;
         state.geometry = geometry; // only fully captured entries need restoring
 
-        if (kind === "prefix") {
+        if (kind === "prefix" && !resident) {
           mesh.count = meshSlots.length;
           continue;
         }
 
-        const buffers = this.getBuffers(mesh);
+        const buffers = resident ?? this.getBuffers(mesh);
         if (!buffers?.supported || !buffers.drawGeometry || !buffers.packedMatrix) continue;
 
         // Tail membership can differ even for parts sharing a slot list. Keep
@@ -363,7 +373,7 @@ export class MusicInstanceDrawList {
     }
   }
 
-  private getBuffers(mesh: InstancedMesh): MeshBuffers | null {
+  private getBuffers(mesh: InstancedMesh, residentOnly = false): MeshBuffers | null {
     const geometry = mesh.geometry;
     const matrix = mesh.instanceMatrix as InstanceAttribute;
     const color = mesh.instanceColor as InstanceAttribute | null;
@@ -371,6 +381,9 @@ export class MusicInstanceDrawList {
     const capacity = matrix.count;
     const indexVersion = geometry.index?.version ?? null;
     let buffers = this.buffers.get(mesh);
+    if (residentOnly && (!buffers?.drawGeometry ||
+        buffers.drawGeometry.drawRange.start !== geometry.drawRange.start ||
+        buffers.drawGeometry.drawRange.count !== geometry.drawRange.count)) return null;
 
     if (buffers && (
       buffers.sourceGeometry !== geometry ||
@@ -385,6 +398,7 @@ export class MusicInstanceDrawList {
       buffers.capacity !== capacity ||
       !sourceAttributeSignatureMatches(geometry, buffers.sourceAttributes)
     )) {
+      if (residentOnly) return null;
       this.disposeBuffers(buffers);
       this.buffers.delete(mesh);
       buffers = undefined;

@@ -2,7 +2,7 @@ import { uiLanguage } from "./i18n";
 import { futureAppearancePickerMarkup, syncFutureAppearancePicker } from "./future-appearance-picker";
 
 // Only registered designs can be selected, restored or benchmarked.
-const musicDesigns = ["rhine"] as const;
+const musicDesigns = ["rhine", "lonetrail"] as const;
 export type MusicDesign = typeof musicDesigns[number];
 export function isMusicDesign(value: unknown): value is MusicDesign {
   return musicDesigns.some(design => design === value);
@@ -62,11 +62,23 @@ export function normalizeMusicStyle(value: unknown, profiles?: Partial<DesignPro
   const source = isMusicDesign(saved?.design) || saved?.design === undefined
     ? saved ?? profiles?.rhine?.style
     : profiles?.rhine?.style;
-  return { ...defaultMusicStyle, dayPalette: source?.dayPalette === "original" ? "original" : "soft" };
+  return {
+    ...defaultMusicStyle,
+    design: saved?.design === "lonetrail" ? "lonetrail" : "rhine",
+    dayPalette: source?.dayPalette === "original" ? "original" : "soft",
+  };
 }
 
-export function normalizeDesignProfiles(active: MusicStyle, mode: "day" | "night"): DesignProfiles {
-  return { rhine: { style: normalizeMusicStyle(active), mode } };
+export function normalizeDesignProfiles(active: MusicStyle, mode: "day" | "night", saved?: Partial<DesignProfiles>): DesignProfiles {
+  function profile(design: MusicDesign, fallback: DesignProfile["mode"]): DesignProfile {
+    if (active.design === design) return { style: normalizeMusicStyle(active), mode };
+    const other = saved?.[design];
+    return {
+      style: normalizeMusicStyle({ design, dayPalette: other?.style?.dayPalette }),
+      mode: other?.mode === "day" || other?.mode === "night" ? other.mode : fallback,
+    };
+  }
+  return { rhine: profile("rhine", "day"), lonetrail: profile("lonetrail", "night") };
 }
 
 const LANG = () => (uiLanguage() === "en" ? "en" : "zh-CN");
@@ -142,6 +154,12 @@ const RHINE_ORIGINAL_DAY_PALETTE: StylePalette = {
 };
 
 export function stylePalette(style: MusicStyle, mode: "day" | "night"): StylePalette {
+  if (style.design === "lonetrail") return {
+    ...RHINE_PALETTES[mode], ...trailPalette[mode],
+    accent: mode === "day" ? "#BA5511" : "#E18142",
+    surface: mode === "day" ? "#FAF6E8" : "#171516",
+    muted: mode === "day" ? "#5F594E" : "#B5AC9D",
+  };
   if (mode === "day" && style.dayPalette === "original") return { ...RHINE_ORIGINAL_DAY_PALETTE };
   return { ...RHINE_PALETTES[mode] };
 }
@@ -152,12 +170,24 @@ export const accessPalette = {
   night: { bg: "#0B0C0C", fg: "#F5F5F3" },
 } as const;
 
+const trailPalette = {
+  day: { bg: "#F4EEDB", fg: "#1E191C" },
+  night: { bg: "#0A0906", fg: "#F4EEDB" },
+} as const;
+
+export function windowPalette(design: MusicDesign, mode: DesignProfile["mode"]) {
+  return (design === "lonetrail" ? trailPalette : accessPalette)[mode];
+}
+
 export function applyStylePalette(stage: HTMLElement, styleValue: MusicStyle) {
   const style = normalizeMusicStyle(styleValue);
   const root = stage.ownerDocument.documentElement;
-  root.dataset.theme = "access";
+  root.dataset.theme = style.design === "lonetrail" ? "lonetrail" : "access";
   root.dataset.mode = stage.dataset.theme === "night" ? "dark" : "light";
-  stage.dataset.design = style.design;
+  // data-design identifies the existing album-panel / case layout. The visual
+  // family can change without moving that DOM, replacing its inputs or focus.
+  stage.dataset.design = style.caseStyle;
+  stage.dataset.family = style.design;
   stage.dataset.futureDayPalette = style.dayPalette;
 }
 
@@ -175,18 +205,22 @@ function escapeHtml(value: string) {
 }
 
 export function musicAppearanceControlsMarkup(style: MusicStyle, mode: "day" | "night") {
+  if (style.design === "lonetrail") return `<div class="trail-lights" role="group" aria-label="${t("明暗模式", "Appearance")}">
+    <button type="button" data-theme="day" aria-pressed="${mode === "day"}">${t("明", "Light")}</button>
+    <button type="button" data-theme="night" aria-pressed="${mode === "night"}">${t("暗", "Dark")}</button>
+  </div>`;
   return futureAppearancePickerMarkup(style.dayPalette, mode);
 }
 
 function designFamilyMarkup(style: MusicStyle, mode: "day" | "night", followSystemTheme: boolean) {
   const choices = musicDesigns.map(design => {
     const selected = style.design === design;
-    const label = t("莱茵生命：映像", "Rhine Lab: Reflections");
+    const label = design === "lonetrail" ? t("孤星", "Lone Trail") : t("莱茵生命：映像", "Rhine Lab: Reflections");
     return `<button type="button" class="design-family-card${selected ? " is-selected" : ""}" data-style-design="${design}" aria-pressed="${selected}">${escapeHtml(label)}</button>`;
   }).join("");
   return `<header class="design-family-section">
     <div class="design-family-grid" role="group" aria-label="${t("选择主题", "Choose a theme")}">
-      ${choices}<small class="theme-reserved">${t("孤星 · 待接入", "Lone Trail · Coming later")}</small>
+      ${choices}
     </div>
     <div class="theme-mode-controls">
       ${musicAppearanceControlsMarkup(style, mode)}
@@ -213,5 +247,9 @@ export function syncMusicStyleAppearance(
   root.querySelectorAll<HTMLInputElement>("[data-follow-system-theme]").forEach((control) => {
     control.checked = followSystemTheme;
   });
-  syncFutureAppearancePicker(root, style.dayPalette, mode);
+  if (style.design === "lonetrail") {
+    root.querySelectorAll<HTMLButtonElement>(".trail-lights [data-theme]").forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.theme === mode));
+    });
+  } else syncFutureAppearancePicker(root, style.dayPalette, mode);
 }

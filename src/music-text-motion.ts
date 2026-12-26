@@ -1,4 +1,3 @@
-import { formatValue } from "@kitlangton/rolling-number";
 import type { ArchiveNavigation } from "./archive-loop";
 import { containsCjk } from "./html.ts";
 import { archiveReelFrame, createArchiveReels } from "./music-archive-reels.ts";
@@ -95,7 +94,7 @@ export function setupMusicTextMotion(root: HTMLElement) {
           return () => {
             animate = false;
             usingReel = false;
-            controller.clear();
+            controller.clearInk();
             reel.style.display = "none";
             writeReelText(plain, text!);
             plain.style.display = bounded ? "block" : "inline";
@@ -182,6 +181,9 @@ export function setupMusicTextMotion(root: HTMLElement) {
       },
     };
   }
+  // All five counters use the same ungrouped en-US format. Reuse its native
+  // formatter per precision without normalizing options on every wheel step.
+  const integerFormats: Intl.NumberFormat[] = [];
   function number(id: string) {
     const counter = label(id, "number");
     let previous = 1, minimum = 0, text = "";
@@ -189,7 +191,8 @@ export function setupMusicTextMotion(root: HTMLElement) {
       ...counter,
       update(next: number, trend = 0, digits = 2) {
         if (next !== previous || digits !== minimum) {
-          text = formatValue(next, { locales: "en-US", format: { minimumIntegerDigits: digits, useGrouping: false } });
+          const format = integerFormats[digits] ??= new Intl.NumberFormat("en-US", { minimumIntegerDigits: digits, useGrouping: false });
+          text = format.format(next);
           minimum = digits;
         }
         counter.update(text, trend || Math.sign(next - previous));
@@ -204,7 +207,7 @@ export function setupMusicTextMotion(root: HTMLElement) {
   const labels = [current, total, code, genreIndex, genresTotal, genre, genreName, format, artist, meta];
   const refresh = () => labels.forEach(item => item.refresh());
   const changes = new MutationObserver(refresh);
-  changes.observe(root, { attributes: true, attributeFilter: ["data-design", "data-layout", "data-style-text-scale"] });
+  changes.observe(root, { attributes: true, attributeFilter: ["data-design", "data-family", "data-layout", "data-style-text-scale"] });
   document.fonts.addEventListener("loadingdone", refresh);
   void document.fonts.ready.then(refresh);
   window.addEventListener("resize", refresh);

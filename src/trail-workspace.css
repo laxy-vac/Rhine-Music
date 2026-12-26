@@ -1,0 +1,771 @@
+/* Lone Trail · Record jacket / receiver bench. The transport, scrollers and
+   chart interaction still belong to the shared workspace controllers. */
+html[data-theme="lonetrail"][data-mode="light"] #stage.music-app[data-design="rhine"] {
+  :is(#music-lyrics-page, #music-eq-page, #music-player-style-picker, #lyrics-options-dialog) {
+    --lt-bay: var(--lt-raised);
+    --lt-glint: #fffdf3;
+    --lt-paddle: #393533;
+    --lt-paddle-top: #615c53;
+    --lt-paddle-rule: #faf6e8;
+    --lt-scope-trace: var(--lt-mark);
+  }
+  #music-lyrics-page {
+    --lt-bracket: #c2baab;
+    --lt-cast: #2b221e32;
+    --lt-silhouette: #413d35;
+    --lt-horizon:
+      radial-gradient(circle at 7% 91%, #b95831 0 12%, transparent 12.15%),
+      linear-gradient(157deg, transparent 65%, #94a498 65.1% 66%, transparent 66.1% 67%, #c2c7af 67.1%),
+      linear-gradient(157deg, #e5e1ca 0 12%, transparent 12.1%), var(--lt-bg);
+    --lt-aperture: radial-gradient(ellipse 110% 120% at 51% 151%, var(--lt-well) 0 63%, var(--lt-line) 63.1%, transparent 63.3%);
+  }
+}
+html[data-theme="lonetrail"][data-mode="dark"] #stage.music-app[data-design="rhine"] {
+  :is(#music-lyrics-page, #music-eq-page, #music-player-style-picker, #lyrics-options-dialog) {
+    --lt-bay: var(--lt-bg);
+    --lt-glint: #fff7dc22;
+    --lt-paddle: #b7ae9d;
+    --lt-paddle-top: #f4eedb;
+    --lt-paddle-rule: #171516;
+    --lt-scope-trace: var(--lt-signal);
+  }
+  #music-lyrics-page {
+    --lt-bracket: #484341;
+    --lt-cast: #0009;
+    --lt-silhouette: #110f0e;
+    --lt-horizon:
+      radial-gradient(ellipse 180% 93% at 16% 181%, #534132 0 94%, #f7d495 94.3%, #bf7844 94.8%, #99432360 97%, transparent 112%),
+      radial-gradient(ellipse 70% 55% at 24% 92%, #865032, transparent),
+      linear-gradient(168deg, var(--lt-bg), #211e1f 80%);
+    --lt-aperture: radial-gradient(ellipse 120% 80% at 25% 143%, #141315 0 87%, #704728 87.2%, #54362560 88%, transparent 93%);
+  }
+}
+
+html[data-theme="lonetrail"]:is([data-mode="light"], [data-mode="dark"]) #stage.music-app[data-design="rhine"] {
+  :is(#music-lyrics-page, #music-eq-page, #music-player-style-picker, #lyrics-options-dialog) {
+    --lt-lip: color-mix(in srgb, var(--lt-ink) 34%, var(--lt-surface));
+    --lt-slot: inset 0 1px 2px #09070324, 0 1px var(--lt-glint);
+    --lt-key: inset 0 1px var(--lt-glint), 0 1px var(--lt-lip);
+    --lt-scroll: var(--lt-muted) transparent;
+    --optical-rail: var(--lt-muted);
+    --future-edge-hi: var(--lt-lip);
+    color: var(--lt-ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* One pair of print masters. Day is an offset-printed station landscape;
+     night is the same aperture with a grazing light on the far horizon. */
+  #music-lyrics-page.music-player-room {
+    --lt-field: var(--lt-bg);
+    --lt-relay: url("./assets/style/trail-workspace/relay.svg");
+    border: 0;
+    border-radius: 0;
+    background: var(--lt-field);
+    box-shadow: none;
+    backdrop-filter: none;
+    #lyrics-page-content { padding: 0; border: 0; overflow: hidden; }
+    .lyrics-workspace[data-lyrics-surface="listening"] {
+      grid-template-rows: minmax(0, 1fr);
+      gap: 0;
+      background: var(--lt-surface);
+    }
+    .lyrics-cover-column {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      background: var(--lt-horizon);
+      padding: 0;
+      &::before {
+        content: "";
+        position: absolute;
+        inset: auto 0 0;
+        width: 100%;
+        aspect-ratio: 800 / 166;
+        pointer-events: none;
+        background: var(--lt-silhouette);
+        mask: var(--lt-relay) bottom center / contain no-repeat;
+      }
+    }
+    .lyrics-cover-frame {
+      /* A channel and two rolled lips sit outside, never on the printed cover. */
+      --jaw: clamp(3px, 1.6cqmin, 10px);
+      isolation: isolate;
+      width: min(78cqw, 74cqh, 610px);
+      margin: 0 0 5cqh;
+      border: 0;
+      border-radius: 0;
+      background: var(--lt-well);
+      box-shadow: 0 0 0 1px #181619, 0 0 0 var(--jaw) var(--lt-bracket),
+        0 0 0 calc(var(--jaw) + 1px) #12101473, 0 12px 16px var(--lt-cast);
+      &::before, &::after {
+        content: "";
+        position: absolute;
+        pointer-events: none;
+        left: calc(-1 * var(--jaw));
+        right: calc(-1 * var(--jaw));
+      }
+      &::before {
+        bottom: calc(100% + 1px);
+        height: calc(var(--jaw) - 1px);
+        background: linear-gradient(to bottom, var(--lt-glint), transparent 42%, #0004),
+          linear-gradient(90deg, transparent 5%, #181619 5% 13%, transparent 13% 87%, #181619 87% 95%, transparent 95%);
+      }
+      &::after {
+        top: calc(100% + 1px);
+        height: calc(var(--jaw) + 5px);
+        border-bottom: 2px solid #161417;
+        background:
+          repeating-linear-gradient(90deg, #161417b3 0 1px, transparent 1px 3px) 8% center / 14% 50% no-repeat,
+          linear-gradient(#161417 0 0) 90% center / 6% 3px no-repeat,
+          linear-gradient(var(--lt-glint), transparent 22% 62%, #16141730 70%, #16141754), var(--lt-bracket);
+      }
+    }
+    .lyrics-cover, .lyrics-cover-placeholder { border: 0; border-radius: 0; }
+    .lyrics-cover { object-fit: contain; filter: none; opacity: 1; mix-blend-mode: normal; }
+    .lyrics-cover-placeholder {
+      color: var(--lt-sub);
+      font: 800 clamp(28px, 13cqmin, 90px)/1 var(--lt-display);
+      background: radial-gradient(circle, var(--lt-surface) 0 29%, var(--lt-line) 29% 29.5%, transparent 29.5% 62%, var(--lt-line) 62% 62.35%, transparent 62.35%);
+    }
+    .lyrics-main {
+      --gutter: clamp(16px, 3.1vw, 64px);
+      container: transcript / inline-size;
+      grid-template-columns: minmax(0, 1fr);
+      border: 0;
+      border-left: 1px solid var(--lt-line);
+      border-radius: 0;
+      color: var(--lt-ink);
+      background: var(--lt-surface);
+      box-shadow: none;
+      backdrop-filter: none;
+    }
+    .lyrics-main-header { padding: clamp(12px, 2.8vh, 36px) var(--gutter) 0; border: 0; gap: 0; }
+    .lyrics-main-title { min-width: 0; width: 100%; }
+    .lyrics-eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font: 600 11px/1.4 var(--lt-mono);
+      color: var(--lt-sub);
+      letter-spacing: .16em;
+      &::after { content: ""; height: 1px; flex: 1; background: var(--lt-line); }
+    }
+    .lyrics-main-title h2 {
+      margin: 6px 0 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      color: var(--lt-ink);
+      font: 760 clamp(22px, 5.5cqw, 52px)/1.22 var(--lt-display);
+      letter-spacing: -.035em;
+    }
+    .lyrics-sync-tools {
+      position: relative;
+      margin-inline: var(--gutter);
+      padding: 2px 0 9px;
+      min-height: 44px;
+      border: 0;
+      border-bottom: 1px solid var(--lt-line);
+      gap: 8px;
+      flex-wrap: wrap;
+      color: var(--lt-sub);
+      &[data-timed] { border-color: transparent; }
+      &[data-timed]::before, &[data-timed]::after { content: ""; position: absolute; pointer-events: none; }
+      &[data-timed]::before {
+        inset: auto 0 0;
+        height: 2px;
+        background: linear-gradient(90deg, var(--lt-mark) var(--lt-playhead), transparent var(--lt-playhead)),
+          repeating-linear-gradient(90deg, var(--lt-muted) 0 4px, transparent 4px 9px) bottom / 100% 1px no-repeat;
+      }
+      &[data-timed]::after {
+        left: var(--lt-playhead);
+        bottom: -4px;
+        width: 10px;
+        height: 10px;
+        box-sizing: border-box;
+        transform: translateX(-50%);
+        border: 2px solid var(--lt-mark);
+        border-radius: 50%;
+        background: var(--lt-surface);
+        box-shadow: 0 0 0 2px var(--lt-surface);
+      }
+    }
+    .lyrics-line-counter, .lyrics-current-time, .lyrics-line-time, .lyrics-browse-time {
+      font: 500 12px/1.4 var(--lt-mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--lt-sub);
+      white-space: nowrap;
+    }
+    .lyrics-current-time { color: var(--lt-ink); font-size: clamp(12px, 2.5cqw, 17px); }
+    .lyrics-scroll-viewport { margin-block: 12px; }
+    .lyrics-scroll-viewport > .lyrics-scroller {
+      padding-inline: var(--gutter) 108px;
+      scrollbar-color: var(--lt-scroll);
+      &:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: -3px; }
+    }
+    .lyrics-lines { gap: clamp(5px, 1.1vh, 14px); }
+    .lyrics-line {
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      opacity: 1;
+      transition: none;
+    }
+    .lyrics-line-button, .lyrics-untimed-line {
+      grid-template-columns: max-content minmax(0, 1fr);
+      column-gap: clamp(8px, 2.5cqw, 24px);
+      padding: 5px 0;
+      align-items: baseline;
+    }
+    .lyrics-line-time { min-width: 5.5ch; padding: 0; font-size: 11px; }
+    .lyrics-line-text {
+      font-size: clamp(18px, 3.75cqw, 32px);
+      line-height: 1.4;
+      color: var(--lt-sub);
+      letter-spacing: -.01em;
+      transition: none;
+    }
+    .lyrics-line-translation { color: var(--lt-muted); font-size: clamp(13px, 2.2cqw, 16px); }
+    .lyrics-line.is-active {
+      &::before {
+        inset: 5px auto 5px -12px;
+        width: 3px;
+        height: auto;
+        border-radius: 0;
+        background: var(--lt-mark);
+      }
+      .lyrics-line-time { color: var(--lt-accent); font-weight: 700; }
+      .lyrics-line-text { color: var(--lt-ink); font-weight: 700; }
+      .lyrics-line-translation { color: var(--lt-sub); }
+    }
+    .lyrics-line.is-preview:not(.is-active) {
+      opacity: 1;
+      background: none;
+      .lyrics-line-time { text-decoration: underline dashed var(--lt-signal) 2px; text-underline-offset: 4px; }
+      .lyrics-line-text { color: var(--lt-ink); }
+    }
+    .lyrics-line-button:hover .lyrics-line-text { color: var(--lt-accent); }
+    .lyrics-line-button:active { background: var(--lt-raised); }
+    .lyrics-browse-marker { right: 8px; grid-template-columns: minmax(4px, 1fr) 30px max-content; }
+    .lyrics-browse-rule { border-top: 1px dashed var(--lt-signal); opacity: 1; }
+    .lyrics-browse-play {
+      width: 30px;
+      height: 30px;
+      color: var(--lt-on-accent);
+      background: var(--lt-signal);
+      border: 0;
+      border-radius: 2px;
+      &:hover { color: var(--lt-on-inverse); background: var(--lt-inverse); }
+      &:active { box-shadow: inset 0 2px 3px #0006; }
+    }
+    .lyrics-browse-time { color: var(--lt-ink); font-size: 10px; }
+    .lyrics-notice { color: var(--lt-sub); }
+    .lyrics-notice[data-state="error"] .lyrics-notice-text { color: var(--lt-danger); }
+  }
+
+  /* The display canvas retains its renderer, physical dimensions and input.
+     The plain field lets the model and the sampled bands remain distinct. */
+  #music-lyrics-page #player-signal-content {
+    position: relative;
+    container: display-bay / size;
+    .signal-workspace {
+      --ink: var(--lt-ink);
+      --muted: var(--lt-sub);
+      --line: var(--lt-lip);
+      --accent: var(--lt-mark);
+      --page-bg: var(--lt-field);
+    }
+    .signal-viewport { background: var(--lt-field); }
+    .signal-viewport::before, .signal-viewport::after { content: none; }
+    .signal-classic-ground { display: none; }
+    .signal-classic-caption {
+      inset: auto clamp(16px, 4vw, 76px) 14px;
+      padding-top: 8px;
+      border-top: 1px solid var(--lt-lip);
+      small {
+        bottom: calc(100% + 1px);
+        font-size: 11px;
+        font-weight: 650;
+        color: var(--lt-on-inverse);
+        background: var(--lt-inverse);
+      }
+      h2 { font: 760 clamp(20px, 2.5cqw, 42px)/1.18 var(--lt-display); letter-spacing: -.035em; }
+      p { margin: 4px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--lt-sub); }
+      .signal-large-time { font: 600 clamp(20px, 2.4cqw, 38px)/1.1 var(--lt-mono); color: var(--lt-accent); }
+    }
+    .signal-workspace:is([data-signal-mode="2d"], [data-signal-mode="3d"]) {
+      position: relative;
+      &::before {
+        content: attr(data-signal-mode);
+        position: absolute;
+        z-index: 1;
+        top: clamp(12px, 3cqh, 44px);
+        left: clamp(12px, 3cqw, 50px);
+        font: 800 clamp(22px, 5cqmin, 46px)/1 var(--lt-display);
+        text-transform: uppercase;
+        letter-spacing: -.04em;
+        border-inline-start: 5px solid var(--lt-mark);
+        padding-left: .28em;
+        pointer-events: none;
+      }
+      .signal-viewport {
+        background: var(--lt-aperture), var(--lt-field);
+        &::before, &::after {
+          content: "";
+          inset: auto 0 0 auto;
+          width: min(55cqw, 90cqh);
+          aspect-ratio: 800 / 166;
+          background: linear-gradient(90deg, transparent, var(--lt-muted) 8% 92%, transparent);
+          mask: var(--lt-relay) center / contain no-repeat;
+          opacity: .5;
+          transform: translateX(78%);
+        }
+        &::after { inset: auto auto 0 0; transform: translateX(-78%); }
+      }
+    }
+  }
+
+  /* Real panel indices are already supplied by the tab and style controls.
+     The ink block and edge pointer register on that index, not on a slider. */
+  #music-eq-page.music-audio-lab {
+    --future-eq-panel: var(--lt-surface);
+    --future-eq-glass: var(--lt-surface);
+    --future-eq-edge: var(--lt-line);
+    --future-eq-accent: var(--lt-mark);
+    --future-eq-instrument: var(--lt-ink);
+    --future-eq-label: var(--lt-sub);
+    border: 0;
+    border-radius: 0;
+    background: var(--lt-surface);
+    box-shadow: none;
+    &::before, &::after { content: none; }
+    .audio-lab-heading {
+      border-bottom: 1px solid var(--lt-lip);
+      padding-bottom: 0;
+      > div { padding: 4px 0 6px; }
+      > div small { color: var(--lt-sub); font: 500 10px/1.3 var(--lt-mono); letter-spacing: .15em; }
+      h1 { color: var(--lt-ink); font-family: var(--lt-display); font-weight: 800; letter-spacing: -.045em; }
+    }
+    .audio-lab-tabs {
+      gap: 0;
+      align-self: stretch;
+      &::before { content: none; }
+      button {
+        position: relative;
+        align-content: center;
+        border: 0;
+        border-left: 1px solid var(--lt-line);
+        border-radius: 0;
+        color: var(--lt-sub);
+        background: transparent;
+        box-shadow: none;
+        cursor: pointer;
+        small { padding: 3px 4px; font-weight: 600; line-height: 1.1; }
+        span { font-family: var(--lt-display); font-weight: 680; letter-spacing: .025em; }
+        em { color: var(--lt-sub); }
+        &:hover:not([aria-selected="true"]) { background: var(--lt-raised); color: var(--lt-ink); }
+        &[aria-selected="true"] {
+          background: var(--lt-bay);
+          color: var(--lt-ink);
+          box-shadow: inset 0 -2px var(--lt-mark);
+          small { color: var(--lt-on-inverse); background: var(--lt-inverse); }
+          &::after {
+            content: "";
+            position: absolute;
+            bottom: 2px;
+            left: 50%;
+            margin-left: -4px;
+            border: 4px solid transparent;
+            border-bottom-color: var(--lt-mark);
+          }
+        }
+        &:active { background: var(--lt-well); }
+        &:focus-visible { outline-offset: -4px; }
+      }
+    }
+  }
+
+  /* Number windows share a recessed bed. Real values, the existing SVG
+     response, guide coordinates and per-band colours are never synthesized. */
+  #music-eq-page #eq-page-content {
+    scrollbar-color: var(--lt-scroll);
+    :is(.eq-session, .eq-head-controls, .tone-controls) { color: var(--lt-ink); }
+    .eq-engine-choice {
+      padding: 2px;
+      gap: 1px;
+      background: var(--lt-well);
+      border-radius: 2px;
+      box-shadow: var(--lt-slot);
+      button {
+        border: 0;
+        border-radius: 1px;
+        background: transparent;
+        color: var(--lt-sub);
+        box-shadow: none;
+        &[aria-pressed="true"] {
+          background: var(--lt-surface);
+          color: var(--lt-ink);
+          box-shadow: var(--lt-key), inset 0 -2px var(--lt-mark);
+        }
+        &:enabled:hover { color: var(--lt-accent); }
+        &:enabled:active { box-shadow: var(--lt-slot); }
+      }
+    }
+    .eq-controls[aria-busy="true"] .eq-engine-choice { opacity: 1; border-bottom: 1px dashed var(--lt-mark); }
+    :is(.eq-control-error, [data-state="error"], [data-error="true"]) { color: var(--lt-danger); }
+    .eq-workspace {
+      --eq-text: var(--lt-sub);
+      --eq-wash: var(--lt-raised);
+      border: 1px solid var(--lt-lip);
+      border-radius: 2px;
+      background: var(--lt-surface);
+      box-shadow: none;
+    }
+    .eq-response-figure {
+      background: var(--lt-bay);
+      box-shadow: var(--lt-slot);
+      figcaption { color: var(--lt-sub); }
+      figcaption strong { color: var(--lt-ink); letter-spacing: .12em; }
+    }
+    .eq-chart-grid {
+      line { stroke: var(--lt-lip); stroke-opacity: .65; }
+      .eq-grid-minor { stroke: var(--lt-line); stroke-opacity: .9; }
+      .is-zero { stroke: var(--lt-muted); stroke-opacity: 1; }
+      text { fill: var(--lt-sub); }
+    }
+    .eq-response-chart {
+      .eq-response-band-line.is-selected { stroke-opacity: 1; }
+      .eq-response-node { fill: var(--lt-surface); }
+      .eq-handle.is-selected .eq-response-node { fill: var(--lt-mark); stroke: var(--lt-bay); }
+      .eq-coordinate text { fill: var(--lt-accent); }
+      .eq-guide, .eq-coordinate circle { stroke-opacity: 1; }
+    }
+    .eq-columns { scrollbar-color: var(--lt-scroll); }
+    .eq-bank, .eq-bank-heading { background: var(--lt-surface); }
+    .eq-axes { color: var(--lt-sub); }
+    .eq-index::before { border-radius: 0; }
+    .eq-column {
+      &.is-selected { background: var(--lt-bay); box-shadow: inset 3px 0 var(--lt-mark); }
+      &.is-muted :is(strong, .eq-db, .eq-q, .eq-filter-symbol) { opacity: 1; color: var(--lt-muted); }
+      &.is-muted .eq-index { text-decoration-thickness: 2px; }
+      &:not(.is-selected):is(:hover, [data-eq-linked]) { background: var(--lt-well); }
+      button:active { box-shadow: var(--lt-slot); }
+    }
+    .eq-ledger {
+      .eq-axes { background: var(--lt-well); }
+      .eq-column + .eq-column { border-top: 1px solid var(--lt-line); }
+    }
+    .eq-faders {
+      .eq-column.is-selected { box-shadow: inset 0 3px var(--lt-mark); }
+      .eq-column button { border-bottom: 1px solid var(--lt-line); }
+      .eq-axes { align-self: start; }
+    }
+    #eq-inspector {
+      background: var(--lt-raised);
+      color: var(--lt-ink);
+      border-top-color: var(--lt-lip);
+      .eq-value:has(input) {
+        border-bottom: 1px solid var(--lt-lip);
+        border-radius: 1px;
+        background: var(--lt-surface);
+        box-shadow: var(--lt-slot);
+        &:has([aria-invalid="true"]) { border-color: var(--lt-danger); }
+        &:has(:disabled) { border-bottom-style: dashed; }
+        &::after { bottom: -1px; height: 3px; }
+      }
+      .eq-value:has(output) { background: transparent; color: var(--lt-sub); }
+      .eq-actions button { border-radius: 1px; }
+      .eq-actions button[aria-pressed="true"] { background: var(--lt-surface); box-shadow: inset 0 -2px var(--lt-mark); }
+    }
+    :is(.eq-preamp > span, .eq-bandwidth :is(.editable-range-value, .editable-range-number),
+        #tone-settings input[type="number"], #tone-settings .editable-range-value) {
+      color: var(--lt-ink);
+      background: var(--lt-bay);
+      border-radius: 1px;
+      box-shadow: var(--lt-slot);
+      font-variant-numeric: tabular-nums;
+    }
+    #tone-settings .tone-filter-card { border-top-color: var(--lt-lip); }
+    .lsp-native-editor { border-radius: 0; background: var(--lt-bay); border-color: var(--lt-line); }
+    .lsp-native-editor-status, .lsp-eq-description { font-size: 12px; color: var(--lt-sub); }
+    .lsp-native-editor-status[data-state="error"] { color: var(--lt-danger); }
+    .lsp-native-editor-open::before { content: none; }
+  }
+
+  /* The native fader has 15px of dead travel, already removed in --gain-track.
+     Short rules align to ±36 dB and zero; the cap's knife edge is its value. */
+  #music-eq-page #eq-page-editor .eq-graphic-gain input[type="range"] {
+    --lt-tooth: linear-gradient(var(--lt-muted) 0 0);
+    --lt-cap: linear-gradient(to bottom, var(--lt-paddle-top), var(--lt-paddle) 38%, var(--lt-paddle-rule) 39% 53%, var(--lt-paddle) 54% 82%, var(--lt-paddle-top));
+    background:
+      var(--lt-tooth) center / 32px 1px no-repeat,
+      var(--lt-tooth) center top 7px / 21px 1px no-repeat,
+      var(--lt-tooth) center bottom 7px / 21px 1px no-repeat;
+    border-radius: 0;
+    &::-webkit-slider-runnable-track { width: 3px; border-radius: 0; background: var(--gain-track); box-shadow: var(--lt-slot); }
+    &::-webkit-slider-thumb {
+      width: 25px;
+      height: 15px;
+      margin: 0 0 0 -11px;
+      border: 1px solid var(--lt-inverse);
+      border-radius: 2px;
+      background: var(--lt-cap);
+      box-shadow: 0 2px 2px #08060950;
+    }
+    &:enabled:hover::-webkit-slider-thumb { border-color: var(--lt-mark); }
+    &:enabled:active::-webkit-slider-thumb { background: var(--lt-mark); box-shadow: none; }
+    &:focus-visible { outline-offset: -2px; }
+    &:disabled { opacity: .5; }
+  }
+  #music-eq-page :is(#tone-settings, .eq-bandwidth) input[type="range"] {
+    &::-webkit-slider-runnable-track { border-radius: 0; background-color: var(--lt-muted); }
+    &::-webkit-slider-thumb {
+      border-radius: 2px;
+      border: 1px solid var(--lt-inverse);
+      background: linear-gradient(90deg, var(--lt-paddle-top), var(--lt-paddle) 39%, var(--lt-paddle-rule) 40% 56%, var(--lt-paddle) 57%);
+      box-shadow: 0 1px 2px #0004;
+    }
+    &:enabled:hover::-webkit-slider-thumb { border-color: var(--lt-mark); }
+    &:enabled:active::-webkit-slider-thumb { background: var(--lt-mark); }
+  }
+
+  /* Four bound leaves: index, value, and route retain their DOM reading order. */
+  #music-eq-page #audio-lab-details-content .lyrics-details-layout {
+    padding: clamp(4px, 1.2vw, 20px) 0;
+    gap: clamp(8px, 1.3vw, 20px);
+    scrollbar-color: var(--lt-scroll);
+    .lyrics-details-summary {
+      border: 0;
+      border-left: 3px solid var(--lt-mark);
+      background: var(--lt-bay);
+      box-shadow: none;
+    }
+    .lyrics-transport-state { font-size: 12px; font-weight: 600; }
+    .lyrics-state-dot {
+      border-color: var(--lt-muted);
+      border-radius: 1px;
+      box-shadow: none;
+      &.is-playing { background: var(--lt-signal); border-color: var(--lt-signal); }
+      &.is-error { background: var(--lt-danger); border-color: var(--lt-danger); }
+    }
+    .lyrics-track-reference {
+      font: 700 clamp(16px, 1.65vw, 27px)/1.3 var(--lt-display);
+      letter-spacing: -.02em;
+      color: var(--lt-ink);
+    }
+    .lyrics-data-heading {
+      font-weight: 700;
+      color: var(--lt-ink);
+      &::before { color: var(--lt-accent); font: 750 18px/1.2 var(--lt-mono); }
+    }
+    .lyrics-details-cards { align-items: stretch; }
+    .lyrics-details-cards > .lyrics-data-block, .lyrics-details-metadata { border-top-color: var(--lt-lip); }
+    .lyrics-data-row { border-bottom-color: var(--lt-line); }
+    .lyrics-archive-key { font: 600 12px/1.5 var(--lt-mono); color: var(--lt-sub); }
+    .lyrics-link-stage { color: var(--lt-sub); border-top: 1px dashed var(--lt-lip); }
+  }
+
+  /* The analyzer reads these properties on its own root. Its only axes and
+     grid are those drawn by signal-page from the measured Fs / FFT / dBFS. */
+  #music-eq-page #music-signal-page #signal-page-content {
+    border: 0;
+    padding-top: 0;
+    .signal-workspace[data-signal-surface="spectrum"] {
+      --spectrum-surface: var(--lt-bay);
+      --spectrum-panel: var(--lt-surface);
+      --spectrum-grid: var(--lt-lip);
+      --spectrum-minor: var(--lt-line);
+      --spectrum-muted: var(--lt-sub);
+      --spectrum-trace: var(--lt-scope-trace);
+      border: 0;
+      border-radius: 0;
+      background: var(--lt-surface);
+      box-shadow: none;
+      overflow: auto;
+      scrollbar-color: var(--lt-scroll);
+      grid-template-rows: auto auto minmax(150px, 1fr) auto;
+    }
+    .signal-toolbar { padding: 4px 0 8px; gap: 6px; }
+    .signal-ident { font: 700 13px/1.3 var(--lt-display); letter-spacing: .02em; color: var(--lt-ink); }
+    .signal-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      border: 0;
+      background: transparent;
+      color: var(--lt-sub);
+      font: 500 11px/1.3 var(--lt-mono);
+      &::before { content: ""; width: 6px; height: 6px; border: 1px solid var(--lt-muted); }
+      &[data-live="true"]::before { border-color: var(--lt-signal); background: var(--lt-signal); }
+    }
+    .spectrum-readouts {
+      background: var(--lt-raised);
+      > div { border-color: var(--lt-line); }
+      dt { color: var(--lt-sub); font-family: var(--lt-mono); }
+      dd { color: var(--lt-ink); font: 620 clamp(14px, 1.6vw, 26px)/1.2 var(--lt-mono); }
+      [data-spectrum-readout="peak"] { color: var(--lt-accent); }
+      dd.is-over { color: var(--lt-danger); }
+    }
+    .signal-viewport { background: var(--lt-bay); box-shadow: var(--lt-slot); }
+    .signal-spectrum-caption { padding-inline: 0; background: var(--lt-surface); }
+    .signal-probe { white-space: normal; color: var(--lt-accent); }
+    .signal-freeze[aria-pressed="true"] { color: var(--lt-ink); box-shadow: inset 3px 0 var(--lt-mark); background: var(--lt-raised); }
+  }
+
+  /* The picker, per-track options and preset plate stay in their original
+     overlay hosts. No page-level clipping or simulated controls. */
+  #music-player-style-picker, #lyrics-options-dialog .lyrics-preference-dialog,
+  #music-eq-page #eq-preset-panel, :is(#music-eq-page, #lyrics-options-dialog) .settings-select-menu {
+    border: 1px solid var(--lt-lip);
+    border-radius: 2px;
+    background: var(--lt-surface);
+    color: var(--lt-ink);
+    box-shadow: 0 3px 0 var(--lt-well), 0 8px 18px #07060524;
+    backdrop-filter: none;
+    scrollbar-color: var(--lt-scroll);
+    h2 { font-family: var(--lt-display); font-weight: 750; letter-spacing: -.025em; }
+  }
+  #music-player-style-picker {
+    > header small, > footer { color: var(--lt-sub); font: 11px/1.35 var(--lt-mono); }
+    > header button { border-radius: 1px; }
+    > header button:hover { background: var(--lt-well); }
+    .player-style-card {
+      box-sizing: border-box;
+      border: 1px solid var(--lt-line);
+      border-radius: 1px;
+      color: var(--lt-sub);
+      background: var(--lt-surface);
+      box-shadow: none;
+      cursor: pointer;
+      &:hover { border-color: var(--lt-muted); }
+      &:active { box-shadow: var(--lt-slot); }
+      &[aria-pressed="true"] {
+        border-color: var(--lt-mark);
+        color: var(--lt-ink);
+        box-shadow: inset 0 -2px var(--lt-mark);
+        .player-style-caption small { background: var(--lt-inverse); color: var(--lt-on-inverse); }
+      }
+    }
+    .player-style-preview { background: var(--lt-bg); }
+    .player-style-caption { align-self: stretch; font: 700 12px/1.3 var(--lt-display); }
+    .player-style-caption small { padding: 2px 4px; font: 600 11px/1.2 var(--lt-mono); }
+    .player-style-check { color: var(--lt-accent); font-size: 14px; }
+  }
+  #lyrics-options-dialog {
+    background: color-mix(in srgb, var(--lt-bg) 74%, transparent);
+    backdrop-filter: none;
+    --future-lyrics-instrument: var(--lt-ink);
+    --future-lyrics-label: var(--lt-sub);
+    --future-lyrics-edge: var(--lt-line);
+    --future-lyrics-control: var(--lt-surface);
+    --future-lyrics-glass: var(--lt-surface);
+    .lyrics-preference-track, .lyrics-help, .lyrics-search-outcome, .lyrics-candidate-text span,
+    .lyrics-candidate-card > small { color: var(--lt-sub); font-size: 12px; }
+    .lyrics-candidate-text strong, .lyrics-data-heading { color: var(--lt-ink); font-size: 13px; }
+    .lyrics-search-outcome[data-status="error"] > span { color: var(--lt-danger); }
+    .lyrics-dialog-toolbar { padding-bottom: 0; border-bottom: 1px solid var(--lt-lip); }
+    .lyrics-dialog-tab {
+      background: transparent;
+      color: var(--lt-sub);
+      border: 0;
+      border-radius: 0;
+      transition: none;
+      &:hover:not([aria-selected="true"]) { background: var(--lt-well); color: var(--lt-ink); }
+      &[aria-selected="true"] { background: var(--lt-bay); box-shadow: inset 0 -3px var(--lt-mark); color: var(--lt-ink); }
+    }
+    .lyrics-offset-controls input { font-family: var(--lt-mono); }
+  }
+  #music-eq-page #eq-preset-panel {
+    :is(.processing-preset-actions, .standard-eq-folder) button { border-radius: 1px; }
+    :is([data-standard-eq-action="save"], [data-processing-preset-action="save"]):enabled {
+      background: var(--lt-inverse);
+      color: var(--lt-on-inverse);
+    }
+  }
+  :is(#music-lyrics-page, #music-eq-page, #music-player-style-picker, #lyrics-options-dialog) {
+    :is(.lyrics-quiet-button, .lyrics-primary-button, .lyrics-offset-nudge, .lyrics-import-button, .lyrics-source-settings-link,
+        .lyrics-preference-close, .eq-preset-trigger, .settings-select-trigger, .lsp-native-editor-open, .signal-freeze) {
+      background: var(--lt-surface);
+      border: 1px solid var(--lt-lip);
+      border-radius: 2px;
+      color: var(--lt-ink);
+      box-shadow: var(--lt-key);
+      transition: none;
+      &:not(:disabled, [aria-disabled="true"]):hover { background: var(--lt-raised); border-color: var(--lt-strong); color: var(--lt-ink); }
+      &:not(:disabled, [aria-disabled="true"]):active, &[aria-expanded="true"] { background: var(--lt-well); box-shadow: var(--lt-slot); }
+      &:is(:disabled, [aria-disabled="true"]) { color: var(--lt-muted); border: 1px dashed var(--lt-lip); box-shadow: none; opacity: 1; cursor: not-allowed; }
+    }
+    :is(.lyrics-quiet-button, .lyrics-primary-button, .lyrics-offset-nudge, .lyrics-import-button, .lyrics-source-settings-link, .signal-freeze) {
+      min-height: 30px;
+      font-size: 12px;
+    }
+    :is(.lyrics-primary-button, .lyrics-retry-button):enabled:not([aria-disabled="true"]) {
+      color: var(--lt-on-inverse);
+      background: var(--lt-inverse);
+      &:hover { color: var(--lt-on-accent); background: var(--lt-mark); }
+    }
+    :is(.lyrics-source-select, .lyrics-query-input, .lyrics-offset-controls input, #eq-preset-panel input[type="text"]) {
+      background: var(--lt-bay);
+      color: var(--lt-ink);
+      border: 1px solid var(--lt-lip);
+      border-radius: 1px;
+      box-shadow: var(--lt-slot);
+      font-size: 12px;
+      &::placeholder { color: var(--lt-muted); opacity: 1; }
+    }
+    .settings-select-option {
+      border-radius: 0;
+      color: var(--lt-ink);
+      transition: none;
+      &:not([aria-disabled="true"]):is(.is-active, :hover) { background: var(--lt-well); border-color: var(--lt-muted); }
+      &[aria-selected="true"] { box-shadow: inset 3px 0 var(--lt-mark); background: var(--lt-raised); }
+    }
+    :is(button, input, select, summary):focus-visible, .lyrics-import-button:focus-within {
+      outline: 2px solid var(--lt-focus);
+      outline-offset: 2px;
+    }
+    .eq-column button:focus-visible, .lyrics-line-button:focus-visible { outline-offset: -2px; }
+    .eq-value:focus-within { outline: 2px solid var(--lt-focus); outline-offset: 1px; }
+    .eq-value input:focus-visible { outline: none; }
+  }
+
+  /* The player can also occupy the short lower half of a portrait window.
+     Adapt to the transcript's actual measure, not just the desktop width. */
+  @container transcript (width < 420px) {
+    #music-lyrics-page.music-player-room {
+      .lyrics-line-button, .lyrics-untimed-line { grid-template-columns: minmax(0, 1fr); row-gap: 3px; }
+      .lyrics-line-time { grid-row: auto; }
+      .lyrics-line-translation { grid-column: 1; }
+      .lyrics-scroll-viewport > .lyrics-scroller { padding-inline: var(--gutter) 90px; }
+      .lyrics-browse-marker { width: 84px; min-width: 84px; grid-template-columns: 28px max-content; right: 4px; }
+      .lyrics-browse-rule { display: none; }
+      .lyrics-browse-play { width: 28px; height: 28px; }
+      .lyrics-line-text { font-size: 17px; }
+      .lyrics-return-current { padding: 3px 6px; font-size: 11px; }
+    }
+  }
+  @container display-bay (height < 310px) {
+    #music-lyrics-page #player-signal-content .signal-classic-caption {
+      bottom: 6px;
+      padding-top: 6px;
+      h2, .signal-large-time { font-size: 17px; }
+      small { padding: 2px 6px; }
+    }
+  }
+  @media (height < 650px) {
+    #music-lyrics-page.music-player-room {
+      .lyrics-main-header { padding-top: 8px; }
+      .lyrics-main-title h2 { margin-top: 2px; font-size: 22px; }
+      .lyrics-sync-tools { min-height: 34px; padding-bottom: 6px; }
+      .lyrics-scroll-viewport { margin-block: 6px; }
+    }
+    #music-eq-page #music-signal-page #signal-page-content .spectrum-readouts > div { padding-block: 4px; }
+  }
+  @media (width < 740px) and (height > 640px) {
+    #music-lyrics-page.music-player-room .lyrics-workspace[data-lyrics-surface="listening"] {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(100px, 30%) minmax(0, 1fr);
+      .lyrics-main { border: 0; }
+    }
+  }
+}

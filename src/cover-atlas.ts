@@ -51,6 +51,16 @@ const MAX_DECODED_COVERS = 48;
 const EXPENSIVE_DECODE_PIXELS = 4 * COVER_PAINT_SIZE * COVER_PAINT_SIZE;
 const EXPENSIVE_DECODE_SLOTS = 8;
 
+// Only the native print layout, with no resizing, custom mip chain or update
+// hook. Unusual samplers and other renderers keep the original upload path.
+function isNativePrint(renderer: THREE.WebGLRenderer, texture: THREE.CanvasTexture) {
+  return THREE.REVISION === "183" && renderer.capabilities?.maxTextureSize >= COVER_PAINT_SIZE &&
+    texture.image.width === COVER_PAINT_SIZE && texture.image.height === COVER_PAINT_SIZE &&
+    texture.flipY && !texture.premultiplyAlpha && texture.colorSpace === THREE.SRGBColorSpace &&
+    texture.type === THREE.UnsignedByteType && texture.format === THREE.RGBAFormat &&
+    texture.generateMipmaps && !texture.mipmaps.length && !texture.onUpdate && texture.source.dataReady;
+}
+
 const trackCovers = new WeakMap<MusicDisplayEntry, ArchiveRecord>();
 
 /** Project only a track-specific cover. Album navigation, labels, and missing
@@ -1008,23 +1018,12 @@ export class CoverAtlas {
     const upload = this.selectedUpload!;
     this.selectedUpload = undefined;
     const { cover, version, storage } = upload, { texture } = cover;
-    if (!this.streamSelected || !this.selected.visible || this.selected.parent?.visible === false ||
+    if (!this.selected.visible || this.selected.parent?.visible === false ||
         this.selectedSnapshotLease?.value !== cover || this.selected.material.map !== texture ||
-        texture.version !== version || !texture.source.dataReady || !renderer.properties?.has(this.atlas) ||
-        renderer.properties.has(this.selectedStripe) || !renderer.properties.get ||
-        cover.canvas !== texture.image || cover.canvas.width !== COVER_PAINT_SIZE || cover.canvas.height !== COVER_PAINT_SIZE ||
-        renderer.getContext().isContextLost()) return;
+        texture.version !== version || !this.canCopyPrintRows(renderer, cover)) return;
     const resident = renderer.properties.get(texture) as ResidentPrint;
     if (resident.__version === version || (storage && (resident.__webglTexture !== storage ||
         resident.__version !== version - 1))) return;
-    // r183's DOM copy restores these only on success. Read the same five
-    // mirrored client states as Three so an exception cannot leave a nonzero
-    // skip offset on the ordinary full-image fallback or a later atlas copy.
-    const gl = renderer.getContext() as WebGL2RenderingContext;
-    if (gl.UNPACK_SKIP_ROWS === undefined) return;
-    const unpack = [gl.UNPACK_ROW_LENGTH, gl.UNPACK_IMAGE_HEIGHT, gl.UNPACK_SKIP_PIXELS,
-      gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_IMAGES];
-    const previous = unpack.map(key => gl.getParameter(key));
     try {
       this.allocatePrint(renderer, texture);
       if (!resident.__webglTexture || resident.__version !== version ||
@@ -1032,26 +1031,62 @@ export class CoverAtlas {
         texture.needsUpdate = true;
         return;
       }
-      this.selectedStripe.image = cover.canvas;
-      for (let row = upload.row; row < COVER_PAINT_SIZE; row += STRIPE) {
-        this.uploadStripe(renderer, cover, row, this.selectedRegion);
-        if (texture.version !== version) return;
-      }
+      if (!this.copyPrintRows(renderer, cover, upload.row, COVER_PAINT_SIZE)) texture.needsUpdate = true;
     } catch {
       // initTexture may already have acknowledged the new version. Restore
       // the full-image upload on the first ordinary material bind this frame.
       texture.needsUpdate = true;
+    }
+  }
+
+  private canCopyPrintRows(renderer: THREE.WebGLRenderer, { texture, canvas }: SnapshotCover) {
+    if (!this.streamSelected || this.selectedStripe.image || !renderer.properties?.has(this.atlas) ||
+        renderer.properties.has(this.selectedStripe) || !renderer.properties.get || !texture.source.dataReady ||
+        canvas !== texture.image || canvas.width !== COVER_PAINT_SIZE || canvas.height !== COVER_PAINT_SIZE) return false;
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    return gl.UNPACK_SKIP_ROWS !== undefined && !gl.isContextLost();
+  }
+
+  private copyPrintRows(renderer: THREE.WebGLRenderer, cover: SnapshotCover, first: number, end: number,
+    job?: CoverPrediction) {
+    // r183's DOM copy restores these only on success. A failed prediction must
+    // not leave a skip offset on the next real selection or atlas upload.
+    const gl = renderer.getContext() as WebGL2RenderingContext, version = cover.texture.version;
+    const unpack = [gl.UNPACK_ROW_LENGTH, gl.UNPACK_IMAGE_HEIGHT, gl.UNPACK_SKIP_PIXELS,
+      gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_IMAGES];
+    const previous = unpack.map(key => gl.getParameter(key));
+    try {
+      this.selectedStripe.image = cover.canvas;
+      for (let row = first; row < end; row += STRIPE) {
+        this.uploadStripe(renderer, cover, row, this.selectedRegion);
+        if (cover.texture.version !== version || (job && job !== this.prediction)) return false;
+      }
+      return true;
+    } catch (error) {
       for (let i = 0; i < unpack.length; i++) gl.pixelStorei(unpack[i], previous[i]);
+      throw error;
     } finally {
       this.selectedStripe.image = null;
     }
   }
 
   private allocatePrint(renderer: THREE.WebGLRenderer, texture: THREE.CanvasTexture) {
-    // r183 allocates the final mip chain without replacing existing level zero.
-    texture.source.dataReady = false;
+    // r183 computes the storage key and level count with generateMipmaps on.
+    // Supplying the base level explicitly then suppresses generateMipmap on
+    // empty or recycled pixels. dataReady=false uploads no level; the final
+    // stripe still rebuilds the whole chain before it can be sampled.
+    const { mipmaps, generateMipmaps, source } = texture;
+    const ready = source.dataReady, manualBase = isNativePrint(renderer, texture);
+    if (manualBase) texture.mipmaps = [texture.image];
+    source.dataReady = false;
     try { renderer.initTexture(texture); }
-    finally { texture.source.dataReady = true; }
+    finally {
+      source.dataReady = ready;
+      if (manualBase) {
+        texture.mipmaps = mipmaps;
+        texture.generateMipmaps = generateMipmaps;
+      }
+    }
   }
 
   private uploadStripe(renderer: THREE.WebGLRenderer, { texture, canvas }: SnapshotCover, row: number, region: THREE.Box2 | null = null) {
@@ -1103,16 +1138,29 @@ export class CoverAtlas {
         job.version = texture.version;
         return;
       }
-      if (!renderer.properties.has(job.lease.value.texture)) return this.endPrediction();
-      for (let i = 0; i < STRIPES_PER_FRAME; i++) {
-        this.uploadStripe(renderer, job.lease.value, job.row);
+      const cover = job.lease.value;
+      if (!renderer.properties.has(cover.texture)) return this.endPrediction();
+      // Worker sheets are already complete and immutable. Use the same DOM
+      // subregion as a real pick, without blitting each strip to a 2D canvas.
+      if (job.storage && cover.decodedImage?.printed && cover.decodedImage.source === cover.canvas &&
+          isNativePrint(renderer, cover.texture) && this.canCopyPrintRows(renderer, cover)) {
+        const resident = renderer.properties.get(cover.texture) as ResidentPrint;
+        if (resident.__webglTexture !== job.storage || resident.__version !== job.version ||
+            cover.texture.version !== job.version) return this.endPrediction();
+        const end = job.row + STRIPES_PER_FRAME * STRIPE;
+        const completed = this.copyPrintRows(renderer, cover, job.row, end, job);
+        if (this.prediction !== job) return;
+        if (!completed) return this.endPrediction();
+        job.row = end;
+      } else for (let i = 0; i < STRIPES_PER_FRAME; i++) {
+        this.uploadStripe(renderer, cover, job.row);
         if (this.prediction !== job) return;
         job.row += STRIPE;
       }
       if (job.row === COVER_PAINT_SIZE) this.endPrediction(true);
     } catch {
       // Speculation must not prevent presentation of the current record.
-      this.endPrediction();
+      if (this.prediction === job) this.endPrediction();
     }
   }
 

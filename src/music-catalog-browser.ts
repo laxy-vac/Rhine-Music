@@ -91,7 +91,9 @@ export function setupCatalogBrowser(
   initialTab: CatalogBrowserTab = "shelves",
 ): { refresh(): void; destroy(): void } {
   const root = makeElement("section", "catalog-browser");
-  root.setAttribute("aria-label", text("搜索、货架与筛选", "Search, shelves and filters"));
+  const groups = host.ownerDocument.documentElement.dataset.theme === "lonetrail";
+  const unit = groups ? "分组" : "货架";
+  root.setAttribute("aria-label", text(`搜索、${unit}与筛选`, groups ? "Search, groups and filters" : "Search, shelves and filters"));
   root.lang = uiLanguage();
   host.append(root);
 
@@ -266,10 +268,10 @@ export function setupCatalogBrowser(
   function buildTabList(): HTMLElement {
     const tabList = makeElement("div", "catalog-browser__tabs");
     tabList.setAttribute("role", "tablist");
-    tabList.setAttribute("aria-label", text("货架浏览方式", "Catalog view"));
+    tabList.setAttribute("aria-label", text(`${unit}浏览方式`, "Catalog view"));
     const tabs: { id: CatalogBrowserTab; label: string }[] = [
       ...(searchPanel ? [{ id: "search" as const, label: text("专辑与歌曲", "Albums and tracks") }] : []),
-      { id: "shelves", label: text("货架定位", "Find a shelf") },
+      { id: "shelves", label: text(`${unit}定位`, groups ? "Find a group" : "Find a shelf") },
       { id: "filters", label: text("筛选展示", "Filter the view") },
     ];
     for (const tab of tabs) {
@@ -342,7 +344,7 @@ export function setupCatalogBrowser(
     const toolbar = makeElement("div", "catalog-browser__toolbar");
     addSearchControl(
       toolbar,
-      text("搜索货架名称", "Search shelf names"),
+      text(`搜索${unit}名称`, groups ? "Search group names" : "Search shelf names"),
       shelfQuery,
       "shelf-search",
       (value) => {
@@ -358,8 +360,8 @@ export function setupCatalogBrowser(
       const empty = makeElement("div", "catalog-browser__empty");
       const message = makeElement("p");
       message.textContent = snapshot.shelves.length === 0
-        ? text("当前没有可定位的货架。", "There are no shelves to browse right now.")
-        : text("没有匹配的货架名称。", "No shelf names match this search.");
+        ? text(`当前没有可定位的${unit}。`, groups ? "There are no groups to browse right now." : "There are no shelves to browse right now.")
+        : text(`没有匹配的${unit}名称。`, groups ? "No group names match this search." : "No shelf names match this search.");
       empty.append(message);
       if (shelfQuery) {
         const clearSearch = makeButton(text("清除搜索", "Clear search"), "catalog-browser__empty-action");
@@ -387,7 +389,7 @@ export function setupCatalogBrowser(
 
     const list = makeElement("div", "catalog-browser__shelf-list");
     list.setAttribute("role", "list");
-    list.setAttribute("aria-label", text("物理货架", "Physical shelves"));
+    list.setAttribute("aria-label", groups ? text("曲库分组", "Library groups") : text("物理货架", "Physical shelves"));
     list.dataset.catalogScroll = "list:shelves";
     for (const shelf of shelves) {
       const listItem = makeElement("div", "catalog-browser__shelf-row");
@@ -397,8 +399,8 @@ export function setupCatalogBrowser(
       item.dataset.catalogFocus = `shelf:${shelf.entryKey}`;
       item.setAttribute("aria-current", shelf.current ? "location" : "false");
       item.setAttribute("aria-label", text(
-        `第${shelf.index + 1}号货架，${shelf.name}，${shelf.entryCount}个条目${shelf.current ? "，当前货架" : ""}`,
-        `Shelf ${shelf.index + 1}, ${shelf.name}, ${shelf.entryCount} entries${shelf.current ? ", current shelf" : ""}`,
+        `第${shelf.index + 1}号${unit}，${shelf.name}，${shelf.entryCount}个条目${shelf.current ? "，当前" + unit : ""}`,
+        `${groups ? "Group" : "Shelf"} ${shelf.index + 1}, ${shelf.name}, ${shelf.entryCount} entries${shelf.current ? ", current" : ""}`,
       ));
       const index = makeElement("span", "catalog-browser__shelf-index");
       index.textContent = `#${String(shelf.index + 1).padStart(3, "0")}`;
@@ -409,7 +411,7 @@ export function setupCatalogBrowser(
       meta.textContent = text(`${shelf.entryCount} 个条目`, `${shelf.entryCount} entries`);
       copy.append(name, meta);
       const state = makeElement("span", "catalog-browser__shelf-state");
-      state.textContent = shelf.current ? text("当前货架", "Current") : text("定位", "Go to shelf");
+      state.textContent = shelf.current ? text("当前" + unit, "Current") : text("定位", groups ? "Go to group" : "Go to shelf");
       item.append(index, copy, state);
       item.addEventListener("click", (event) => {
         event.stopPropagation();

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as T from 'three';
 import { MusicInstanceDrawList } from '../src/music-instance-draw-list.ts';
+import { MusicInstanceShadows } from '../src/music-instance-shadows.ts';
 
 function fixture(t) {
   const list = new MusicInstanceDrawList(), geometry = new T.BoxGeometry(), material = new T.MeshBasicMaterial();
@@ -54,4 +55,49 @@ test('unchanged packed values skip writes; unconsumed dirty tails survive shrink
     assert.deepEqual(packed.updateRanges, [{ start:1, count:44 }]);
   });
   list.render([a], [3,1,2], () => assert.equal(packed.array[44], 99));
+});
+
+test('ARRAY rack ends retain the warmed camera and independent caster pools, not their last values', t => {
+  const {a, b, list, geometry, source, tile} = fixture(t);
+  geometry.clearGroups();
+  const scene = new T.Scene(), shadows = new MusicInstanceShadows();
+  scene.add(a, b); a.castShadow = true;
+  t.after(() => shadows.dispose());
+  let light, camera, active;
+  const renderer = {shadowMap: {enabled:true, autoUpdate:true, render() {
+    const copy = scene.children.find(m => m.userData.musicInstanceShadowCopy);
+    light ??= copy.geometry;
+    assert.equal(copy.geometry, light);
+    assert.notEqual(copy.geometry, camera);
+    assert.equal(copy.count, 3);
+    assert.deepEqual(Array.from(copy.geometry.attributes.tile.array.slice(0,3)), active);
+  }}};
+  function draw(slots, casters, check) {
+    active = casters.map(i => tile.getX(i));
+    shadows.render(renderer,scene,[a,b],casters,()=>list.render([a,b],slots,()=>{
+      camera ??= a.geometry;
+      assert.equal(a.geometry, camera); assert.notEqual(camera, geometry);
+      assert.equal(a.instanceMatrix, b.instanceMatrix);
+      assert.deepEqual(Array.from(a.geometry.attributes.tile.array.slice(0,a.count)),slots.map(i=>tile.getX(i)));
+      renderer.shadowMap.render([{}],scene,{});
+      check?.();
+    },undefined,undefined,true),true);
+  }
+  const cold = () => { assert.equal(a.geometry,geometry); assert.equal(a.count,2); };
+  list.render([a,b],[0,1],cold,undefined,undefined,true);
+  draw([2,3],[1,2,3]);
+  source.array[12] = 45; tile.setX(0,72); a.instanceColor.setX(0,.6);
+  assert.throws(()=>draw([0,1],[0,1,2],()=>{
+    assert.equal(a.instanceMatrix.array[12],45); assert.equal(a.instanceColor.getX(0), Math.fround(.6));
+    throw Error('interrupted');
+  }),/interrupted/);
+  assert.equal(a.geometry, geometry); assert.equal(a.instanceMatrix,source); assert.equal(a.count,4);
+  assert.deepEqual(scene.children,[a,b]);
+  draw([0,1,2,3],[0,1,2]);
+  list.render([a,b],[0,1],cold); // Other layouts retain their normal prefix shortcut.
+  geometry.setDrawRange(0,6);
+  list.render([a,b],[0,1],cold,undefined,undefined,true);
+  geometry.setDrawRange(0,Infinity); geometry.attributes.position.needsUpdate=true;
+  list.render([a,b],[0,1],cold,undefined,undefined,true);
+  list.render([a,b],[3,2],()=>assert.notEqual(a.geometry,camera));
 });

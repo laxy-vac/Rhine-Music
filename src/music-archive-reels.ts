@@ -190,8 +190,9 @@ export function createArchiveReels(host: HTMLElement, numeric: boolean, capacity
     return glyphs;
   };
   let origin = 0;
-  const clear = () => {
-    invalidate();
+  // A wrapped neighbor retires the visible wheels, not every previously
+  // measured run. The next read still checks its live box and full font key.
+  const clearInk = () => {
     if (!slots.size) return;
     for (const slot of slots.values()) {
       slot.x.cancel();
@@ -202,8 +203,9 @@ export function createArchiveReels(host: HTMLElement, numeric: boolean, capacity
     value.style.color = "";
     delete host.dataset.rnReady;
   };
+  const clear = () => { invalidate(); clearInk(); };
   return {
-    value, clear, mount, invalidate,
+    value, clear, clearInk, mount, invalidate,
     read(text: string, box: DOMRect, direction: number) {
       // Like Rolling Number, leave bidirectional/shaped runs intact.
       if (!text || !box.height || /[\r\n\u0590-\u08ff\u200e\u200f\u202a-\u202e\u2066-\u2069\ufb1d-\ufeff]/u.test(text) ||

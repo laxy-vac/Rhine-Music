@@ -345,7 +345,7 @@ export function setupSignalPage(
     : undefined;
   themeObserver?.observe(musicApp!, {
     attributes: true,
-    attributeFilter: ["data-theme", "data-design", "data-scheme"],
+    attributeFilter: ["data-theme", "data-design", "data-scheme", "data-family"],
   });
   const imageReady = () => {
     ringLayerKey = "";
@@ -568,7 +568,11 @@ export function setupSignalPage(
     ctx.beginPath();
     ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + progress * TAU);
     ctx.stroke();
-    if (cover.complete && cover.naturalWidth) {
+    if (cover.complete && cover.naturalWidth && musicApp?.dataset.family === "lonetrail") {
+      const scale = size / Math.max(cover.naturalWidth, cover.naturalHeight);
+      const w = cover.naturalWidth * scale, h = cover.naturalHeight * scale;
+      ctx.drawImage(cover, cx - w / 2, cy - h / 2, w, h);
+    } else if (cover.complete && cover.naturalWidth) {
       const side = Math.min(cover.naturalWidth, cover.naturalHeight);
       ctx.drawImage(
         cover,

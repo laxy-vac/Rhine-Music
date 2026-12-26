@@ -110,7 +110,7 @@ export class MusicSceneResources {
   private night = false;
   private readonly laneBase: THREE.InstancedMesh<THREE.BufferGeometry, THREE.Material>;
   private readonly laneLeftGuide: THREE.InstancedMesh<THREE.BufferGeometry, THREE.Material[]>;
-  private readonly laneRightGuide: THREE.InstancedMesh<THREE.BufferGeometry, THREE.Material[]>;
+  private readonly laneRightGuide: THREE.InstancedMesh<THREE.BufferGeometry, THREE.Material>;
   private readonly laneAccentLines: THREE.InstancedMesh<THREE.BufferGeometry, THREE.Material>;
   private readonly laneEndCaps: THREE.InstancedMesh<THREE.BufferGeometry, THREE.Material>;
   private readonly laneHazards: THREE.InstancedMesh<THREE.PlaneGeometry, THREE.Material>;
@@ -181,9 +181,8 @@ export class MusicSceneResources {
       return mesh;
     };
     this.laneBase = makeBoxes("Music shelf base", this.supportPlateMaterial, this.capacity, this.roundedBox);
-    const guideMaterials = [this.supportPlateMaterial, this.supportPlateMaterial, this.channelMaterial];
-    this.laneLeftGuide = makeBoxes("Music shelf left guide", [this.edgeMaterial, this.backstopTopMaterial, this.channelMaterial], this.capacity, this.backstopSection);
-    this.laneRightGuide = makeBoxes("Music shelf right guide", guideMaterials, this.capacity, this.railSection);
+    this.laneLeftGuide = makeBoxes("Music shelf left guide", [this.edgeMaterial, this.backstopTopMaterial], this.capacity, this.backstopSection);
+    this.laneRightGuide = makeBoxes("Music shelf right guide", this.supportPlateMaterial, this.capacity, this.railSection);
     const guides = new THREE.Group();
     guides.name = "Music shelf side rails";
     guides.add(this.laneLeftGuide, this.laneRightGuide);
@@ -288,8 +287,8 @@ export class MusicSceneResources {
       this.appearanceBackground.set(palette.bg);
       this.appearance.setBackground(this.appearanceBackground);
     }
-    this.trays.setMode(night, palette.accent, style.design, palette);
-    const finish = musicShelfFinish(night, style.design, palette);
+    this.trays.setMode(night, palette.accent, style.caseStyle, palette);
+    const finish = musicShelfFinish(night, style.caseStyle, palette);
     this.frameMaterial.color.copy(finish.base);
     this.frameMaterial.metalness = .24;
     this.frameMaterial.roughness = .55;

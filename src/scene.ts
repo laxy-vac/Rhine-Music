@@ -729,7 +729,7 @@ export class ArchiveScene {
     }
     if (this.stars) targets.number(this.stars.material, "opacity", theme === "night" ? .6 : 0);
     this.appearance.setTheme(theme, targets);
-    this.selectionLighting?.setTheme(theme, this.light, targets, this.musicStyle.design);
+    this.selectionLighting?.setTheme(theme, this.light, targets, this.musicStyle.caseStyle);
     this.sceneResources?.setStyle(this.musicStyle, theme === "night", stylePalette(this.musicStyle, theme === "night" ? "night" : "day"));
     this.sceneResources?.applyGroundFinish(this.floor.material);
     applyTextureQuality(this.floor, this.renderer);
@@ -787,7 +787,7 @@ export class ArchiveScene {
   private syncViewCanvases() {
     this.renderer.domElement.style.opacity = "1";
     this.renderer.domElement.style.pointerEvents = "";
-    this.playbackGlass?.setSceneComposite(true);
+    this.playbackGlass?.setSceneComposite(this.musicStyle.design === "rhine");
   }
 
   private recordAtCell(cell: ArchiveCell) {
@@ -984,7 +984,7 @@ export class ArchiveScene {
   /** Swap only the reusable shell; album state, hit targets and cover atlas survive. */
   async setCaseSettings(value: CaseSettings) {
     this.renderCombinationRevision++;
-    const settings = normalizeCaseSettings(value, this.musicStyle.design);
+    const settings = normalizeCaseSettings(value, this.musicStyle.caseStyle);
     this.caseSettings = settings;
     const revision = ++this.caseRevision;
     if (!musicLibrary || !this.loaded) return;
@@ -2071,6 +2071,20 @@ export class ArchiveScene {
     document.addEventListener("visibilitychange", () => { if (document.hidden) interrupt(); });
     return cancelPointer;
   }
+  /** Color and depth attachments must support the same sample count. */
+  get instrumentSamples() { return this.scenePass.supportedSamples; }
+
+  /** A different archive instrument owns the canvas for this frame. Use the
+   * same pacing clock and GPU fences; never run the record rack behind it. */
+  drawInstrument(timestamp: number, draw: (renderer: THREE.WebGLRenderer) => void, maxFps: RenderQuality["maxFps"]): boolean {
+    if (!this.loaded || !this.framePacer.canSubmit(timestamp, maxFps) || !this.prepareFrameSubmission()) return false;
+    this.renderer.info.reset();
+    draw(this.renderer);
+    this.frameSubmitQueue.submitted();
+    this.framePacer.submitted(timestamp);
+    return true;
+  }
+
   /** Keep input/animation updates current without queuing obsolete GPU frames. */
   updateForDisplay(time: number, cinematic?: Parameters<ArchiveScene["update"]>[1],
     renderAllowed?: boolean, maxFps = this.quality.maxFps): boolean {
@@ -3016,7 +3030,7 @@ export class ArchiveScene {
     this.renderer.shadowMap.autoUpdate = !musicLibrary;
     if (musicLibrary && this.renderer.shadowMap.enabled)
       this.renderer.shadowMap.needsUpdate = true;
-    this.playbackGlass?.update(performance.now() / 1000, this.reduced, 1 - this.themeWarmth.value);
+    if (this.musicStyle.design === "rhine") this.playbackGlass?.update(performance.now() / 1000, this.reduced, 1 - this.themeWarmth.value);
     this.shelfEntryPhase = shelfIntroTime !== undefined ? shelfEntryFrame(shelfIntroTime).phase : undefined;
     this.shelfEntryDeployment = shelfIntroTime !== undefined ? shelfEntryFrame(shelfIntroTime).deployment : 1;
     if (!this.gridAtRest) this.renderArchiveFrame(fullCoverage);
@@ -3167,8 +3181,9 @@ export class ArchiveScene {
     };
     // Shorten a detail draw only after the packer has appended all returning
     // poses. This scope excludes both light casters and the logical pick pool.
+    const residentShelf = this.shelfView && separateShadows && !this.displayLayout.grid && !this.layoutTransition.active;
     const render = () => this.instanceDrawList.render(meshes, cullParts ? this.partDrawSlots.forMesh : slots,
-      cullParts ? () => this.partDrawSlots.renderPacked(drawPacked, this.renderer) : drawPacked, returns, shelfSubset);
+      cullParts ? () => this.partDrawSlots.renderPacked(drawPacked, this.renderer) : drawPacked, returns, shelfSubset, residentShelf);
     if (separateShadows && this.renderer.shadowMap.enabled)
       this.instanceShadows.render(this.renderer, this.scene, meshes, lights => {
         // The swept volume belongs to the key only. A different or additional
@@ -3176,7 +3191,7 @@ export class ArchiveScene {
         const casters = lights.length === 1 && lights[0] === this.light ? shadowSlots : this.drawSlots;
         this.lastShadowDrawCount = casters.length;
         return casters;
-      }, render);
+      }, render, residentShelf);
     else render();
     if (this.covers?.hasParkedNeighbors) {
       // Never advance cold work ahead of a real selection, gesture, or an

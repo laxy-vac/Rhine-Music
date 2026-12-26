@@ -32,9 +32,10 @@ function range(
 }
 export function waveQualityMarkup(
   quality: RenderQuality,
-  design?: "rhine" | "archive",
+  design?: "rhine" | "archive" | "lonetrail",
   layout?: MusicLayout,
 ) {
+  if (design === "lonetrail") return "";
   const archiveWave = design === "archive";
   const shelfArray = layout === "shelf";
   const english = uiLanguage() === "en";
@@ -69,7 +70,7 @@ export function resolutionSummary(size: ReturnType<typeof renderDimensions>) {
 
 export function qualityMarkup(
   quality: RenderQuality,
-  design?: "rhine" | "archive",
+  design?: "rhine" | "archive" | "lonetrail",
   layout?: MusicLayout,
   separateMotion = false,
   structure?: CaseStructure,
@@ -108,34 +109,45 @@ export function qualityMarkup(
     ) : ""}
     </div>` : ""}
     ${separateMotion ? `<p class="quality-note">${english ? "Presets only change the 3D effects below." : "画质预设只更改下方的三维效果。"}</p>` : ""}
-    <details class="quality-advanced"><summary>精细设置 <span>${english ? "Glass / shadows / focus" : "玻璃 / 阴影 / 景深"}</span></summary><div class="quality-grid">
+    <details class="quality-advanced"><summary>精细设置 <span>${design === "lonetrail" ? (english ? "Case / edges / shadows" : "盒体 / 边缘 / 阴影") : (english ? "Glass / shadows / focus" : "玻璃 / 阴影 / 景深")}</span></summary><div class="quality-grid">
     ${design && structure !== "minimal" ? select(quality, "modelDetail", trUi("盒体细节"),
       english ? "Inlays, engraving and raised lettering." : "控制嵌饰、刻线和浮雕文字。",
       [["low", trUi("简洁")], ["medium", trUi("标准")], ["high", trUi("精细")]]) : ""}
     ${design ? select(quality, "lighting", trUi("盒体光影"),
       english ? "Rim light and reflected light on the selected case." : "调整选中盒体的边缘散射和反射补光。",
       [["basic", trUi("基础")], ["high", trUi("增强")], ["full", trUi("完整")]]) : ""}
-    ${select(quality, "antialias", english ? "Glass and edges" : "玻璃与边缘",
+    ${design === "lonetrail" ? select(instrumentQuality(quality), "antialias", english ? "Edge smoothing" : "边缘平滑",
+      english ? "Smooths the instrument and case silhouettes." : "平滑机械装置与盒体的轮廓。",
+      [["off", trUi("关闭")], ["msaa", trUi("开启")]]) : select(quality, "antialias", english ? "Glass and edges" : "玻璃与边缘",
       english ? "Clear keeps cover detail. Smooth also softens jagged fine lines." : "清晰保留玻璃后的封面细节，平滑进一步减少细线锯齿。",
       [["off", english ? "Lightweight" : "轻量"], ["msaa", english ? "Clear" : "清晰"], ["smaa", english ? "Smooth" : "平滑"]])}
     ${select(quality, "shadowStyle", english ? "Shadows" : "空间阴影",
-      english ? "Contact darkens seams. Cast follows the main light." : "接触阴影加深缝隙，投影随主光方向延伸。",
+      design === "lonetrail" ? (english ? "Contact grounds the reader. Cast follows the main light." : "接触阴影位于检阅机底部，投影随主光方向延伸。") :
+        english ? "Contact darkens seams. Cast follows the main light." : "接触阴影加深缝隙，投影随主光方向延伸。",
       [["off", trUi("关闭")], ["contact", english ? "Contact" : "仅接触阴影"], ["cast", english ? "Cast" : "仅投影"],
         ["full", english ? "Contact + cast" : "接触阴影与投影"]])}
-    ${range(quality, "depthOfField", trUi("景深强度 · 阵列"), trUi("调整远处景物的虚化程度，设为 0% 可关闭"), 0, 100)}
+    ${design === "lonetrail" ? "" : range(quality, "depthOfField", trUi("景深强度 · 阵列"), trUi("调整远处景物的虚化程度，设为 0% 可关闭"), 0, 100)}
     </div></details><p class="quality-note">${trUi("分辨率独立保存，不随画质预设改变。窗口比例不同时，画面会在所选尺寸内等比适配。")}</p>
+    ${design === "lonetrail" ? `<p class="quality-note">${english ? "Presets are shared. Hardware detection measures MATRIX and ARRAY, not the Lone Trail instruments. Case settings apply to album inspection and the Audio Lab DETAILS preview." : "两主题共用画质预设。性能检测基于 MATRIX 与 ARRAY，不代表孤星设备的帧率。盒体设置用于专辑详情和音频实验室的 DETAILS 预览。"}</p>` : ""}
   </section>`;
+}
+
+// The instrument aperture has MSAA but no extra SMAA pass. Project the
+// shared value without replacing the user's more specific Access preference.
+function instrumentQuality(quality: RenderQuality): RenderQuality {
+  return quality.antialias === "smaa" ? { ...quality, antialias: "msaa" } : quality;
 }
 
 export function syncQualityUI(quality: RenderQuality, independentMotion = false) {
   const preset = document.querySelector<HTMLSelectElement>("#quality-preset");
   if (!preset) return;
   preset.value = matchingPreset(quality, independentMotion);
+  const visible = document.documentElement.dataset.theme === "lonetrail" ? instrumentQuality(quality) : quality;
   document
     .querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-quality]")
     .forEach((control) => {
       const key = control.dataset.quality as keyof RenderQuality;
-      control.value = String(quality[key]);
+      control.value = String(visible[key]);
     });
   document
     .querySelectorAll<HTMLOutputElement>("[data-quality-output]")

@@ -1,3 +1,5 @@
+.music-browse-tools .trail-selector { display: none; }
+
 .music-browse-tools {
   position: absolute;
   top: var(--browse-top, 145px);

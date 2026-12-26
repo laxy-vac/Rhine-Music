@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 212 48" fill="none">
+  <!-- Single ink plate: rays fan out from a high tangent across the limb. -->
+  <path stroke="black" stroke-width="1.3" d="M0 39Q52 25 103 23M116 22.5Q163 21 212 32"/>
+  <path stroke="black" stroke-dasharray="2 3" d="M0 35Q56 20 110 19M123 19Q172 19 212 28"/>
+  <path fill="black" d="M0 45c64-2 89-6 108-17l14-10-12 11C93 41 68 46 32 48H0zM62 48c22-4 37-10 49-19l12-11-9 11c-9 9-21 15-33 19zM91 48q19-10 33-30-10 20-24 30zM108 48l17-30-12 30zM120 48l6-30-3 30zM131 48l-4-30 6 30z"/>
+  <circle cx="128" cy="12" r="3.3" fill="black"/>
+  <path stroke="black" stroke-width="1.1" d="M128 0v6m0 9v2m-12-5h6m12 0h13m15 0h50M196 9v6"/>
+</svg>

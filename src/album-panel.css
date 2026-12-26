@@ -321,6 +321,9 @@
   padding: var(--edge-width);
 }
 .music-app[data-design="rhine"] .album-panel .album-panel-scroll {
+  /* The scrollport has a fixed box and already clips to its padding edge.
+     Its changing title and metadata do not affect the surrounding scene. */
+  contain: layout style paint;
   padding: clamp(8px, 1vw, 16px);
 }
 .music-app[data-design="rhine"] .album-panel .track-row {

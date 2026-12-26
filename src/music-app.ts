@@ -21,7 +21,9 @@ import "./music-navigation-ruler.css";
 import "./music-theme.css";
 import "./music-theme-switch.css";
 import "./music-style-page.css";
-import { defaultMusicStyle, normalizeMusicStyle, normalizeDesignProfiles, applyStylePalette, accessPalette, musicStyleMarkup, musicAppearanceControlsMarkup, syncMusicStyleAppearance, isMusicDesign, type MusicStyle, type DesignProfiles } from "./music-style";
+import { defaultMusicStyle, normalizeMusicStyle, normalizeDesignProfiles, applyStylePalette, windowPalette, musicStyleMarkup, musicAppearanceControlsMarkup, syncMusicStyleAppearance, isMusicDesign, type MusicStyle, type DesignProfiles } from "./music-style";
+import { isTrailView, trailView, type TrailView } from "./trail-layout";
+import { TrailDesk } from "./trail-desk";
 import { appearanceModeLabel, dayPaletteLabel, handleFutureAppearanceKey, syncFutureAppearancePicker } from "./future-appearance-picker";
 import "./header-appearance.css";
 import { getMusicCatalogShelves, getMusicRecordLocation, getMusicGroupPosition, getMusicRulerItems, navigateMusicEntry, peekMusicEntryLocation, peekMusicLaneKey } from "./music-catalog-shelves";
@@ -131,6 +133,7 @@ import { musicApplication } from "./music-application-state";
 import { availableMusicSorts, legacyCatalogOptions, migrateMusicViewSettings, musicGridPageSizes, type MusicGridPageSize, type LegacyCatalogOptions, type MusicViewSettings } from "./music-view-settings";
 import { getMusicGridPage } from "./music-grid-page";
 import { musicInterfaceLabels } from "./music-interface-labels";
+import { selectionMetrics } from "./music-selection-metrics";
 import { setupMusicThemeFollow } from "./music-theme-follow";
 import { setupAlbumCasePreview } from "./album-case-preview";
 import type { ArchiveRecord } from "./data";
@@ -335,6 +338,8 @@ const preferences = {
     followSystemTheme: false,
     windowAspect: "16:9" as WindowAspect,
     style: { ...defaultMusicStyle },
+    trailView: trailView(undefined),
+    spatialLayout: "array" as "array" | "shelf",
     styleProfiles: undefined as DesignProfiles | undefined,
     caseProfiles: undefined as CaseProfiles | undefined,
     futurePunkPresets: [] as CaseUserPreset[],
@@ -368,6 +373,8 @@ const preferences = {
       followSystemTheme: boolean;
       windowAspect: WindowAspect;
       style: MusicStyle;
+      trailView: TrailView;
+      spatialLayout: "array" | "shelf";
       styleProfiles: DesignProfiles;
       caseProfiles: CaseProfiles;
       futurePunkPresets: CaseUserPreset[];
@@ -406,6 +413,7 @@ preferences.archivePunkPresets = normalizeCaseUserPresets(preferences.archivePun
 preferences.windowAspect = normalizeWindowAspect(preferences.windowAspect);
 const restoreGlassPlayer = preferences.themeLayoutVersion !== 2 || !isMusicDesign(preferences.style?.design);
 preferences.style = normalizeMusicStyle(preferences.style, preferences.styleProfiles);
+preferences.trailView = trailView(preferences.trailView);
 preferences.themeLayoutVersion = 2;
 let renderQuality = normalizeQuality(
   preferences.renderQuality || qualityPresets[preferences.quality],
@@ -416,12 +424,14 @@ if (!["day", "night"].includes(preferences.theme)) {
 }
 const savedView = preferences.view;
 preferences.view = migrateMusicViewSettings(savedView, preferences.foobarArchive, "array");
-musicApplication.configureView({ ...preferences.view, layout: preferences.view.layout === "grid" ? "array" : preferences.view.layout });
+preferences.spatialLayout = preferences.view.layout === "grid"
+  ? (preferences.spatialLayout === "shelf" ? "shelf" : "array") : preferences.view.layout;
+musicApplication.configureView({ ...preferences.view, layout: preferences.spatialLayout });
 musicApplication.configureView(preferences.view);
 preferences.catalogFilters = normalizeCatalogFilters(preferences.catalogFilters);
 configureMusicCatalogFilters(preferences.catalogFilters);
 preferences.foobarArchive = legacyCatalogOptions(musicApplication.view);
-const designProfiles = normalizeDesignProfiles(preferences.style, preferences.theme);
+const designProfiles = normalizeDesignProfiles(preferences.style, preferences.theme, preferences.styleProfiles);
 preferences.styleProfiles = designProfiles;
 const caseProfiles = normalizeCaseProfiles(preferences.caseProfiles);
 preferences.caseProfiles = caseProfiles;
@@ -546,6 +556,15 @@ let playerReturnPage: Exclude<MusicPage, "lyrics"> = "music";
 let settingsCategory: SettingsCategory = "interface";
 let themePageScrollTop = 0;
 let catalogGrid: ReturnType<typeof setupMusicCatalogGrid> | undefined;
+let trailDesk: TrailDesk | undefined;
+const inTrail = () => preferences.style.design === "lonetrail";
+// A register has one sequence per category, irrespective of which physical
+// rack the user last visited in Reflections. Do not rewrite their layout.
+const navigationLayout = () => inTrail() && musicApplication.view.layout !== "grid"
+  ? "array" : musicApplication.view.layout;
+// Keep the alternate skin out of the initial Access stylesheet and its
+// style-matching work. Vite resolves the four sheets before committing a switch.
+const loadTrailSkin = () => import("./trail-skin");
 let cleanupQualityDetection: (() => void) | undefined;
 let caseEditor: ReturnType<typeof setupCaseEditor> | undefined;
 let audioSettingsSection: AudioSettingsSection = "source";
@@ -625,7 +644,8 @@ function syncInterfaceAudio() {
     interfaceNative = native;
   }
   interfaceAudio.configure({
-    design: preferences.style.design, enabled, musicBusy,
+    // The native cue protocol describes the sound pack, not the visual skin.
+    design: preferences.style.caseStyle, enabled, musicBusy,
     output: { backend: output.backend, device: output.device, channel: output.channel, wasapiDevice: output.wasapiDevice,
       ...(output.backend === 'asio' && output.asioDriverName ? { asioDriverName: output.asioDriverName } : {}) },
   });
@@ -662,7 +682,7 @@ stage.dataset.theme = preferences.theme;
 const desktopWindow = setupDesktopWindow();
 function applyApplicationPalette() {
   applyStylePalette(stage, preferences.style);
-  const palette = accessPalette[preferences.theme];
+  const palette = windowPalette(preferences.style.design, preferences.theme);
   desktopWindow.syncAppearance(palette.bg, palette.fg);
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", palette.bg);
 }
@@ -773,7 +793,7 @@ const lyricsPage = setupLyricsPage($("#lyrics-page-content"), {
     getSettings: activeCaseSettings,
     getQuality: () => renderQuality,
     getTheme: () => preferences.theme,
-    getDesign: () => preferences.style.design,
+    getDesign: () => preferences.style.caseStyle,
     getAlbum: () => {
       const album = currentLyricsAlbum(player.state);
       const index = album ? records.findIndex(record => record.album?.id === album.id) : -1;
@@ -817,6 +837,17 @@ stage.addEventListener("lyrics-settings-updated", () => {
   settingsSelectControls = enhanceSettingsSelectControls($("#settings-page-content"));
 });
 $("#music-browse").insertAdjacentHTML("afterbegin", musicBrowseControlsMarkup(musicApplication.view));
+const trailSelector = $<HTMLSelectElement>("select[data-trail-layout]");
+trailSelector.addEventListener("change", () => {
+  if (!inTrail() || page !== "music" || musicApplication.mode !== "archive") return;
+  flushArchiveVisual();
+  const choice = trailSelector.value;
+  if (choice === "grid") return applyMusicView({ layout: "grid" });
+  if (!isTrailView(choice)) return;
+  preferences.trailView = choice;
+  if (musicApplication.view.layout === "grid") applyMusicView({ layout: musicApplication.spatialLayout });
+  else { syncMusicCatalogView(); savePrefs(); }
+});
 const openAlbumButton = $<HTMLButtonElement>(".open-album");
 const browsePlayButton = $<HTMLButtonElement>(".browse-play-album");
 openAlbumButton.setAttribute("aria-label", uiLanguage() === "en" ? "Open album" : "打开专辑");
@@ -844,7 +875,7 @@ let selectionInitialized = false;
 const ARCHIVE_PAUSE_MS = 150;
 let prepareArchiveAfter = 0;
 function deferArchivePreparation() {
-  if (page === "music" && musicApplication.mode === "archive" && musicApplication.view.layout !== "grid" && !panel)
+  if (!inTrail() && page === "music" && musicApplication.mode === "archive" && musicApplication.view.layout !== "grid" && !panel)
     prepareArchiveAfter = performance.now() + ARCHIVE_PAUSE_MS;
 }
 function cancelArchivePreparation() {
@@ -909,42 +940,6 @@ function currentAlbum() {
   const index = musicApplication.selectedIndex;
   return albums[index]?.id === records[index]?.id ? albums[index] : albums.find(a => a.id === records[index]?.id);
 }
-function formatList(a: MusicAlbum) {
-  return (
-    [
-      ...new Set(
-        a.tracks.map((t) => (t.codec ? `${t.format} / ${t.codec}` : t.format)),
-      ),
-    ].join(" · ") || (demo ? trUi("封面演示") : trUi("未提供"))
-  );
-}
-function albumDuration(a: MusicAlbum) {
-  return a.tracks.reduce((sum, t) => sum + t.duration, 0);
-}
-function valueRange(
-  values: (number | undefined)[],
-  format: (n: number) => string,
-) {
-  const n = [
-    ...new Set(values.filter((v): v is number => !!v && Number.isFinite(v))),
-  ].sort((a, b) => a - b);
-  return n.length
-    ? n.length === 1
-      ? format(n[0])
-      : `${format(n[0])}–${format(n[n.length - 1])}`
-    : trUi("未提供");
-}
-function albumFormatSummary(a: MusicAlbum) {
-  const formats = [...new Set(a.tracks.map(track => track.format.trim()).filter(Boolean))].join(" / ");
-  const bits = a.tracks.filter(track => track.lossless !== false).map(track => track.bitsPerSample)
-    .filter((value): value is number => !!value && Number.isFinite(value) && value > 0);
-  const rates = a.tracks.map(track => track.sampleRate)
-    .filter((value): value is number => !!value && Number.isFinite(value) && value > 0);
-  const depth = bits.length ? valueRange(bits, String) : "";
-  const rate = rates.length ? valueRange(rates, value => String(Number((value / 1000).toFixed(1)))) : "";
-  const resolution = [depth ? `${depth} bit` : "", rate ? `${rate} kHz` : ""].filter(Boolean).join(" / ");
-  return [formats, resolution].filter(Boolean).join(" · ");
-}
 function cover(a: MusicAlbum, className = "") {
   return a.coverUrl
     ? ui`<img class="${className}" src="${esc(a.coverUrl)}" alt="${esc(a.title)}专辑封面" loading="lazy">`
@@ -983,22 +978,22 @@ for (const event of ["wheel", "pointerdown", "touchstart", "keydown"] as const) 
   }, { passive: true });
 }
 let libraryRebuilding = false;
-let pendingArchiveVisual: { index: number; entryKey?: string; navigation: ArchiveNavigation; address: ArchiveCell } | undefined;
+let pendingArchiveVisual: { index: number; entryKey?: string; navigation: ArchiveNavigation; address?: ArchiveCell } | undefined;
 type LibraryIntent = AlbumSelection & { openAfter: boolean } |
   { mode: "archive" | "detail" };
 let libraryIntent: LibraryIntent | undefined;
 const presentation = new MusicPresentation({
-  presentationReady: () => scene?.musicPresentationReady ?? false,
-  archiveReady: () => { flushArchiveVisual(); return scene?.musicArchiveReady ?? false; },
-  archiveInteractive: () => scene?.musicArchiveInteractive ?? false,
+  presentationReady: () => inTrail() ? ready : scene?.musicPresentationReady ?? false,
+  archiveReady: () => { flushArchiveVisual(); return inTrail() ? ready : scene?.musicArchiveReady ?? false; },
+  archiveInteractive: () => inTrail() ? ready : scene?.musicArchiveInteractive ?? false,
   enterCamera: () => {
     cancelArchivePreparation();
-    scene?.setMode("detail");
+    if (!inTrail()) scene?.setMode("detail");
     effects.setScene("detail");
     effects.play("open");
   },
   returnCamera: () => {
-    scene?.setMode("archive");
+    if (!inTrail()) scene?.setMode("archive");
     effects.setScene("archive");
     effects.play("back");
   },
@@ -1020,7 +1015,7 @@ const presentation = new MusicPresentation({
   },
   showMenu: () => {
     const detail = $("#music-detail");
-    detailTransition.show(preferences.reduced);
+    detailTransition.show(preferences.reduced || inTrail());
     detail.inert = !!panel;
     detail.setAttribute("aria-hidden", "false");
   },
@@ -1033,7 +1028,7 @@ const presentation = new MusicPresentation({
   hideBrowse: (done) => {
     $("#music-browse").inert = true;
     $("#music-browse").setAttribute("aria-hidden", "true");
-    browseTransition.hide(preferences.reduced, done);
+    browseTransition.hide(preferences.reduced || inTrail(), done);
   },
   showBrowse: showBrowseSurface,
 });
@@ -1045,7 +1040,7 @@ const albumInteraction = setupAlbumInteraction(stage, {
 });
 function showBrowseSurface(immediate = false) {
   if (!albums.length) return;
-  browseTransition.show(immediate || preferences.reduced);
+  browseTransition.show(immediate || preferences.reduced || inTrail());
   albumPanel.setVisible(true, !!panel);
   $("#music-browse").inert = !!panel;
   $("#music-browse").setAttribute("aria-hidden", "false");
@@ -1120,10 +1115,10 @@ function replayFutureEntry(collectionOnly = false) {
 }
 function savePrefs() {
   preferences.view = demoRestore?.view ?? musicApplication.view;
+  preferences.spatialLayout = demoRestore?.spatialLayout ?? musicApplication.spatialLayout;
   preferences.catalogFilters = normalizeCatalogFilters(getMusicCatalogFilters());
   preferences.foobarArchive = legacyCatalogOptions(preferences.view);
   designProfiles[preferences.style.design] = { style: { ...preferences.style }, mode: preferences.theme };
-  for (const profile of Object.values(designProfiles)) profile.mode = preferences.theme;
   preferences.styleProfiles = designProfiles;
   preferences.caseProfiles = caseProfiles;
   (preferences.output as OutputWithProcessing).processing = processingSettings;
@@ -1135,7 +1130,8 @@ function setTheme(theme: Theme) {
   preferences.theme = theme;
   stage.dataset.theme = theme;
   applyApplicationPalette();
-  applyWindowAspect(stage, preferences.windowAspect, accessPalette[theme].bg);
+  applyWindowAspect(stage, preferences.windowAspect, windowPalette(preferences.style.design, theme).bg);
+  trailDesk?.invalidate();
   scene?.setTheme(theme, !preferences.reduced);
   scene?.setMusicStyle(preferences.style, !preferences.reduced);
   viewer?.setTheme(theme);
@@ -1175,7 +1171,7 @@ function syncThemeButtons() {
   document.querySelectorAll<HTMLInputElement>("[data-follow-system-theme]").forEach(control => {
     control.checked = preferences.followSystemTheme;
   });
-  if (page === "theme" && preferences.style.design === "rhine")
+  if (page === "theme")
     syncMusicStyleAppearance($("#theme-page-content"), preferences.style, theme, preferences.followSystemTheme);
 }
 function setFollowSystemTheme(following: boolean) {
@@ -1188,9 +1184,11 @@ function setFollowSystemTheme(following: boolean) {
   syncThemeButtons();
 }
 function syncDesignIdentity() {
-  $("#selection-code").firstChild!.textContent = "ALBUM ";
-  $(".music-brand strong").textContent = "RHINE LAB";
-  $(".music-brand > span").innerHTML = ui`MUSIC ARCHIVE <i>／</i> Terminal`;
+  $("#selection-code").firstChild!.textContent = inTrail() ? "ALBUM ID " : "ALBUM ";
+  $(".music-back").firstChild!.textContent = inTrail()
+    ? (uiLanguage() === "en" ? "← Back to archive " : "← 返回档案 ") : ui`← 返回专辑架 `;
+  $(".music-brand strong").textContent = inTrail() ? "LONE TRAIL" : "RHINE LAB";
+  $(".music-brand > span").innerHTML = inTrail() ? "RHINE LAB <i>／</i> MUSIC ARCHIVE" : ui`MUSIC ARCHIVE <i>／</i> Terminal`;
   const shelfLabel = $("#genre-position").firstChild;
   if (shelfLabel?.nodeType === Node.TEXT_NODE) shelfLabel.textContent = sortLabel.code + " ";
   if (catalogGrid) {
@@ -1203,35 +1201,54 @@ function syncDesignIdentity() {
   syncThemeButtons();
   fit();
 }
+let designRequest = 0;
 async function switchDesign(design: MusicStyle["design"]) {
+  const requestId = ++designRequest;
   const next = designProfiles[design];
   if (next === designProfiles[preferences.style.design]) return;
+  if (design === "lonetrail") await loadTrailSkin();
+  if (requestId !== designRequest) return;
+  flushArchiveVisual();
+  cancelLayoutApproach();
+  cancelArchivePreparation();
   playbackControls.closeMenu();
   // Let in-flight camera/menu gates receive their completion callbacks before
   // disposing either theme's surfaces and moving their DOM nodes.
   detailTransition.finish();browseTransition.finish();albumPanel.finish();
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  if (requestId !== designRequest) return;
   designProfiles[preferences.style.design] = { style: { ...preferences.style }, mode: preferences.theme };
   preferences.style = normalizeMusicStyle({ ...next.style, design });
-  if (demo) musicApplication.configureView(demoView(), "");
+  if (!preferences.followSystemTheme) preferences.theme = next.mode;
+  trailDesk?.destroy();
+  trailDesk = undefined;
   syncInterfaceAudio();
   stage.dataset.theme = preferences.theme;
   applyApplicationPalette();
-  scene?.setTheme(preferences.theme, !preferences.reduced);
+  terminalLighting.refresh();
+  scene?.setTheme(preferences.theme, false);
   scene?.setMusicStyle(preferences.style);
-  await scene?.setCaseSettings(activeCaseSettings());
+  // Remember the exact entry, including a track within a multi-track album.
+  // The spatial renderer is suspended during Lone Trail browsing.
+  if (scene && !inTrail() && ready) {
+    scene.select(musicApplication.selectedIndex);
+    scene.showMusicArchiveImmediately(performance.now() / 1000);
+    if (musicApplication.mode === "detail") scene.setMode("detail");
+  }
   viewer?.setTheme(preferences.theme);
   lyricsPage.refreshCasePreview();
   syncDesignIdentity();
   savePrefs();
   updateSelection();
   if (page === "theme") renderThemePage();
+  await scene?.setCaseSettings(activeCaseSettings());
 }
 function fit() {
-  applyWindowAspect(stage, preferences.windowAspect, accessPalette[preferences.theme].bg);
+  applyWindowAspect(stage, preferences.windowAspect, windowPalette(preferences.style.design, preferences.theme).bg);
   // Use the same stage dimensions and aspect boundary as the scene framing.
   stage.dataset.layout = viewportLayout(stage.clientWidth, stage.clientHeight, false).kind;
   scene?.resize();
+  trailDesk?.resize();
   viewer?.resize();
   syncQualitySummary();
   if (musicApplication.mode === "detail") {
@@ -1472,8 +1489,8 @@ function updateStatus() {
     : `${n} ALBUMS / ${tracks} TRACKS`;
 }
 let profileNodes: { code: HTMLElement; fields: { label: HTMLElement; value: HTMLElement }[] } | undefined;
-function syncSelectionProfile(album: MusicAlbum) {
-  const profile = $("#selection-profile"), rows = albumProfileFields(album);
+function syncSelectionProfile(album: MusicAlbum, metrics: ReturnType<typeof selectionMetrics>) {
+  const profile = $("#selection-profile"), rows = albumProfileFields(album, metrics);
   if (profile.hidden) profile.hidden = false;
   if (!profileNodes || !profile.contains(profileNodes.code) || profileNodes.fields.length !== rows.length) {
     profile.innerHTML = `<div class="selection-profile-heading"><span>PROFILE</span><span></span></div><dl>${
@@ -1540,13 +1557,15 @@ function updateSelection(navigation?: ArchiveNavigation) {
   }
   const track=entry?.track;
   const sourceAlbum=track?{...a,artist:track.artist||a.artist,tracks:[track]}:a;
-  const formatLabel = demo ? "DEMO" : albumFormatSummary(sourceAlbum);
+  const metrics = selectionMetrics(sourceAlbum.tracks);
+  const formatLabel = demo ? "DEMO" : metrics.summary;
   const format = $("#selection-format");
   if (format.hidden !== !formatLabel) format.hidden = !formatLabel;
   const position = getMusicGroupPosition(entry.key);
   const group = position?.group;
-  const shelves = getMusicCatalogShelves();
-  const shelfLocation = getMusicRecordLocation(musicApplication.selectedIndex);
+  const layout = navigationLayout();
+  const shelves = getMusicCatalogShelves(layout);
+  const shelfLocation = getMusicRecordLocation(musicApplication.selectedIndex, layout);
   const files = getMusicRulerItems(group);
   // Size to the group, not the moving cursor: crossing 99 or 999 must not
   // move the stepper or change scale halfway through a number animation.
@@ -1570,7 +1589,7 @@ function updateSelection(navigation?: ArchiveNavigation) {
       meta: (track?[a.title,a.year?String(a.year):trUi("年份未提供"),time(track.duration)]:[
         a.year ? String(a.year) : trUi("年份未提供"),
         demo ? trUi("演示封面") : ui`${a.tracks.length} 首曲目`,
-        a.tracks.length ? time(albumDuration(a)) : "",
+        a.tracks.length ? time(metrics.duration) : "",
       ])
         .filter(Boolean)
         .join("  /  "),
@@ -1587,14 +1606,14 @@ function updateSelection(navigation?: ArchiveNavigation) {
   // selection has already claimed any in-progress texture it needs.
   titleMotion.cancelPreparation();
   if (title.title !== name) title.title = name;
-  syncSelectionProfile(sourceAlbum);
+  syncSelectionProfile(sourceAlbum, metrics);
   tickMotion.update(
     files,
     entry.index,
     preferences.reduced,
     navigation,
     idx,
-    musicApplication.view.layout === "array",
+    layout === "array",
   );
   syncMusicCatalogView(!!navigation);
   writeReelText(detailCardId, `ALBUM / ${String(musicApplication.selectedIndex + 1).padStart(3, "0")}`);
@@ -1611,7 +1630,7 @@ function commitSelection({ index, navigation, entryKey, route }: AlbumSelection,
   const deferVisual = !keepDetail && !!navigation && "axis" in navigation && ready && page === "music" &&
     !libraryRebuilding && !panel && !viewer?.isOpen && !futureEntry?.active &&
     musicApplication.mode === "archive" && presentation.phase === "archive" && !presentation.openingOrDetail &&
-    scene && !scene.musicDisplayLayout.grid && scene.musicArchiveInteractive;
+    scene && !scene.musicDisplayLayout.grid && (inTrail() || scene.musicArchiveInteractive);
   const previousAxis = pendingArchiveVisual?.navigation;
   if (!deferVisual || (previousAxis && "axis" in previousAxis && navigation && "axis" in navigation &&
     previousAxis.axis !== navigation.axis)) flushArchiveVisual();
@@ -1627,11 +1646,13 @@ function commitSelection({ index, navigation, entryKey, route }: AlbumSelection,
     const previous = pendingArchiveVisual?.navigation;
     const combined = previous && navigation && "axis" in previous && "axis" in navigation && previous.axis === navigation.axis
       ? { axis: navigation.axis, direction: previous.direction + navigation.direction } : navigation;
-    const address = scene.selectionAddress(musicApplication.selectedIndex, navigation, pendingArchiveVisual?.address);
+    const address = inTrail() ? undefined : scene.selectionAddress(musicApplication.selectedIndex, navigation, pendingArchiveVisual?.address);
     pendingArchiveVisual = { index: musicApplication.selectedIndex, entryKey: entry?.key, navigation: combined, address };
   } else {
-    if (keepDetail) scene?.switchMusicAlbum(musicApplication.selectedIndex, navigation);
-    else scene?.select(musicApplication.selectedIndex, navigation);
+    if (!inTrail()) {
+      if (keepDetail) scene?.switchMusicAlbum(musicApplication.selectedIndex, navigation);
+      else scene?.select(musicApplication.selectedIndex, navigation);
+    }
     updateSelection(navigation);
   }
   // Playback follows the music silently; only browsing plays a navigation cue.
@@ -1649,7 +1670,7 @@ function commitArchivePose() {
   pendingArchiveVisual = undefined;
   if (pending.entryKey && getMusicEntryByKey(pending.entryKey)?.recordIndex === pending.index)
     focusMusicEntry(pending.entryKey);
-  scene?.select(pending.index, pending.navigation, pending.address);
+  if (!inTrail()) scene?.select(pending.index, pending.navigation, pending.address);
   return pending.navigation;
 }
 function commitArchiveLabels(navigation: ArchiveNavigation) {
@@ -1686,7 +1707,7 @@ function select(index: number, navigation?: ArchiveNavigation, openAfter = prese
  * overlay, interrupt a layout morph or queue a camera trip for every song. */
 function flushPlaybackFollow() {
   if (!ready || libraryRebuilding || requestedShelf !== shelf || panel || viewer?.isOpen || futureEntry?.active) return;
-  if (presentation.phase !== "detail" && (presentation.phase !== "archive" || !scene?.musicArchiveInteractive)) return;
+  if (presentation.phase !== "detail" && (presentation.phase !== "archive" || (!inTrail() && !scene?.musicArchiveInteractive))) return;
   const entry = playbackFollow.takeSelection();
   if (!entry || demo) return;
   select(entry.recordIndex, undefined, presentation.openingOrDetail, "playback", entry.key);
@@ -1729,13 +1750,13 @@ function navigationSelection() {
 }
 function stepAlbum(direction: number) {
   if (!records.length) return;
-  const next = navigateMusicEntry(navigationSelection(), "row", direction);
+  const next = navigateMusicEntry(navigationSelection(), "row", direction, navigationLayout());
   if (!next) return;
   focusMusicEntry(next.key);
   select(next.recordIndex, { axis: "row", direction });
 }
 function stepGenre(direction: number) {
-  const next = navigateMusicEntry(navigationSelection(), "lane", direction);
+  const next = navigateMusicEntry(navigationSelection(), "lane", direction, navigationLayout());
   if (!next) return;
   focusMusicEntry(next.key);
   select(next.recordIndex, { axis: "lane", direction });
@@ -1780,39 +1801,25 @@ function setTab(tab: "tracks" | "about") {
   updateOutputUI();
   effects.play("ui-tick");
 }
-function albumProfileFields(a: MusicAlbum): [string, string][] {
-  const discs =
-    a.discCount || Math.max(1, ...a.tracks.map((t) => t.discNumber || 1));
-  const bits =
-    a.tracks.length && a.tracks.every((t) => t.lossless === false)
-      ? trUi("有损编码")
-      : valueRange(
-          a.tracks.map((t) => t.bitsPerSample),
-          (n) => `${n} bit`,
-        );
-  const rate = valueRange(
-    a.tracks.map((t) => t.sampleRate),
-    (n) => `${Number((n / 1000).toFixed(1))} kHz`,
-  );
-  const bitrate = valueRange(
-    a.tracks.map((t) => t.bitrate),
-    (n) => `${Math.round(n / 1000)} kbps`,
-  );
+function albumProfileFields(a: MusicAlbum, metrics: ReturnType<typeof selectionMetrics>): [string, string][] {
+  const discs = a.discCount || metrics.discs;
+  const bits = metrics.lossy ? trUi("有损编码") : metrics.depth || trUi("未提供");
+  const rate = metrics.rate || trUi("未提供");
   return [
     [musicInterfaceLabels.profile.fields.release, String(a.year || trUi("未提供"))],
     [musicInterfaceLabels.profile.fields.artist, a.artist],
     [musicInterfaceLabels.profile.fields.genre, genreName(a.genreId)],
     [musicInterfaceLabels.profile.fields.volumes, demo ? "—" : ui`${discs} CD · ${a.tracks.length} 首`],
-    [musicInterfaceLabels.profile.fields.format, formatList(a)],
+    [musicInterfaceLabels.profile.fields.format, metrics.formats || (demo ? trUi("封面演示") : trUi("未提供"))],
     [musicInterfaceLabels.profile.fields.resolution, `${bits} / ${rate}`],
-    [musicInterfaceLabels.profile.fields.bitrate, bitrate],
-    [musicInterfaceLabels.profile.fields.duration, time(albumDuration(a))],
+    [musicInterfaceLabels.profile.fields.bitrate, metrics.bitrate || trUi("未提供")],
+    [musicInterfaceLabels.profile.fields.duration, time(metrics.duration)],
   ];
 }
 let detailContentAlbum: MusicAlbum | undefined;
 let detailContentTab: "tracks" | "about" | undefined;
 function detailMarkup(album: MusicAlbum, tab: "tracks" | "about") {
-  const discs = album.discCount || Math.max(1, ...album.tracks.map(t => t.discNumber || 1));
+  const discs = album.discCount || album.tracks.reduce((max, track) => Math.max(max, track.discNumber || 1), 1);
   const retry = album.offline && !demo && canRequestPlayback(album);
   const notice = retry ? `<p class="source-note" role="status">${uiLanguage() === "en"
     ? "Offline at last scan. Play a track to retry, or rescan if the files moved."
@@ -2092,6 +2099,7 @@ player.subscribe((state) => {
   syncInterfaceAudio();
   albumQueue.update(state);
   catalogGrid?.setPlaying(state.playing ? state.currentTrack?.id : undefined);
+  trailDesk?.setPlaying(state.playing ? state.currentTrack : undefined);
   lyricsPage.update(state, currentLyricsAlbum(state));
   signalPage.update(state, currentLyricsAlbum(state));
   if (page === "lyrics" || page === "details") settingsSelectControls?.sync();
@@ -2288,6 +2296,7 @@ function closeManagementPage(restoreFocus = true) {
   const infoScroll = albumPanel.scrollTarget();
   if (infoScroll) infoScroll.scrollTop = musicApplication.infoScrollTop;
   catalogGrid?.restorePosition();
+  if (inTrail()) syncMusicCatalogView();
   syncSelectionMotion();
   if (restoreFocus) pageScan.reveal(preferences.reduced);
   if (restoreFocus) pageFocus?.focus({ preventScroll: true });
@@ -2483,7 +2492,7 @@ function renderThemePage() {
   const userPresetKey = "futurePunkPresets";
   caseEditor = setupCaseEditor(editorHost, {
     getSettings: activeCaseSettings, getQuality: () => renderQuality,
-    getTheme: () => preferences.theme === "night" ? "night" : "day", getDesign: () => preferences.style.design,
+    getTheme: () => preferences.theme === "night" ? "night" : "day", getDesign: () => preferences.style.caseStyle,
     getCover: () => ({ url: albums[musicApplication.selectedIndex]?.coverUrl, title: albums[musicApplication.selectedIndex]?.title }),
     getAlbumInfo: () => ({ record: records[musicApplication.selectedIndex], index: records[musicApplication.selectedIndex] ? musicApplication.selectedIndex : undefined, reduced: preferences.reduced }),
     getUserPresets: () => preferences[userPresetKey],
@@ -2503,9 +2512,10 @@ function renderThemePage() {
     },
     onChange: next => {
       const design = preferences.style.design;
-      const settings = normalizeCaseSettings(next, design);
+      const settings = normalizeCaseSettings(next, preferences.style.caseStyle);
       caseProfiles[design] = settings;
       if (demo) demoCaseProfiles[design] = structuredClone(settings);
+      trailDesk?.invalidate();
       lyricsPage.refreshCasePreview();
       void scene?.setCaseSettings(activeCaseSettings()).catch(error => notify((error as Error).message));
       settingsSelectControls?.sync();
@@ -2653,7 +2663,7 @@ function catalogBrowserSnapshot(): CatalogBrowserSnapshot {
   return {
     filters,
     choices: { artists: getMusicCatalogFilterChoices("artists"), genres: getMusicCatalogFilterChoices("genres"), decades: getMusicCatalogFilterChoices("decades") },
-    shelves: getMusicCatalogShelves().flatMap((item, index) => {
+    shelves: getMusicCatalogShelves(navigationLayout()).flatMap((item, index) => {
       const entryKey = focused && item.entryKeys.includes(focused.key) ? focused.key : item.entryKeys[0];
       return entryKey ? [{ id: item.id, name: item.name, index, entryCount: item.entryKeys.length, entryKey, current: !!focused && item.entryKeys.includes(focused.key) }] : [];
     }),
@@ -2963,7 +2973,7 @@ async function renderOnlinePanel() {
   drawOnlineResults();
   drawOnlineList();
   drawSubsonicForm();
-  if (preferences.style.design === "rhine") panelSelectControls = enhanceSettingsSelectControls($("#panel-body"));
+  panelSelectControls = enhanceSettingsSelectControls($("#panel-body"));
 }
 function drawShelfSwitch() {
   const el = document.querySelector("#shelf-switch");
@@ -4505,6 +4515,7 @@ function updateQuality() {
   const preset = matchingPreset(renderQuality, true);
   if (preset !== "custom") preferences.quality = preset;
   scene?.setQuality(renderQuality);
+  trailDesk?.resize();
   viewer?.setQuality(renderQuality);
   syncQualityUI(renderQuality, true);
   terminalLighting.setQuality(renderQuality);
@@ -4681,6 +4692,41 @@ function setFoobarOrder(value: string) {
   player.setPlaybackOrder(value as Parameters<MusicPlayer["setPlaybackOrder"]>[0]);
 }
 let controlView: Readonly<MusicViewSettings> | undefined;
+function syncTrailDesk() {
+  const view = musicApplication.view;
+  const detail = musicApplication.mode === "detail";
+  const display = detail ? "detail" : view.layout === "grid" ? "grid" : preferences.trailView;
+  if (stage.dataset.trailView !== display) stage.dataset.trailView = display;
+  if (trailSelector.value !== (view.layout === "grid" ? "grid" : preferences.trailView))
+    trailSelector.value = view.layout === "grid" ? "grid" : preferences.trailView;
+  const entry = getMusicFocusedEntry(musicApplication.selectedIndex);
+  const position = entry && getMusicGroupPosition(entry.key);
+  if (!ready || !scene || !entry || !position || display === "grid") {
+    trailDesk?.destroy();
+    trailDesk = undefined;
+    return;
+  }
+  if (!trailDesk) {
+    trailDesk = new TrailDesk(stage, scene, {
+      quality: () => renderQuality,
+      settings: activeCaseSettings,
+      reduced: () => preferences.reduced,
+      enabled: () => page === "music" && !panel && ready && !libraryRebuilding && !viewer?.isOpen &&
+        (presentation.phase === "archive" || presentation.phase === "detail"),
+      activate: () => { flushArchiveVisual(); albumInteraction.activate("left"); },
+      step: stepAlbum,
+      lane: stepGenre,
+      open: () => setMode("detail"),
+      select: key => {
+        const target = getMusicEntryByKey(key);
+        if (target && getMusicGroupPosition(key)) select(target.recordIndex, undefined, false, undefined, key);
+      },
+      error: () => notify(uiLanguage() === "en" ? "Unable to render the instrument. Showing the record image." : "设备视图暂不可用，已改为显示封面。"),
+    });
+    trailDesk.setPlaying(playerState?.playing ? playerState.currentTrack : undefined);
+  }
+  trailDesk.sync(display, position.group, position.slot, navigationLayout() === "array", view.show);
+}
 function syncMusicCatalogView(navigating = false) {
   const view = musicApplication.view;
   const moving = navigating && view === controlView && view.layout !== "grid" && page === "music";
@@ -4688,15 +4734,19 @@ function syncMusicCatalogView(navigating = false) {
   const position = entry && getMusicGroupPosition(entry.key);
   const group = position?.group;
   const slot = position?.slot ?? -1;
-  const shelves = getMusicCatalogShelves();
-  const location = getMusicRecordLocation(musicApplication.selectedIndex);
-  const loop = view.layout === "array";
+  const projection = navigationLayout();
+  const shelves = getMusicCatalogShelves(projection);
+  const location = getMusicRecordLocation(musicApplication.selectedIndex, projection);
+  const loop = projection === "array";
   const spatial = view.layout !== "grid";
   genreButtons.forEach((button, index) => {
     const previous = spatial ? index === 1 : index === 0;
     if (!moving) {
       button.dataset.action = previous ? "genre-prev" : "genre-next";
-      button.setAttribute("aria-label", uiLanguage() === "en" ? previous ? "Previous shelf" : "Next shelf" : previous ? "上一个货架" : "下一个货架");
+      const label = uiLanguage() === "en"
+        ? `${previous ? "Previous" : "Next"} ${inTrail() ? "group" : "shelf"}`
+        : `${previous ? "上一个" : "下一个"}${inTrail() ? "分组" : "货架"}`;
+      button.setAttribute("aria-label", label);
     }
     const disabled = !location || shelves.length < 2 || (!loop && location.shelf === (previous ? 0 : shelves.length - 1));
     if (button.disabled !== disabled) button.disabled = disabled;
@@ -4706,12 +4756,16 @@ function syncMusicCatalogView(navigating = false) {
   const atEnd = single || (!loop && slot === group.entryKeys.length - 1);
   if (previousItem.disabled !== atStart) previousItem.disabled = atStart;
   if (nextItem.disabled !== atEnd) nextItem.disabled = atEnd;
+  if (inTrail()) syncTrailDesk();
+  else if (stage.dataset.trailView) delete stage.dataset.trailView;
   // The navigation cursor does not change grid pagination, field choices,
   // totals, shortcuts or settings. Avoid invalidating all their observers.
   if (moving) return;
   controlView = view;
-  const code = "SHELF";
-  const sceneLabel = uiLanguage() === "en"
+  const code = inTrail() ? "GROUP" : "SHELF";
+  const sceneLabel = inTrail() ? (uiLanguage() === "en"
+    ? "Lone Trail music archive. Left and right switch groups; up and down select records."
+    : "孤星音乐档案，左右切换分组，上下选取记录。") : uiLanguage() === "en"
     ? `3D music shelves. Left and right switch shelves; up and down select ${view.show === "tracks" ? "tracks" : "albums"}.`
     : `三维音乐货架，左右切货架，上下切${view.show === "tracks" ? "曲目" : "专辑"}`;
   stage.querySelector("#three-scene")?.setAttribute("aria-label", sceneLabel);
@@ -4719,7 +4773,8 @@ function syncMusicCatalogView(navigating = false) {
   const positionLabel = stage.querySelector("#genre-position")?.firstChild;
   if (positionLabel?.nodeType === Node.TEXT_NODE) positionLabel.textContent = `${code} `;
   const hint = stage.querySelector(".music-keyhint");
-  if (hint?.childNodes[0]?.nodeType === Node.TEXT_NODE) hint.childNodes[0].textContent = `← → ${uiLanguage() === "en" ? "shelf" : "货架"} `;
+  const sectionName = inTrail() ? (uiLanguage() === "en" ? "group" : "分组") : (uiLanguage() === "en" ? "shelf" : "货架");
+  if (hint?.childNodes[0]?.nodeType === Node.TEXT_NODE) hint.childNodes[0].textContent = `← → ${sectionName} `;
   if (hint?.childNodes[2]?.nodeType === Node.TEXT_NODE) hint.childNodes[2].textContent = ` ↑ ↓ ${uiLanguage() === "en" ? view.show === "tracks" ? "track" : "album" : view.show === "tracks" ? "曲目" : "专辑"} `;
   const layout = scene?.musicDisplayLayout.effective ?? view.layout;
   if (stage.dataset.musicLayout !== layout) stage.dataset.musicLayout = layout;
@@ -4748,7 +4803,7 @@ function applyMusicView(next: Partial<MusicViewSettings>, query?: string) {
   const previous = musicApplication.view;
   cancelLayoutApproach();
   const layoutOnly = next.layout !== undefined && next.show === undefined && next.group === undefined && next.sort === undefined && query === undefined;
-  if (layoutOnly && previous.layout !== "grid" && next.layout !== previous.layout &&
+  if (!inTrail() && layoutOnly && previous.layout !== "grid" && next.layout !== previous.layout &&
       (next.layout === "array" || next.layout === "shelf") && scene && !scene.layoutHandoffReady) {
     pendingLayout = next.layout;
     scene.setLayoutApproach(true);
@@ -4869,7 +4924,7 @@ document.addEventListener("click", async (e) => {
     // still visible. Use its displacement only if it reaches that same key.
     const current = getMusicFocusedEntry(navigationSelection());
     const origin = current && getMusicGroupPosition(current.key);
-    const relative = musicApplication.view.layout === "array" && Number.isSafeInteger(step) && step !== 0 && origin &&
+    const relative = navigationLayout() === "array" && Number.isSafeInteger(step) && step !== 0 && origin &&
       origin.group.entryKeys[wrap(origin.slot + step, origin.group.entryKeys.length)] === entry.key;
     focusMusicEntry(entry.key);
     select(entry.recordIndex, relative ? { axis: "row", direction: step } : undefined);
@@ -5354,6 +5409,7 @@ document.addEventListener("change", (e) => {
     }
     syncSelectionMotion();
     scene?.setReduced(el.checked);
+    trailDesk?.invalidate();
     stage.classList.toggle("reduce-motion", el.checked);
     updateSelection();
     savePrefs();
@@ -5535,13 +5591,20 @@ function frame(ms: number) {
     if (entryShot) effects.updateBoot(entryShot.time, false, 26.92, preferences.entryIdentity);
     // The prepared WebGL frame stays beneath the opaque terminal film. Start
     // rendering its cinematic path when the welcome screen actually releases it.
-    if (!viewer?.isOpen && (!entryShot || (futureEntry?.mode !== "setup" && entryShot.time >= 21.9)) &&
-      !(entryWasActive && !futureEntry?.active)) frameRendered = scene.updateForDisplay(ms / 1000, entryShot, undefined, renderQuality.maxFps);
-    if (navigation) {
-      // Start either 3D layout before shaping a potentially long title.
-      // flush starts queued work; it never waits for the frame's fence.
-      if (frameRendered && !scene.musicDisplayLayout.grid) scene.renderer.getContext().flush();
-      commitArchiveLabels(navigation);
+    if (inTrail()) {
+      // The register and the mechanical gate use the same committed catalog
+      // key. They never advance the hidden MATRIX/ARRAY camera or upload its tiles.
+      if (navigation) commitArchiveLabels(navigation);
+      if (!viewer?.isOpen) frameRendered = trailDesk?.frame(ms) ?? false;
+    } else {
+      if (!viewer?.isOpen && (!entryShot || (futureEntry?.mode !== "setup" && entryShot.time >= 21.9)) &&
+        !(entryWasActive && !futureEntry?.active)) frameRendered = scene.updateForDisplay(ms / 1000, entryShot, undefined, renderQuality.maxFps);
+      if (navigation) {
+        // Start either 3D layout before shaping a potentially long title.
+        // flush starts queued work; it never waits for the frame's fence.
+        if (frameRendered && !scene.musicDisplayLayout.grid) scene.renderer.getContext().flush();
+        commitArchiveLabels(navigation);
+      }
     }
     if (pendingLayout && frameRendered && !viewer?.isOpen && scene.layoutHandoffReady) applyMusicView({ layout: pendingLayout });
     viewer?.update(ms / 1000);
@@ -5555,7 +5618,7 @@ function frame(ms: number) {
       scene.prepareRestingCovers();
     }
     if (stage.dataset.presentation !== phase) stage.dataset.presentation = phase;
-    const cameraPhase = scene.musicPresentationPhase;
+    const cameraPhase = inTrail() ? (musicApplication.mode === "detail" ? "presented" : "archive") : scene.musicPresentationPhase;
     if (stage.dataset.cameraPhase !== cameraPhase) stage.dataset.cameraPhase = cameraPhase;
     if (presentation.phase === "detail") {
       if (pendingTrackReveal && !panel && !viewer?.isOpen &&
@@ -5572,7 +5635,13 @@ function frame(ms: number) {
     // GRID deliberately has no scene draw. Do not average its idle time into
     // the first 3D sample. Ordinary slow frames stay in their sampling window.
     const theme = themeNames[preferences.theme];
-    if (scene.gridAtRest && !viewer?.isOpen) {
+    if (inTrail() && !viewer?.isOpen) {
+      // These instruments draw only on demand. Idle time is not a low FPS sample.
+      const label = `${stage.dataset.trailView?.toUpperCase() ?? "ARCHIVE"} / ${theme}`;
+      if (gridTheme !== label) $("#runtime-info").textContent = label;
+      gridTheme = label;
+      lastFrame = undefined;
+    } else if (scene.gridAtRest && !viewer?.isOpen) {
       if (gridTheme !== theme) $("#runtime-info").textContent = `GRID / ${theme}`;
       gridTheme = theme;
       lastFrame = undefined;
@@ -5605,6 +5674,18 @@ function frame(ms: number) {
   requestAnimationFrame(frame);
 }
 async function start() {
+  if (inTrail()) {
+    try { await loadTrailSkin(); }
+    catch {
+      preferences.style = designProfiles.rhine.style;
+      if (!preferences.followSystemTheme) preferences.theme = designProfiles.rhine.mode;
+      stage.dataset.theme = preferences.theme;
+      applyApplicationPalette();
+      syncInterfaceAudio();
+      syncDesignIdentity();
+      notify(uiLanguage() === "en" ? "Lone Trail is unavailable. Using Reflections." : "孤星资源不可用，暂时使用映像。");
+    }
+  }
   let returningCategory: string | null = null;
   try { returningCategory = sessionStorage.getItem("rhine-settings-return"); sessionStorage.removeItem("rhine-settings-return"); } catch {}
   if (returningCategory === "playback" || returningCategory === "sony") returningCategory = "audio";
@@ -5691,7 +5772,7 @@ async function start() {
     await scene.setCaseSettings(activeCaseSettings());
     terminalLighting.setDirection(scene.terminalLightDirection());
     scene.setReduced(preferences.reduced);
-    await scene.warmup();
+    if (!inTrail()) await scene.warmup();
     scene.onSelect = (index, cell) => {
       if (!futureEntry?.active && presentation.phase === "archive" && !panel && page === "music") {
         if(cell?.foobarEntryKey)focusMusicEntry(cell.foobarEntryKey);
@@ -5707,7 +5788,7 @@ async function start() {
         axis === "lane" ? stepGenre(direction) : stepAlbum(direction);
     };
     updateSelection();
-    scene.showMusicArchiveImmediately(performance.now() / 1000);
+    if (!inTrail()) scene.showMusicArchiveImmediately(performance.now() / 1000);
     effects.setScene("archive");
     if (albums.length) showBrowseSurface(true);
     else browseTransition.hide(true);
@@ -5756,11 +5837,11 @@ Object.assign(window, {
     },
     stats: (includeGeometry = false) => scene?.getStats(includeGeometry),
     get presentation() {
-      return { phase: presentation.phase, cameraPhase: scene?.musicPresentationPhase,
+      return { phase: presentation.phase, cameraPhase: inTrail() ? stage.dataset.cameraPhase : scene?.musicPresentationPhase,
         pendingIndex: presentation.pendingSelection?.index,
         menuVisible: !$("#music-detail").hidden,
-        cameraReady: scene?.musicPresentationReady,
-        archiveReady: scene?.musicArchiveReady };
+        cameraReady: inTrail() ? ready && musicApplication.mode === "detail" : scene?.musicPresentationReady,
+        archiveReady: inTrail() ? ready && musicApplication.mode === "archive" : scene?.musicArchiveReady };
     },
   },
 });

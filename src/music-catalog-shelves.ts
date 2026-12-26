@@ -179,9 +179,9 @@ export function navigateMusicEntry(
   recordIndex: number,
   axis: "row" | "lane",
   direction: number,
+  layout = getMusicCatalogOptions().layout,
 ): MusicDisplayEntry | undefined {
   const entry = getMusicFocusedEntry(recordIndex);
-  const layout = getMusicCatalogOptions().layout;
   const cache = ensureShelfCache(layout);
   const position = entry ? groupPosition(cache, entry.key) : undefined;
   const step = Math.trunc(direction);
@@ -194,7 +194,7 @@ export function navigateMusicEntry(
     const key = peekMusicLaneKey(location.shelf, step, layout);
     const target = key && getMusicEntryByKey(key);
     if (!target || target.key === entry.key) return undefined;
-    getMusicEntryLocation(target.key);
+    getMusicEntryLocation(target.key, layout);
     return target;
   }
   const requestedSlot = currentSlot + step;
@@ -205,7 +205,7 @@ export function navigateMusicEntry(
   if (!target || target.key === entry.key) return undefined;
 
   // Keep the caller responsible for committing focus after logical navigation.
-  getMusicEntryLocation(target.key);
+  getMusicEntryLocation(target.key, layout);
   return target;
 }
 

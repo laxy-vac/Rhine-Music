@@ -304,3 +304,99 @@ test('context or sampler changes, cache clear, diagnostic fallback and copy erro
     renderer.copyTextureToTexture = copy;
   }
 });
+
+function preparedPrint(atlas, id) {
+  const coverUrl = `/synthetic/${id}`;
+  const sheet = { width: 1024, height: 1024 };
+  atlas.prints.deliver(coverUrl, sheet);
+  return { item: { title: id, album: { coverUrl } }, sheet };
+}
+
+test('shared MATRIX/ARRAY prints allocate all levels but generate mips only after the last stripe', async t => {
+  const { atlas, renderer, commands, regions, blits } = fixture(t, 2);
+  atlas.setVisibility(true, true);
+  atlas.flushUploads(renderer);
+  const ys = [896, 768, 640, 512, 384, 256, 128, 0];
+  // Direct pick, interrupted prediction (including just allocation), fully
+  // prepared pick. Reuse the same two physical texture allocations throughout.
+  for (const frames of [-1, 0, 1, 2, 3, 4]) {
+    commands.length = regions.length = blits.length = 0;
+    const { item, sheet } = preparedPrint(atlas, `print-${frames}`);
+    if (frames >= 0) {
+      atlas.predict(item, () => true);
+      await Promise.resolve();
+      atlas.advancePrediction(renderer);
+      assert.equal(commands.length, frames === 0 ? 1 : 0, 'only a fresh storage allocation');
+      for (let n = 1; n <= frames; n++) {
+        atlas.advancePrediction(renderer);
+        assert.equal(regions.length, n * 2);
+        assert.equal(atlas.selectedStripe.image, null);
+      }
+    }
+    const beforePick = commands.length;
+    await atlas.select(item);
+    const texture = atlas.selected.material.map, original = texture.mipmaps;
+    assert.equal(texture.image, sheet);
+    assert.equal(commands.length, beforePick, 'wait for an admitted frame');
+    atlas.flushUploads(renderer);
+    renderer.initTexture(texture);
+    assert.equal(texture.mipmaps, original);
+    assert.deepEqual(original, []);
+    assert.equal(texture.generateMipmaps, true);
+    assert.equal(texture.source.dataReady, true);
+    assert.equal(blits.length, 0, 'prediction and selection both read the original worker sheet');
+    assert.deepEqual(regions.map(r => [r.row, r.y, r.flip, r.image === sheet]), ys.map(y => [y, y, true, true]));
+    assert.deepEqual(commands, [
+      ...(frames < 1 ? [['allocate', 11, 1024, 1024]] : []),
+      ...ys.map(y => ['upload', 0, y, 1024, 128]), ['mips'],
+    ]);
+  }
+});
+
+test('a failed native print reservation or predictive copy forces a complete first bind and restores state', async t => {
+  const { atlas, renderer, commands, gl, unpack } = fixture(t);
+  atlas.setVisibility(true, true);
+  atlas.flushUploads(renderer);
+  const init = renderer.initTexture, transfer = gl.texSubImage2D;
+  for (const failure of ['allocation', 'second copy', 'storage changed']) {
+    const { item } = preparedPrint(atlas, failure);
+    atlas.predict(item, () => true);
+    await Promise.resolve();
+    commands.length = 0;
+    let texture, mipmaps;
+    renderer.initTexture = map => {
+      texture = map;
+      mipmaps = map.mipmaps;
+      init.call(renderer, map);
+      if (failure === 'allocation') throw Error('allocation interrupted after Three bound the texture');
+    };
+    atlas.advancePrediction(renderer);
+    renderer.initTexture = init;
+    assert.equal(texture.generateMipmaps, true);
+    assert.equal(texture.source.dataReady, true);
+    assert.deepEqual(texture.mipmaps, []);
+    assert.notEqual(texture.mipmaps, mipmaps, 'do not retain the temporary level-zero descriptor');
+    if (failure === 'storage changed') renderer.properties.remove(texture);
+    if (failure === 'second copy') {
+      let copies = 0;
+      gl.texSubImage2D = (...args) => {
+        if (++copies === 2) throw Error('copy interrupted');
+        transfer(...args);
+      };
+    }
+    atlas.advancePrediction(renderer);
+    gl.texSubImage2D = transfer;
+    assert.equal(atlas.hasPrediction, false);
+    assert.equal(atlas.selectedStripe.image, null);
+    if (failure === 'second copy') {
+      assert.deepEqual(commands.filter(c => c[0] === 'upload'), [['upload', 0, 896, 1024, 128]]);
+      assert.equal(unpack.get(gl.UNPACK_SKIP_ROWS), 0);
+    }
+    assert(!commands.some(c => c[0] === 'mips'));
+    await atlas.select(item);
+    assert.equal(atlas.selected.material.map, texture);
+    atlas.flushUploads(renderer);
+    renderer.initTexture(texture);
+    assert.deepEqual(commands.slice(-2), [['upload', 0, 0, 1024, 1024], ['mips']]);
+  }
+});
