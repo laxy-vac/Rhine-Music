@@ -83,6 +83,57 @@ test('a wider instrument pitch and a return to the original theme preserve focus
   refresh(19, 1); refresh(3, 8);
 });
 
+test('compact observatory targets wrap, preserve a real focused record, and restore the ordinary ruler', t => {
+  const { ruler, host, buttons, advance } = fixture(t);
+  const files = group(1, 7);
+  const visible = () => buttons.filter(b => !b.disabled).sort((a,b) => Number(a.dataset.rulerStep)-Number(b.dataset.rulerStep));
+  const ids = () => visible().map(b => Number(b.dataset.select));
+  const size = (count, width = 20) => {
+    globalThis.getComputedStyle = () => ({ getPropertyValue: name => ({'--tick-width':width,'--tick-gap':1,'--tick-count':count})[name] ?? '' });
+    ruler.refreshMetrics();
+  };
+  ruler.update(files, 1006, true, undefined, 6, true);
+  const focused=visible()[5];focused.focus();
+  size(3);
+  assert.equal(host.style.width, '62.000px');
+  assert.deepEqual(ids(), [1005,1006,1000]);
+  assert.equal(document.activeElement,focused);
+  assert.equal(document.activeElement.dataset.select, '1005');
+  ruler.update(files, 1000, true, {axis:'row',direction:1}, 0, true);
+  assert.deepEqual(ids(), [1006,1000,1001]);
+  assert.equal(document.activeElement.dataset.select, '1000');
+  size(5,19);assert.deepEqual(ids(), [1005,1006,1000,1001,1002]);
+  size(undefined,23);
+  assert.deepEqual(ids(), [1000,1001,1002,1003,1004,1005,1006]);
+  assert.equal(host.dataset.overflow,'false');
+  assert.equal(document.activeElement.dataset.select, '1000');
+  assert.equal(document.activeElement.active,true);
+  const long = group(2, 40);
+  ruler.update(long, 2039, false, {axis:'lane',direction:1}, 39, false);
+  advance(); size(3);
+  assert.deepEqual(ids(), [2037,2038,2039]);
+  assert.equal(document.activeElement.dataset.select, '2039');
+  size(undefined); assert.equal(visible().length,12);
+  assert.equal(visible().at(-1).dataset.select,'2039');
+});
+
+test('a resize before RAF cannot undo an already exposed ruler window for a frame', t => {
+  const { ruler, buttons, frames } = fixture(t);
+  ruler.update(group(1,20),1000,false,undefined,0,true);
+  const active=buttons.find(b=>b.active);
+  active.focus();
+  globalThis.getComputedStyle = () => ({ getPropertyValue: name => ({'--tick-width':20,'--tick-gap':1,'--tick-count':3})[name] ?? '' });
+  window.dispatchEvent(new Event('resize'));
+  assert.equal(document.activeElement,active);
+  // The browser stamps this frame before firing its resize callback. Its
+  // timestamp can precede performance.now() from inside that callback.
+  assert.equal(frames.size,1);
+  for(const fn of [...frames]) {frames.delete(fn);fn(performance.now()-5);}
+  assert.equal(buttons.filter(b=>!b.disabled).length,3);
+  assert.equal(active.disabled,false);
+  assert.equal(document.activeElement,active);
+});
+
 test('synchronous large jumps publish only the final hit targets, including the reverse jump', t => {
   const { ruler, buttons, frames } = fixture(t), files = group(1, 200);
   for (const row of [14, 54, 114, 54, 14]) {

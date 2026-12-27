@@ -29,15 +29,16 @@ type RulerSlot = {
 const CAPACITY = 12;
 const OVERSCAN = 2;
 const POOL_SIZE = CAPACITY + OVERSCAN * 2;
-const ANCHOR = 5;
+const anchor = (capacity: number) => Math.floor((capacity - 1) / 2);
 const RIPPLE_DURATION = 560;
 const FREQUENCY = 18;
 
 /** Keep the first and last real entries visible at the ends of a finite shelf.
  * In MATRIX the cursor instead stays anchored over unbounded occurrences. */
-export function rulerWindowStart(row: number, length: number, loop: boolean) {
-  if (length <= CAPACITY) return 0;
-  return loop ? row - ANCHOR : Math.max(0, Math.min(row - ANCHOR, length - CAPACITY));
+export function rulerWindowStart(row: number, length: number, loop: boolean, capacity = CAPACITY) {
+  if (length <= capacity) return 0;
+  const start = row - anchor(capacity);
+  return loop ? start : Math.max(0, Math.min(start, length - capacity));
 }
 
 function spring(value: number): Spring {
@@ -76,6 +77,7 @@ export function setupMusicRuler(host: HTMLElement) {
   let frame = 0;
   let lastFrame = 0;
   let tickWidth = 3;
+  let capacity = CAPACITY;
   let gap = 8;
   let restHeight = 10;
   let fullHeight = 30;
@@ -122,9 +124,9 @@ export function setupMusicRuler(host: HTMLElement) {
   });
   host.replaceChildren(...slots.map((slot) => slot.button));
 
-  const overflowing = () => items.length > CAPACITY;
+  const overflowing = () => items.length > capacity;
   const instantMotion = () => reduced || reducedQuery.matches;
-  const visibleCount = () => Math.min(CAPACITY, items.length);
+  const visibleCount = () => Math.min(capacity, items.length);
   const targetWidth = () => Math.max(0, visibleCount() * step - gap);
   const validOrdinal = (ordinal: number) => items.length > 0 &&
     ((looping && overflowing()) || (ordinal >= 0 && ordinal < items.length));
@@ -134,12 +136,34 @@ export function setupMusicRuler(host: HTMLElement) {
     const css = getComputedStyle(host);
     const read = (name: string, fallback: number) => Number.parseFloat(css.getPropertyValue(name)) || fallback;
     const oldStep = step;
+    const nextCapacity = Math.min(CAPACITY, Math.max(3, Math.trunc(read("--tick-count", CAPACITY))));
     tickWidth = read("--tick-width", 3);
     gap = read("--tick-gap", 8);
     restHeight = read("--tick-rest", 10);
     fullHeight = read("--tick-height", 30);
     hoverHeight = read("--tick-hover", 22);
     step = tickWidth + gap;
+    if (nextCapacity !== capacity) {
+      capacity = nextCapacity;
+      if (populated && items.length) {
+        // A compact sight can become a full, non-wrapping ruler at a resize.
+        // Keep the real selection and keyboard target, not an old loop copy.
+        const focused = slots.find(slot => slot.button === document.activeElement);
+        const focusRow = focused && wrap(focused.ordinal, items.length);
+        selectedOrdinal = wrap(selectedOrdinal, items.length);
+        const now = performance.now();
+        regroup(now, true);
+        if (focused) {
+          // Swapping the assignment before render avoids even temporarily
+          // disabling the focused button. Chromium otherwise blurs it on resize.
+          const target = slots.find(slot => slot.ordinal >= scrollTarget && slot.ordinal < scrollTarget + visibleCount()
+            && wrap(slot.ordinal, items.length) === focusRow) ?? slots.find(slot => slot.ordinal === selectedOrdinal);
+          if (target && target !== focused) [focused.ordinal, target.ordinal] = [target.ordinal, focused.ordinal];
+        }
+        render(now, 0, true, true);
+        return true;
+      }
+    }
     if (step !== oldStep) {
       const ratio = step / oldStep;
       width.value *= ratio;
@@ -257,7 +281,9 @@ export function setupMusicRuler(host: HTMLElement) {
       const valid = validOrdinal(slot.ordinal);
       const active = valid && slot.ordinal === selectedOrdinal;
       if (instant) {
-        slot.revealAt = now;
+        // A resize callback can finish before a RAF carrying an earlier frame
+        // timestamp. An immediate tick has no pending reveal to roll back.
+        slot.revealAt = -Infinity;
         slot.rippleAt = -Infinity;
       }
       const revealed = now >= slot.revealAt;
@@ -333,7 +359,7 @@ export function setupMusicRuler(host: HTMLElement) {
 
   const assigned = new Uint8Array(POOL_SIZE);
   function regroup(now: number, instant: boolean) {
-    scrollTarget = rulerWindowStart(selectedOrdinal, items.length, looping);
+    scrollTarget = rulerWindowStart(selectedOrdinal, items.length, looping, capacity);
     scroll.value = scrollTarget;
     scroll.velocity = 0;
     const start = overflowing() ? Math.floor(scroll.value) - OVERSCAN : 0;
@@ -343,7 +369,7 @@ export function setupMusicRuler(host: HTMLElement) {
     for (let pass = 0; pass < 2; pass++) for (let i = 0; i < POOL_SIZE; i++) {
       const ordinal = start + i;
       const valid = validOrdinal(ordinal);
-      const visible = valid && ordinal - scroll.value >= 0 && ordinal - scroll.value < CAPACITY;
+      const visible = valid && ordinal - scroll.value >= 0 && ordinal - scroll.value < capacity;
       if (visible !== (pass === 0)) continue;
       const x = (ordinal - scroll.value) * step;
       let nearest = -1, distance = Infinity;
@@ -367,7 +393,7 @@ export function setupMusicRuler(host: HTMLElement) {
         slot.opacity.value = 0.28;
         slot.opacity.velocity = 0;
       }
-      const order = Math.max(0, Math.min(CAPACITY - 1, ordinal - scroll.value));
+      const order = Math.max(0, Math.min(capacity - 1, ordinal - scroll.value));
       const delay = instant ? 0 : order * 24;
       const changesPresence = valid ? slot.presence.value < 0.025 : slot.presence.value > 0.025;
       slot.revealAt = changesPresence ? now + delay : now;
@@ -391,8 +417,8 @@ export function setupMusicRuler(host: HTMLElement) {
     refreshMetrics() {
       if (disposed) return;
       const previousWidth = tickWidth, previousGap = gap;
-      measure();
-      if (populated && (previousWidth !== tickWidth || previousGap !== gap)) {
+      const repaged = measure();
+      if (!repaged && populated && (previousWidth !== tickWidth || previousGap !== gap)) {
         render(performance.now(), 0, true);
       }
     },
@@ -423,9 +449,9 @@ export function setupMusicRuler(host: HTMLElement) {
                 : -wrap(selectedOrdinal - row, items.length);
               selectedOrdinal += delta;
             }
-          } else selectedOrdinal = nearestOccurrence(row, scroll.value + ANCHOR, items.length);
+          } else selectedOrdinal = nearestOccurrence(row, scroll.value + anchor(capacity), items.length);
         } else selectedOrdinal = row;
-        scrollTarget = rulerWindowStart(selectedOrdinal, items.length, looping);
+        scrollTarget = rulerWindowStart(selectedOrdinal, items.length, looping, capacity);
       }
       // Metadata refreshes and repeated selection updates do not restart motion.
       populated = populated || items.length > 0;

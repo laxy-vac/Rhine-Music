@@ -113,4 +113,14 @@ export class TrailArtwork {
   }
 
   clear() { this.retain(new Set()); }
+
+  /** Release only renderer-owned bindings while its context is still lost.
+   * Decoded photographs and outstanding requests remain valid for the desk. */
+  releaseDevice() {
+    for (const { texture } of this.active.values()) {
+      if (!texture) continue;
+      texture.dispose();
+      texture.needsUpdate = true;
+    }
+  }
 }

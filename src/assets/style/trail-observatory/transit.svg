@@ -1,0 +1,238 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600" viewBox="0 0 1000 600" fill="none" stroke-linejoin="round">
+  <defs>
+    <radialGradient id="alloy" cx=".38" cy=".12" r=".91">
+      <stop stop-color="#fffef1"/><stop offset=".26" stop-color="#f8edd2"/>
+      <stop offset=".48" stop-color="#d8ccb7"/><stop offset=".67" stop-color="#948b7e"/>
+      <stop offset=".77" stop-color="#47403a"/><stop offset=".86" stop-color="#241d1d"/>
+      <stop offset=".94" stop-color="#473a32"/><stop offset="1" stop-color="#ae9271"/>
+    </radialGradient>
+    <linearGradient id="lathe" x2="0" y2="1">
+      <stop stop-color="#322c29"/><stop offset=".07" stop-color="#dfcfae"/>
+      <stop offset=".18" stop-color="#fff9e6"/><stop offset=".24" stop-color="#fff9e6"/>
+      <stop offset=".25" stop-color="#a89e8d"/><stop offset=".4" stop-color="#77766e"/>
+      <stop offset=".42" stop-color="#ddd5c2"/><stop offset=".55" stop-color="#80776a"/>
+      <stop offset=".56" stop-color="#38302b"/><stop offset=".69" stop-color="#2a2321"/>
+      <stop offset=".7" stop-color="#675849"/><stop offset=".9" stop-color="#1b1919"/>
+      <stop offset="1" stop-color="#bfa887"/>
+    </linearGradient>
+    <linearGradient id="bezel" x1=".2" y1="0" x2=".84" y2=".86">
+      <stop stop-color="#fff8df"/><stop offset=".17" stop-color="#e3ceb0"/>
+      <stop offset=".34" stop-color="#675849"/><stop offset=".49" stop-color="#35302b"/>
+      <stop offset=".5" stop-color="#161617"/><stop offset=".63" stop-color="#4e443b"/>
+      <stop offset=".82" stop-color="#baa888"/><stop offset=".95" stop-color="#f2e4c9"/>
+      <stop offset="1" stop-color="#857765"/>
+    </linearGradient>
+    <linearGradient id="carriage" x1="0" y1=".3" x2="1" y2=".6">
+      <stop stop-color="#fff3d5"/><stop offset=".08" stop-color="#bdae96"/>
+      <stop offset=".18" stop-color="#342e29"/><stop offset=".37" stop-color="#191818"/>
+      <stop offset=".5" stop-color="#7d7264"/><stop offset=".55" stop-color="#cabc9f"/>
+      <stop offset=".72" stop-color="#f2e5ca"/><stop offset=".94" stop-color="#837767"/>
+      <stop offset="1" stop-color="#26211f"/>
+    </linearGradient>
+    <linearGradient id="bronze" x1=".17" y1="0" x2=".64" y2="1">
+      <stop stop-color="#ffdf95"/><stop offset=".22" stop-color="#d58337"/>
+      <stop offset=".45" stop-color="#a45429"/><stop offset=".46" stop-color="#622e1e"/>
+      <stop offset=".66" stop-color="#924520"/><stop offset=".9" stop-color="#f8b64c"/>
+      <stop offset="1" stop-color="#ffe5aa"/>
+    </linearGradient>
+    <radialGradient id="optic" cx=".55" cy=".34" r=".68">
+      <stop stop-color="#47332b"/><stop offset=".34" stop-color="#211b1c"/>
+      <stop offset=".6" stop-color="#100f11"/><stop offset=".83" stop-color="#181516"/>
+      <stop offset="1" stop-color="#824025"/>
+    </radialGradient>
+    <pattern id="ink" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(39)">
+      <circle cx="3.5" cy="3.5" r="1.65" fill="#2c231f"/>
+    </pattern>
+    <pattern id="screen" width="5.5" height="5.5" patternUnits="userSpaceOnUse" patternTransform="rotate(39)">
+      <circle cx="2.75" cy="2.75" r="1.15" fill="#f2dcb6"/>
+    </pattern>
+    <clipPath id="shell"><circle r="218"/></clipPath>
+    <g id="coupler" stroke="#1c1918" stroke-width="3">
+      <path d="M-21 -11H18L25 -6V6L18 11H-21Z" fill="url(#lathe)"/>
+      <path d="M-17 -13H-8V13H-17ZM4 -12H11V12H4Z" fill="#302824"/>
+      <path d="M-14 -9V-3M7 -9V-3" stroke="#fbecc9"/>
+    </g>
+    <g id="boom" stroke-linecap="round">
+      <path d="M-364 0H0" stroke="#211c1b" stroke-width="7"/>
+      <path d="M-364 -2H0" stroke="#fff1d0" stroke-width="2.6"/>
+      <path d="M-236 -4H-128L-128 5H-236Z" fill="url(#lathe)" stroke="#241e1b" stroke-width="2"/>
+      <path d="M-148 -6H-46L0 -11V11L-46 6H-148Z" fill="url(#lathe)" stroke="#241e1b" stroke-width="3"/>
+      <use href="#coupler" transform="translate(-137) scale(.65)"/>
+      <use href="#coupler" x="-36"/>
+      <path d="M-303 -4H-281V5H-303Z" fill="#33271f"/>
+      <path d="M-301 -3H-282" stroke="#edb458" stroke-width="3"/>
+      <circle cx="-365" r="4.8" fill="#edcb8a" stroke="#251e1b" stroke-width="2.5"/>
+    </g>
+    <g id="rib" stroke="#1d1818" stroke-width="3.5">
+      <path d="M-8 -69H7C-17 -45 -17 45 7 69H-8C-35 45 -35 -45 -8 -69Z" fill="url(#lathe)"/>
+      <path d="M-5 -66C-15 -55 -22 -32 -22 -16" stroke="#f6ead0"/>
+    </g>
+    <g id="lug" stroke="#171416" stroke-width="3">
+      <path d="M-16 -15L-6 -23H24L32 -11V11L24 23H-6L-16 15Z" fill="url(#lathe)"/>
+      <path d="M-13 -15H25L33 -8M-10 10H28" stroke="#635848"/>
+      <path d="M-10 -20H5V20H-10Z" fill="#312e28"/>
+      <circle cx="18" r="9" fill="#161415"/><circle cx="18" r="4" fill="#e0c9a2" stroke="none"/>
+    </g>
+    <g id="retainer" stroke="#161518" stroke-width="2.5">
+      <path d="M-9 -11H6L12 -4V4L6 11H-9Z" fill="url(#bezel)"/>
+      <circle r="5.5" fill="#1e1918"/>
+      <path d="M-2 2L2 -2" stroke="#f5e6c9" stroke-width="2"/>
+    </g>
+    <g id="blade" stroke="#2a211d" stroke-width="3">
+      <path d="M-36 -104L-18 -151L5 -156H61L88 -140L56 -119L11 -102Z" fill="url(#lathe)"/>
+      <path d="M-19 -149H58L72 -142H14L-10 -116H-26Z" fill="#f7ecd0"/>
+      <path d="M3 -126H54M12 -137H68M-2 -113H33"/>
+      <path d="M42 -151H51V-128H42Z" fill="#be6b31"/>
+      <path d="M-16 -143H-9M1 -143H8" stroke-width="5"/>
+    </g>
+  </defs>
+
+  <g transform="translate(530 306) rotate(-24)">
+    <!-- Radio booms and the remote end of the pitch cage sit behind the skin. -->
+    <use href="#boom" transform="translate(-164 -58) rotate(12) scale(.94 1)"/>
+    <use href="#boom" transform="translate(-193 2) scale(.98)"/>
+    <use href="#boom" transform="translate(-146 92) rotate(-1) scale(.865)"/>
+    <path d="M-337 -102L-209 -71L-160 -54M-305 95L-185 64L-151 78" stroke="#1f1d1c" stroke-width="6"/>
+    <path d="M-337 -104L-209 -73L-160 -56M-305 93L-185 62L-151 76" stroke="#ffeac4" stroke-width="2"/>
+    <g stroke="#1d191a" stroke-width="4">
+      <path d="M-304 -32L-264 -60H-166V60H-264L-304 32Z" fill="url(#lathe)"/>
+      <path d="M-306 -37H-284V37H-306Z" fill="url(#lathe)"/>
+      <ellipse cx="-305" rx="11" ry="36" fill="#282421"/>
+      <path d="M-314 -22L-293 -33V33L-314 22Z" fill="url(#lathe)"/>
+      <path d="M-322 -11H-300V11H-322Z" fill="url(#bronze)"/>
+      <path d="M-275 -65H-197V65H-275Z" fill="#1e1918"/>
+      <use href="#rib" x="-262"/><use href="#rib" x="-240"/><use href="#rib" x="-218"/>
+      <path d="M-258 -80L-187 -112L-135 -66V66L-187 112L-258 80Q-286 9 -258 -80Z" fill="url(#lathe)"/>
+      <path d="M-246 -84Q-279 -7 -247 84M-206 -102Q-253 1 -206 102" stroke-width="8"/>
+      <path d="M-227 -94Q-254 -41 -246 -5" stroke="#fff1cf" stroke-width="5"/>
+      <path d="M-269 -47H-194L-172 -9H-247ZM-260 54L-181 88V44H-263Z" fill="#282320"/>
+      <use href="#lug" x="-270" y="-58"/>
+      <use href="#lug" x="-257" y="68"/>
+      <path d="M-57 -243A151 243 0 0 1 -57 243H-76A145 230 0 0 0 -76 -230Z" fill="url(#carriage)"/>
+      <path d="M-61 -237A148 237 0 0 1 75 -144" stroke="#f7dfb2"/>
+      <path d="M-57 -243L8 -222L23 -186H-67ZM-57 243L10 222L23 186H-67Z" fill="url(#lathe)"/>
+    </g>
+
+    <!-- The forward ranging lance is offset above the optical axis. -->
+    <g transform="translate(47 -188) rotate(13)">
+      <use href="#boom" transform="scale(-1.23 1.16)"/>
+      <path d="M5 -14L106 -10L184 5L121 13H5Z" fill="url(#lathe)" stroke="#1e1a19" stroke-width="4"/>
+      <path d="M19 -8H98L146 2H48Z" fill="#fff3d4"/>
+      <path d="M21 1H99L129 8H19Z" fill="#25201f"/>
+      <path d="M75 -13H87V15H75Z" fill="#bd5b28" stroke="#281f1d" stroke-width="3"/>
+      <use href="#coupler" x="163"/>
+      <use href="#coupler" transform="translate(312) scale(.65)"/>
+    </g>
+    <path d="M97 -140L209 -153L252 -143L221 -147L118 -110Z" fill="#332c27" stroke="#201d1c" stroke-width="4"/>
+    <path d="M117 -140L204 -151" stroke="#e4c799" stroke-width="4"/>
+
+    <!-- Hard lit titanium sphere. The large reflection breaks at the seams;
+         the lower half is a coarse second pass of ink rather than a glow. -->
+    <circle r="219" fill="url(#alloy)" stroke="#25211e" stroke-width="7"/>
+    <g clip-path="url(#shell)">
+      <path d="M-224 -113C-138 -189 -78 -226 34 -211L111 -177C33 -191 -45 -180 -107 -126L-189 -43Z" fill="#fff8e4"/>
+      <path d="M-248 -54C-216 -99 -139 -149 -46 -147C-120 -123 -158 -76 -187 15L-229 57Z" fill="#817664" opacity=".52"/>
+      <path d="M-236 9Q-131 75 3 27L128 2L237 -14L223 210L34 260H-170Z" fill="#392f29" opacity=".46"/>
+      <path d="M-232 19C-134 78 -36 70 64 18L115 72C31 116 -87 132 -201 90Z" fill="url(#ink)" opacity=".82"/>
+      <path d="M-211 61C-112 114 4 98 130 32L142 139L32 221H-168Z" fill="#1e1a19" opacity=".81"/>
+      <path d="M-207 97Q-110 186 65 133L14 246H-154Z" fill="url(#screen)" opacity=".72"/>
+      <path d="M-167 134Q-110 185 -2 184L26 220C-31 249 -156 186 -167 134Z" fill="#c4ac85"/>
+      <path d="M-174 134Q-111 195 -1 199" stroke="#241b19" stroke-width="5"/>
+      <path d="M-206 12Q-155 46 -96 45L-74 39L18 28L42 7Q-104 41 -211 -2Z" fill="#ede2ca"/>
+      <g stroke="#433830" stroke-width="2.8">
+        <path d="M-229 -25Q-113 30 52 -28M-203 -104Q-146 -65 46 -111M-175 -154Q-116 -135 65 -171"/>
+        <path d="M-119 -199C-171 -137 -171 55 -103 172M-92 -209C-130 -155 -128 4 -82 83M-49 -217Q-79 -111 -46 36"/>
+        <path d="M-10 -231Q-21 -95 23 3M-69 -149L-86 -118L-122 -115L-129 -141"/>
+      </g>
+      <path d="M-107 -165L-88 -162L-77 -170L-36 -178L-29 -156L-67 -148L-87 -150L-110 -143Z" fill="#fff9e8"/>
+      <path d="M-91 -81L-41 -85L-21 -36L-82 -29Z" fill="#fffaf0" opacity=".95"/>
+      <path d="M-194 3L-127 17L-123 51L-183 31Z" fill="url(#ink)"/>
+      <path d="M-214 77Q-83 122 31 58M-214 89Q-83 134 31 70M-137 140L-119 177L-57 201" stroke="#e8d4ae" stroke-width="3"/>
+      <path d="M-149 -78L-107 -79L-100 -38L-145 -38Z" fill="#87c0af"/>
+      <path d="M-107 -79L-66 -83L-58 -44L-100 -38Z" fill="#eca93b"/>
+      <path d="M-66 -83L-21 -92L-11 -55L-58 -44Z" fill="#9a2d28"/>
+      <path d="M-149 -77Q-80 -76 -21 -92M-144 -38Q-83 -35 -11 -55" stroke="#302621" stroke-width="3"/>
+      <path d="M-145 -77L-42 -79L-15 -56L-101 -38H-145Z" fill="url(#ink)" opacity=".45"/>
+      <path d="M-205 -104Q-167 -181 -61 -206" stroke="#fffae9" stroke-width="10"/>
+      <path d="M-32 -214C-55 -156 -34 54 15 106Q54 162 120 159L-8 218Q-52 106 -71 4Q-83 -112 -32 -214Z" fill="url(#ink)" opacity=".75"/>
+      <path d="M42 -197C-79 -149 -78 133 37 205L130 191L145 -165Z" fill="#322821" opacity=".7"/>
+    </g>
+    <path d="M-216 10A216 216 0 0 1 54 -209M-170 132A216 216 0 0 0 104 189" stroke="#f9ebc9" stroke-width="4"/>
+
+    <!-- Three separated levels of the cast pitch yoke. -->
+    <g stroke="#211c1a" stroke-width="4">
+      <path d="M-91 -229L-20 -200L-39 -174L-119 -194Z" fill="url(#lathe)"/>
+      <path d="M-86 230L-19 199L-38 173L-119 195Z" fill="url(#lathe)"/>
+      <path d="M-185 -85L-136 -68L-138 -34L-192 -43ZM-192 47L-141 34L-133 68L-179 85Z" fill="url(#lathe)"/>
+      <path d="M-57 -243A151 243 0 0 0 -57 243H-37A144 231 0 0 1 -37 -231Z" fill="url(#carriage)"/>
+      <path d="M-58 -241A148 241 0 0 0 -58 241" stroke="#f7eacd" stroke-width="4"/>
+      <path d="M-48 -234A143 234 0 0 0 -48 234" stroke="#211d19" stroke-width="5" stroke-dasharray="24 6"/>
+      <path d="M-56 -237A143 237 0 0 0 -56 237" stroke="#6e5c4e" stroke-width="3"/>
+      <path d="M-205 -30L-180 -35V34L-205 30Z" fill="url(#lathe)"/>
+      <path d="M-200 -22H-187V21H-200Z" fill="#1e1917"/>
+      <use href="#lug" transform="translate(-75 -227) rotate(9) scale(.85)"/>
+      <use href="#lug" transform="translate(-75 227) rotate(-9) scale(.85)"/>
+      <use href="#retainer" transform="translate(-169 -124) rotate(-32)"/>
+      <use href="#retainer" transform="translate(-170 124) rotate(32)"/>
+    </g>
+    <g stroke-linecap="round">
+      <path d="M-257 56C-245 134 -197 149 -156 152C-82 157 -88 64 -48 66M-238 76Q-238 174 -150 178Q-75 179 -59 101" stroke="#191717" stroke-width="12"/>
+      <path d="M-257 53C-245 131 -197 146 -156 149C-82 154 -88 61 -48 63M-238 73Q-238 171 -150 175Q-75 176 -59 98" stroke="#d3a26c" stroke-width="3.5"/>
+      <path d="M-226 121L-216 112M-117 143L-129 130M-167 167V186" stroke="#f4dcae" stroke-width="7"/>
+    </g>
+
+    <!-- Machined camera cradle; cylindrical edges recede behind the gold bezel. -->
+    <g stroke="#231e1b" stroke-width="4">
+      <path d="M61 -197C-77 -193 -82 159 48 197L131 178V-178Z" fill="url(#lathe)"/>
+      <path d="M56 -195C-64 -170 -64 171 48 194" stroke="#fff0ca" stroke-width="8"/>
+      <path d="M70 -192C-56 -181 -59 164 62 192" stroke="#231f1d" stroke-width="10"/>
+      <path d="M33 -167L73 -180M-7 -97L48 -116M-20 -46L62 -60M-21 6H42M-15 51L44 59M0 104L55 120M23 145L67 162" stroke-width="8"/>
+      <ellipse cx="110" rx="109" ry="184" fill="url(#bezel)"/>
+      <ellipse cx="111" rx="101" ry="176" fill="#1d1b1c" stroke="#e8d2a8" stroke-width="3"/>
+      <ellipse cx="114" rx="92" ry="159" fill="url(#lathe)" stroke="#64513d" stroke-width="5"/>
+      <path d="M114 -156H162V156H114C1 152 2 -149 114 -156Z" fill="url(#lathe)"/>
+      <path d="M105 -152C13 -113 19 129 113 154M131 -153C35 -129 33 119 126 153" stroke-width="10"/>
+      <path d="M107 -151Q64 -137 50 -65M138 -154Q94 -144 78 -85" stroke="#f7e8bf"/>
+      <use href="#blade" transform="translate(8 -12)"/>
+      <use href="#blade" transform="translate(8 12) scale(1 -1)"/>
+      <path d="M-42 -41L69 -42L92 -28V29L63 41L-39 39L-57 21V-19Z" fill="url(#lathe)"/>
+      <path d="M-38 -27H54L72 -13V20H-36Z" fill="#211b19"/>
+      <path d="M-28 -19H46L55 -12H-28Z" fill="#ecddba" stroke="none"/>
+      <path d="M-24 -4H-11V14H-24ZM-1 -4H12V14H-1ZM22 -4H35V14H22Z" fill="#8a8475" stroke="none"/>
+      <use href="#coupler" transform="translate(72 1) rotate(90)"/>
+      <ellipse cx="153" rx="90" ry="157" fill="url(#bezel)"/>
+      <ellipse cx="153" rx="80" ry="144" fill="#211d1d"/>
+      <path d="M154 -130C54 -126 55 124 154 130H191V-130Z" fill="url(#lathe)"/>
+      <path d="M148 -129C80 -113 71 110 154 129M173 -130C107 -104 95 110 173 129" stroke-width="7"/>
+      <path d="M153 -148C76 -145 46 7 96 109" stroke="#f6d89f" stroke-width="3.5"/>
+      <use href="#retainer" x="149" y="-148"/><use href="#retainer" x="89" y="-95"/>
+      <use href="#retainer" x="89" y="95"/><use href="#retainer" x="149" y="148"/>
+      <ellipse cx="190" rx="83" ry="135" fill="url(#bronze)"/>
+      <ellipse cx="192" rx="76" ry="127" fill="#30231b" stroke="#ffe4a1" stroke-width="4"/>
+      <ellipse cx="194" rx="67" ry="114" fill="url(#bezel)"/>
+      <ellipse cx="200" rx="61" ry="105" fill="url(#optic)" stroke="#110f10" stroke-width="6"/>
+      <path d="M194 -101C146 -88 129 52 189 96" stroke="#a96131" stroke-width="4"/>
+      <path d="M210 -101C257 -80 275 47 222 95" stroke="#f8be5d" stroke-width="7"/>
+      <path d="M185 -83Q215 -109 239 -59L218 -40Q199 -67 172 -46Z" fill="#e9cba1" stroke="none" opacity=".57"/>
+      <path d="M193 -79L214 -82L230 -67L202 -63Z" fill="#fff6da" stroke="none"/>
+      <path d="M156 6C169 82 214 106 239 54Q218 72 192 45Z" fill="url(#screen)" stroke="none" opacity=".55"/>
+      <ellipse cx="201" rx="24" ry="38" fill="#0c0e10" stroke="#6a3925" stroke-width="5"/>
+      <ellipse cx="204" rx="13" ry="21" fill="#ffba41" stroke="#e57d2b" stroke-width="4"/>
+      <path d="M205 -29L209 -4L242 0L209 4L205 29L201 4L169 0L201 -4Z" fill="#fff3c5" stroke="none"/>
+    </g>
+
+    <!-- A second, shorter sight bar, with a loose return cable. -->
+    <g transform="translate(90 155) rotate(5)" stroke="#211c1b">
+      <path d="M0 7C42 72 123 71 151 4" stroke-width="10"/>
+      <path d="M0 5C42 70 123 69 151 2" stroke="#f6ddb0" stroke-width="3"/>
+      <path d="M16 -5L179 -3L320 -1V4L179 6L16 8Z" fill="url(#lathe)" stroke-width="3.5"/>
+      <path d="M32 -6H175L318 -2" stroke="#f2e3bf" stroke-width="2.5"/>
+      <path d="M-28 -24L54 -16L109 -8V9L35 19L-29 22Z" fill="url(#lathe)" stroke-width="4"/>
+      <path d="M-12 -7L70 -2L46 8H-12Z" fill="#231f1d" stroke-width="3"/>
+      <use href="#lug" x="-28"/>
+      <use href="#coupler" x="112"/><use href="#coupler" transform="translate(241) scale(.65)"/>
+      <path d="M135 -5H159V6H135Z" fill="#b86a2f" stroke-width="2"/>
+      <circle cx="321" cy="1" r="5" fill="#e6d6b5" stroke-width="3"/>
+    </g>
+  </g>
+</svg>

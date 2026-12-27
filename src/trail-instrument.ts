@@ -21,6 +21,8 @@ export type TrailFrame = {
   shift: number;
   slots: readonly TrailSlot[];
   total: number;
+  /** A pointer sighting is a transient highlight, not the catalog cursor. */
+  sighted?: string;
   /** Back print is owned by the desk and sits behind all interactive geometry. */
   plate?: THREE.Texture;
 };

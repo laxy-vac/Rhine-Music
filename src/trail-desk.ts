@@ -5,6 +5,7 @@ import type { MusicTrack } from "./music-types";
 import type { TrailHardware } from "./trail-hardware";
 import type { Aperture } from "./trail-projector";
 import { getMusicEntryByKey, type MusicCatalogGroup } from "./music-catalog";
+import { getMusicGroupPosition } from "./music-catalog-shelves";
 import { registerWindow, selectionTravel, type TrailView } from "./trail-layout";
 import { TrailArtworkRetry, trailCover } from "./trail-artwork";
 import { uiLanguage } from "./i18n";
@@ -45,6 +46,9 @@ export class TrailDesk {
   private readonly port: HTMLButtonElement;
   private readonly image: HTMLImageElement;
   private readonly meter: HTMLInputElement;
+  private readonly finder: HTMLElement;
+  private sighted?: string;
+  private directSeek = false;
   private readonly cancelInput: () => void;
   private readonly printRetry = new TrailArtworkRetry();
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -55,6 +59,8 @@ export class TrailDesk {
   private readonly panel: HTMLElement;
   private readonly dock: HTMLElement;
   private hardware?: TrailHardware;
+  private transitLost = false;
+  private settleAfter?: number;
   private loading = false;
   private dirty = true;
   private measuring = true;
@@ -114,6 +120,7 @@ export class TrailDesk {
     this.port = this.desk.querySelector(".trail-port")!;
     this.image = this.desk.querySelector(".trail-print img")!;
     this.meter = this.desk.querySelector(".trail-scale input")!;
+    this.finder = this.current(".trail-heading i");
     this.image.draggable = false;
     this.image.onerror = () => {
       this.image.hidden = true;
@@ -123,19 +130,52 @@ export class TrailDesk {
     this.observer = new ResizeObserver(() => this.resize());
     for (const node of [this.host, this.port, this.controls, this.navigation, this.panel, this.dock]) this.observer.observe(node);
     const { signal } = this.abort;
+    scene.renderer.domElement.addEventListener("webglcontextlost", () => {
+      if (this.mode !== "observatory") return;
+      // Three replaces its GL resource managers before the restore callback.
+      // Retire old handles now, while keeping the printed sky and photo leases.
+      this.cancelInput();
+      this.transitLost = true;
+      this.hardware?.releaseTransitDevice();
+      delete this.host.dataset.instrument;
+    }, { signal });
     scene.renderer.domElement.addEventListener("webglcontextrestored", () => {
       // Shadow maps and the inspector's PMREM are generated on the GPU. A
       // resize would only repopulate the CPU-backed maps of the old device.
       this.cancelInput();
       this.resize();
+      const reuse = this.transitLost;
+      this.transitLost = false;
       if (this.mode === "index" || !this.group) return;
-      this.hardware?.dispose(); this.hardware = undefined;
+      if (!reuse) { this.hardware?.dispose(); this.hardware = undefined; }
       this.fallback = false;
       delete this.host.dataset.instrument;
       this.sync(this.mode, this.group, this.cursor, this.loop, this.show);
     }, { signal });
     this.reduceMotion.addEventListener("change", this.schedule, { signal });
     this.cancelInput = this.bindInputs();
+  }
+
+  // The finder reads only the catalogue key of the last *drawn* negative.
+  // Previewing a neighbouring title must not open, focus or play its source.
+  private sight(key?: string) {
+    if (key === this.sighted) return;
+    this.sighted = key;
+    this.invalidate();
+    const entry = key && getMusicEntryByKey(key);
+    const position = entry && getMusicGroupPosition(entry.key);
+    if (!entry || !position || position.group !== this.group) {
+      this.finder.textContent = "";
+      this.port.removeAttribute("title");
+      delete this.port.dataset.located;
+      return;
+    }
+    const name = entry.track ? entry.record.title : entry.album?.title || entry.record.title;
+    const artist = entry.track?.artist || entry.album?.artist;
+    const caption = `${printNumber(position.slot + 1)}   /   ${name}${artist ? `  ·  ${artist}` : ""}`;
+    this.port.dataset.located = position.slot === this.cursor ? "open" : "select";
+    this.finder.textContent = caption;
+    this.port.title = caption;
   }
 
   private bindInputs() {
@@ -146,7 +186,13 @@ export class TrailDesk {
       const key = this.group?.entryKeys[slot];
       if (key) options.select(key);
     };
-    this.meter.addEventListener("input", () => go(this.meter.valueAsNumber - 1));
+    this.meter.addEventListener("input", () => {
+      if (!options.enabled()) return;
+      // A pointer already defines the interpolation. Do not chase it with a
+      // spring or accidentally redisplay a previous slide at the next redraw.
+      this.directSeek = true;
+      go(this.meter.valueAsNumber - 1);
+    });
     this.current(".trail-leaf button").addEventListener("click", () => go(Math.max(0, this.pageStart - this.pageRows)));
     this.current(".trail-leaf button:last-child").addEventListener("click", () => go(this.pageStart + this.pageRows));
     rows.addEventListener("click", event => {
@@ -164,22 +210,31 @@ export class TrailDesk {
     const clearClicks = () => { released = first = pair = undefined; };
     const cancel = () => {
       const id = press?.id;
+      this.sight();
       press = undefined; clearClicks(); delete port.dataset.grab;
       if (id !== undefined && port.hasPointerCapture(id)) port.releasePointerCapture(id);
     };
     window.addEventListener("blur", cancel, { signal });
     document.addEventListener("visibilitychange", cancel, { signal });
     port.addEventListener("pointercancel", cancel);
+    port.addEventListener("pointerleave", () => this.sight());
     port.addEventListener("lostpointercapture", e => { if (press?.id === e.pointerId) cancel(); });
     port.addEventListener("pointerdown", e => {
       if (!e.isPrimary || e.button !== 0 || !options.enabled()) return;
       released = undefined;
+      this.sight();
       options.activate();
       const box = port.getBoundingClientRect();
       press = { id: e.pointerId, x: e.clientX, y: e.clientY, held: false, scale: Math.max(1, box.width / port.offsetWidth), box };
       port.setPointerCapture(e.pointerId);
     });
     port.addEventListener("pointermove", e => {
+      if (!press && !e.buttons && e.pointerType === "mouse" && this.mode === "observatory" && !this.fallback) {
+        if (!this.measuring && this.width && this.height && options.enabled()) {
+          this.sight(this.hardware?.pick(e.offsetX / this.width, e.offsetY / this.height));
+        }
+        return;
+      }
       if (!press || press.id !== e.pointerId) return;
       if (!options.enabled() || (e.pointerType === "mouse" && !(e.buttons & 1))) { cancel(); return; }
       const dx = e.clientX - press.x, dy = e.clientY - press.y;
@@ -287,9 +342,12 @@ export class TrailDesk {
 
   sync(mode: Mode, group: MusicCatalogGroup, cursor: number, loop: boolean, show: "albums" | "tracks") {
     const changedMode = mode !== this.mode;
+    if (changedMode || group !== this.group || cursor !== this.cursor) this.sight();
     const shift = !changedMode && group === this.group ? selectionTravel(this.cursor, cursor, group.entryKeys.length, loop) : 0;
     if (changedMode || group !== this.group) this.pageStart = -1;
     if (changedMode) {
+      this.directSeek = false;
+      this.settleAfter = undefined;
       this.cancelInput(); this.resize(); this.fallback = false;
       this.printRetry.reset();
       delete this.host.dataset.instrument;
@@ -310,7 +368,9 @@ export class TrailDesk {
       `${selected?.record.title ?? ""} · ${t("双击打开专辑", "Double-click to open album")}`);
     this.current(".trail-scale span").textContent = printNumber(1);
     this.current(".trail-scale b").textContent = printNumber(total);
+    const rescale = changedMode || this.meter.max !== String(total);
     this.meter.max = String(total);
+    if (rescale && mode === "observatory") this.graduations();
     this.meter.disabled = total < 2;
     if (this.meter.valueAsNumber !== cursor + 1) this.meter.value = String(cursor + 1);
     this.meter.setAttribute("aria-valuetext", `${cursor + 1} / ${total}`);
@@ -319,6 +379,9 @@ export class TrailDesk {
     if (mode === "index" || this.fallback) {
       this.hardware?.dispose(); this.hardware = undefined;
       this.syncPrint();
+    } else if (this.transitLost) {
+      // Keep accepting cursor changes. Restoration binds the latest address.
+      return;
     } else if (this.hardware) {
       try { this.hardware.sync(mode, group.entryKeys, cursor, loop, shift); }
       catch (error) { this.fail(error); }
@@ -326,7 +389,7 @@ export class TrailDesk {
       this.loading = true;
       void import("./trail-hardware").then(({ TrailHardware }) => {
         this.loading = false;
-        if (this.abort.signal.aborted || !this.group || this.mode === "index") return;
+        if (this.abort.signal.aborted || !this.group || this.mode === "index" || this.transitLost) return;
         this.hardware = new TrailHardware(this.scene, { ...this.options, invalidate: this.schedule });
         this.hardware.sync(this.mode, this.group.entryKeys, this.cursor, this.loop, 0);
         this.invalidate();
@@ -358,7 +421,17 @@ export class TrailDesk {
   }
 
   invalidate() { this.dirty = true; }
-  resize() { this.measuring = true; this.invalidate(); }
+  resize() { this.sight(); this.measuring = true; this.invalidate(); }
+
+  private graduations() {
+    // Retain integral catalogue intervals at all sizes. Dense groups get a
+    // minor mark every 2, 5, 10, 20, 50… positions, never arbitrary divisions.
+    const intervals = Math.max(1, Number(this.meter.max) - 1);
+    const minStep = intervals * 8 / Math.max(1, this.width - 112);
+    const power = 10 ** Math.max(0, Math.floor(Math.log10(minStep)));
+    const step = [1, 2, 5, 10].find(n => n * power >= minStep) ?? 10;
+    this.meter.style.setProperty("--trail-spacing", `${100 * power * step / intervals}%`);
+  }
 
   private measure() {
     const { stage, host, controls, panel, navigation, desk, port } = this;
@@ -382,8 +455,14 @@ export class TrailDesk {
     this.pageRows = Math.min(13, Math.max(1, Math.floor(this.rows.clientHeight / 36)));
     this.updateRows();
     const canvas = host.getBoundingClientRect(), bounds = port.getBoundingClientRect();
+    // An Electron surface can be replaced after the first resized WebGL frame
+    // has already been drawn. Redeliver the stationary image once when the
+    // viewport settles. No second clock, polling, or delay of the first draw.
+    if (this.mode === "observatory" && this.width && (this.width !== port.clientWidth || this.height !== port.clientHeight))
+      this.settleAfter = Infinity;
     this.width = port.clientWidth;
     this.height = port.clientHeight;
+    if (this.mode === "observatory") this.graduations();
     this.rect = {
       x: (bounds.left - canvas.left) / canvas.width, y: (canvas.bottom - bounds.bottom) / canvas.height,
       w: bounds.width / canvas.width, h: bounds.height / canvas.height,
@@ -398,13 +477,21 @@ export class TrailDesk {
       this.dockVisible = !this.dock.hidden;
       this.resize();
     }
+    if (this.settleAfter !== undefined && ms >= this.settleAfter) {
+      this.settleAfter = undefined;
+      this.invalidate();
+    }
     if (!this.dirty) return false;
     if (this.measuring) this.measure();
-    if (!this.hardware || !this.rect || !this.width || !this.height) { this.dirty = false; return false; }
+    if (this.transitLost || !this.hardware || !this.rect || !this.width || !this.height) { this.dirty = false; return false; }
     this.dirty = false;
     try {
       const { drew, animated } = this.hardware.draw(ms, this.width, this.height, this.rect, this.resolution,
-        this.stage.dataset.theme === "night", this.options.reduced() || this.reduceMotion.matches);
+        this.stage.dataset.theme === "night", this.directSeek || this.options.reduced() || this.reduceMotion.matches, this.sighted);
+      // Reprinting a large plate can take the entire resize interval. Count
+      // the quiet period from the actual submission, not its old RAF stamp.
+      if (drew && this.settleAfter === Infinity) this.settleAfter = performance.now() + 96;
+      if (drew) this.directSeek = false;
       if (drew && this.host.dataset.instrument !== this.mode) {
         delete this.desk.dataset.print;
         this.host.dataset.instrument = this.mode;

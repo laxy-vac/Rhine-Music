@@ -46,6 +46,9 @@ test('the press keeps one sRGB print stationary, repaints on delivery, and relea
   assert.ok(texts.includes('FUSION'));
   const next = press.get('observatory', 900, 360, true);
   assert.notEqual(next, texture); assert.equal(released, 1);
+  assert.ok(texts.includes('TRANSIT'));
+  const orbiter=images.find(im => im.src?.endsWith('/transit.svg'));
+  assert.ok(orbiter);
   next.addEventListener('dispose', () => released++);
   const sky = images.at(-1);
   sky.deliver();
@@ -61,7 +64,43 @@ test('the press keeps one sRGB print stationary, repaints on delivery, and relea
   assert.equal(endpoint * .6, 900);
   const late = sky.onload;
   assert.equal(press.get('detail', 900, 360, true), next);
-  press.dispose(); late();
+  const lateCraft = orbiter.onload;
+  press.dispose(); late(); lateCraft();
   assert.equal(wakes, 4); assert.equal(released, 2);
   assert.ok(images.every(im => !im.onload && !im.src));
+});
+
+test('the restored observatory reuses the exact printed sheet without rerasterizing the instrument', async t => {
+  const images = [];
+  let draws = 0, releases = 0;
+  const ctx = new Proxy({ createLinearGradient: () => ({addColorStop() {}}),
+    fillText() { draws++; }, drawImage() { draws++; }, createPattern: () => null,
+  }, {get: (obj, key) => obj[key] ?? (() => {})});
+  const canvas = ctx.canvas = {width:0,height:0,getContext:()=>ctx};
+  const document = {fonts:{load:async()=>[]},createElement:()=>canvas};
+  class Image {
+    constructor(){ images.push(this); }
+    removeAttribute(name){ delete this[name]; }
+  }
+  for (const [name, value] of Object.entries({document,Image})) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis,name);
+    Object.defineProperty(globalThis,name,{value,configurable:true});
+    t.after(() => previous ? Object.defineProperty(globalThis,name,previous) : delete globalThis[name]);
+  }
+  const press = new TrailPress(()=>{});
+  const display = () => press.get('observatory',1280,508,false);
+  await Promise.resolve();
+  const sheet = display();
+  for (const im of images) {
+    Object.assign(im,{complete:true,naturalWidth:1200,naturalHeight:800});im.onload();
+  }
+  assert.equal(display(),sheet);
+  const version=sheet.version, before=draws, count=images.length;
+  assert.ok(before>4);
+  sheet.addEventListener('dispose',()=>releases++);
+  press.releaseDevice();
+  assert.equal(releases,1);assert.equal(sheet.version,version+1);
+  assert.equal(display(),sheet);assert.equal(sheet.image,canvas);
+  assert.equal(draws,before);assert.equal(images.length,count);
+  press.dispose();assert.equal(releases,2);
 });

@@ -25,7 +25,7 @@ type InstrumentOptions = {
 export class TrailHardware {
   private readonly scene: ArchiveScene;
   private readonly options: InstrumentOptions;
-  private readonly projector: TrailProjector;
+  private projector?: TrailProjector;
   private readonly press: TrailPress;
   private readonly art: TrailArtwork;
   private readonly unregister: () => void;
@@ -41,13 +41,13 @@ export class TrailHardware {
   constructor(scene: ArchiveScene, options: InstrumentOptions) {
     this.scene = scene;
     this.options = options;
-    this.projector = new TrailProjector(scene.instrumentSamples);
     this.press = new TrailPress(options.invalidate);
     this.art = new TrailArtwork(options.invalidate, textureFiltering(scene.renderer.capabilities.getMaxAnisotropy()));
     this.unregister = registerRenderCacheClear(() => { this.art.clear(); options.invalidate(); });
   }
 
   sync(mode: InstrumentMode, keys: readonly string[], cursor: number, loop: boolean, shift: number) {
+    this.projector ??= new TrailProjector(this.scene.instrumentSamples);
     if (this.mode !== mode) {
       this.instrument?.dispose();
       this.inspector = undefined;
@@ -66,18 +66,18 @@ export class TrailHardware {
     if (primary) this.art.read(primary.url, true);
   }
 
-  draw(ms: number, width: number, height: number, rect: Aperture, resolution: {width: number; height: number}, night: boolean, reduced: boolean) {
+  draw(ms: number, width: number, height: number, rect: Aperture, resolution: {width: number; height: number}, night: boolean, reduced: boolean, sighted?: string) {
     let animated = false;
     const quality = this.options.quality();
     const drew = this.scene.drawInstrument(ms, renderer => {
       const slots = this.entries.map(({ key, ordinal, offset, url }) => ({
         key, ordinal, offset, texture: this.art.read(url, !offset, false),
       }));
-      animated = this.projector.render(renderer, this.instrument!, {
+      animated = this.projector!.render(renderer, this.instrument!, {
         width, height, night, reduced, contact: shadowEffects(quality.shadowStyle).contact,
         fusion: this.mode === "fusion", time: ms / 1000,
         dt: this.lastTime ? Math.min(.05, (ms - this.lastTime) / 1000) : 0,
-        slots, total: this.total, shift: this.travel,
+        slots, total: this.total, shift: this.travel, sighted,
         plate: this.press.get(this.mode!, Math.max(1, Math.round(rect.w * resolution.width)),
           Math.max(1, Math.round(rect.h * resolution.height)), night),
       }, rect, resolution, quality, !!this.inspector);
@@ -97,11 +97,23 @@ export class TrailHardware {
   rotate(dx: number, dy: number) { this.inspector?.rotate(dx, dy); }
   reset() { this.inspector?.reset(); }
 
+  releaseTransitDevice() {
+    if (this.mode !== "observatory") return;
+    this.instrument?.dispose();
+    this.instrument = undefined;
+    this.mode = undefined;
+    this.submitted = [];
+    this.projector?.dispose();
+    this.projector = undefined;
+    this.press.releaseDevice();
+    this.art.releaseDevice();
+  }
+
   dispose() {
     this.unregister();
     this.instrument?.dispose();
     this.art.clear();
     this.press.dispose();
-    this.projector.dispose();
+    this.projector?.dispose();
   }
 }
