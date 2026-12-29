@@ -2,6 +2,10 @@
 
 Windows 桌面音乐播放器，基于 TypeScript、Three.js、Electron 和原生音频主机。
 
+> **本项目仅供学习参考使用。** Rhine Music 是独立爱好者项目，非官方产品。此说明不限制 [MIT 许可](LICENSE) 已授予的权利。第三方组件、素材和商标归各自权利人所有，随源码或便携包提供不代表额外授权。
+>
+> [版权与许可说明](NOTICE.md) · [权利反馈与下架请求](https://github.com/laxy-vac/Rhine-Music/issues/new)。请注明涉及的版本、文件或下载链接及权利依据，勿公开个人证件或敏感资料。
+
 [GitHub 仓库](https://github.com/laxy-vac/Rhine-Music) · [版本下载](https://github.com/laxy-vac/Rhine-Music/releases) · [问题反馈](https://github.com/laxy-vac/Rhine-Music/issues)
 
 当前主题为 **莱茵生命：映像（Rhine Lab: Reflections）**。STYLE 保留主题选择器，可切换暖昼、晴昼和深夜，也可跟随系统。
