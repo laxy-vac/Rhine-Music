@@ -372,6 +372,26 @@
 .music-app[data-design="rhine"] .album-panel .album-actions > :is(.open-album, .browse-play-album) {
   margin: 0;
 }
+/* Use the space left by the transport, not the display resolution. The short
+   Reflections panel keeps its title and actions together; only the noninteractive
+   PROFILE moves below them. It stays in the same scrollport as the track list. */
+.music-app[data-family="rhine"] .album-panel-scroll {
+  container: access-record / size;
+}
+@container access-record (height < 650px) {
+  .album-panel .album-callout > .selection-profile { order: 1; }
+  .music-app[data-family="rhine"] .album-panel .album-actions {
+    width: 100%;
+    flex-flow: row wrap;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .music-app[data-family="rhine"] .album-panel .album-actions > button {
+    flex: 1 1 144px;
+    min-height: 44px;
+    gap: 6px;
+  }
+}
 .music-app[data-design="rhine"] .album-panel .play-album-label {
   display: none;
 }

@@ -134,8 +134,8 @@ function isWindowUnavailable(win) {
   return win.isDestroyed?.() === true;
 }
 
-function isWindowMaximizedOrFullScreen(win) {
-  return win.isMaximized?.() === true || win.isFullScreen?.() === true;
+function isWindowed(win) {
+  return !win.isMaximized?.() && !win.isFullScreen?.() && !win.isMinimized?.();
 }
 
 /** Attach Electron's native aspect constraint and size the window in DIPs. */
@@ -146,6 +146,7 @@ export function attachWindowAspect(win, { screen, initialAspect } = {}) {
 
   let aspect = normalizeWindowAspect(initialAspect);
   let destroyed = false;
+  let pendingRestore;
 
   function applyMinimumSize(bounds) {
     const frame = readFrameSize(win, bounds);
@@ -160,7 +161,7 @@ export function attachWindowAspect(win, { screen, initialAspect } = {}) {
 
   function resizeToAspect(initial) {
     if (destroyed || isWindowUnavailable(win) || (aspect === "free" && !initial)) return;
-    if (isWindowMaximizedOrFullScreen(win)) return;
+    if (!isWindowed(win)) return;
 
     const bounds = readBounds(win);
     const frame = readFrameSize(win, bounds);
@@ -232,9 +233,16 @@ export function attachWindowAspect(win, { screen, initialAspect } = {}) {
   }
 
   const onRestored = () => {
-    if (destroyed || isWindowUnavailable(win)) return;
-    applyMinimumSize(readBounds(win));
-    resizeToAspect(false);
+    // Windows can emit leave-full-screen before Electron updates its cached
+    // state and restores the normal bounds. Read both on the next native turn,
+    // just like the fullscreen IPC, and coalesce overlapping restore events.
+    if (pendingRestore) return;
+    pendingRestore = setImmediate(() => {
+      pendingRestore = undefined;
+      if (destroyed || isWindowUnavailable(win) || !isWindowed(win)) return;
+      applyMinimumSize(readBounds(win));
+      resizeToAspect(false);
+    });
   };
   win.on("restore", onRestored);
   win.on("unmaximize", onRestored);
@@ -247,6 +255,7 @@ export function attachWindowAspect(win, { screen, initialAspect } = {}) {
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      clearImmediate(pendingRestore);
       win.removeListener("restore", onRestored);
       win.removeListener("unmaximize", onRestored);
       win.removeListener("leave-full-screen", onRestored);
